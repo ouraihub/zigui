@@ -1,0 +1,7 @@
+# Symbols assets from Rust Autocode e0fc3739c8f0ca3da9c2d6b5bb1ef202c9e377f8.
+id = "symbols"
+name = "Symbols"
+version = "1.0.0"
+schema_version = 1
+authors = ["Miguel Solorio"]
+icon_themes = ["icon_themes/symbols/icon_theme.json"]

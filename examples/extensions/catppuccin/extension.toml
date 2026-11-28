@@ -1,0 +1,11 @@
+id = "catppuccin"
+name = "Catppuccin"
+schema_version = 1
+version = "0.2.27"
+authors = ["Catppuccin <releases@catppuccin.com>"]
+description = "Catppuccin's Latte, Frappe, Macchiato and Mocha themes for Autocode."
+repository = "https://github.com/catppuccin/zed"
+themes = [
+    "themes/catppuccin-mauve.json",
+    "themes/catppuccin-no-italics-mauve.json",
+]

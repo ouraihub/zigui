@@ -1,0 +1,129 @@
+//! Controlled value widgets. All geometry and colors come from the current theme.
+const std = @import("std");
+const Context = @import("context.zig").Context;
+const Mods = @import("input.zig").Mods;
+const widgets = @import("widgets.zig");
+const div = widgets.div;
+const text = widgets.text;
+
+/// Toggles `value` on click or Space/Enter when focused. The label must outlive the frame.
+pub fn toggle(c: *Context, label: []const u8, value: *bool) widgets.Response {
+    c.key(label);
+    const th = c.theme;
+    const m = th.controls;
+    const row = div(c).row().itemsCenter().gap(m.gap);
+    defer row.end();
+    const it = row.interact(.{ .name = label });
+    if (it.clicked) value.* = !value.*;
+    c.node(row.index).semantic = .{ .toggle = value.* };
+    const h = m.toggle_height;
+    const dot = @max(0, h - 2 * m.inset);
+    const edge = if (it.focused) th.focus else th.border;
+    const fill = if (value.*) th.accent else if (it.hovered) th.surface_hover else th.surface;
+    {
+        const track = div(c).size(2 * h, h).rounded(h / 2)
+            .border(edge, if (it.focused) m.focus_width else m.stroke).bg(fill);
+        defer track.end();
+        const x = if (value.*) 2 * h - dot - m.inset else m.inset;
+        div(c).absolute(x, m.inset).size(dot, dot).rounded(dot / 2).bg(th.accent_text).end();
+    }
+    text(c, label, .{});
+    return .{
+        .clicked = it.clicked,
+        .hovered = it.hovered,
+        .pressed = it.pressed,
+        .focused = it.focused,
+    };
+}
+
+/// A horizontal unit interval. Drag or click to set it, arrows change it by 0.05,
+/// and Home/End select the bounds. Nonfinite input displays as zero.
+pub fn slider(c: *Context, label: []const u8, value: *f32) void {
+    c.key(label);
+    const th = c.theme;
+    const m = th.controls;
+    const row = div(c).column().itemsStart().gap(m.inset);
+    defer row.end();
+    text(c, label, .{});
+    const track = div(c).size(m.track_width, m.toggle_height);
+    defer track.end();
+    const it = track.interact(.{ .name = label });
+    const thumb = m.toggle_height / 2;
+    var fraction = unit(value.*);
+    if (c.active == it.id or c.released_active == it.id) {
+        if (c.rectOf(it.id)) |r| {
+            if (r.w > 2 * thumb) {
+                fraction = unit((c.input.pointer.x - r.x - thumb) / (r.w - 2 * thumb));
+            }
+        }
+    }
+    if (it.focused) for (c.input.keys()) |e| {
+        if (e.mods != (Mods{})) continue;
+        fraction = switch (e.key) {
+            .left, .down => unit(fraction - 0.05),
+            .right, .up => unit(fraction + 0.05),
+            .home => 0,
+            .end => 1,
+            else => continue,
+        };
+    };
+    if (fraction != unit(value.*)) {
+        value.* = fraction;
+        c.changed = true;
+    }
+    c.node(track.index).semantic = .{ .slider = fraction };
+    const w = m.track_width;
+    const y = (m.toggle_height - m.track_height) / 2;
+    const x = thumb + @max(0, w - 2 * thumb) * fraction;
+    div(c).absolute(0, y).size(w, m.track_height).rounded(m.track_height / 2)
+        .bg(th.surface_pressed).end();
+    div(c).absolute(0, y).size(x, m.track_height).rounded(m.track_height / 2)
+        .bg(th.accent).end();
+    const r = @max(0, thumb - m.inset);
+    div(c).absolute(x - r, m.inset).size(2 * r, 2 * r).rounded(r)
+        .border(if (it.focused) th.focus else th.accent, m.focus_width).bg(th.accent_text).end();
+}
+
+/// A read-only progress bar for a unit interval. The label must outlive the frame.
+pub fn progress(c: *Context, label: []const u8, value: f32) void {
+    const m = c.theme.controls;
+    const bar = div(c).size(m.track_width, m.track_height)
+        .rounded(m.track_height / 2).bg(c.theme.surface_pressed);
+    defer bar.end();
+    c.node(bar.index).name = label;
+    const fraction = unit(value);
+    c.node(bar.index).semantic = .{ .progress = fraction };
+    const width = m.track_width * fraction;
+    if (width > 0) div(c).size(width, m.track_height).rounded(m.track_height / 2)
+        .bg(c.theme.accent).end();
+}
+
+/// Selects a stable labeled option. Each label is unique within its group and lives for the frame.
+pub fn segmented(c: *Context, label: []const u8, options: []const []const u8, selected: *usize) void {
+    c.key(label);
+    const m = c.theme.controls;
+    const row = div(c).row().gap(m.inset).p(m.inset).rounded(c.theme.radius).bg(c.theme.surface);
+    defer row.end();
+    c.node(row.index).name = label;
+    c.node(row.index).semantic = .group;
+    for (options, 0..) |option, i| {
+        const variant: widgets.ButtonVariant = if (selected.* == i) .primary else .ghost;
+        if (widgets.button(c, option, .{ .variant = variant, .selected = selected.* == i }).clicked) {
+            selected.* = i;
+        }
+    }
+}
+
+/// Horizontal, noninteractive separator using one theme stroke.
+pub fn divider(c: *Context) void {
+    const index = c.leaf(.{
+        .width = .fill,
+        .height = .{ .px = c.theme.controls.stroke },
+        .background = c.theme.border,
+    }, .none);
+    c.node(index).semantic = .separator;
+}
+
+fn unit(value: f32) f32 {
+    return if (std.math.isFinite(value)) std.math.clamp(value, 0, 1) else 0;
+}

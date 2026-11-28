@@ -1,0 +1,2 @@
+# Bundled extensions are verified against checksums of their original bytes.
+examples/extensions/** -text

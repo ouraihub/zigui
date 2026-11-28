@@ -1,0 +1,324 @@
+//! UI-thread policy for the selected read-only document. The session owns protocol I/O.
+const std = @import("std");
+const base = @import("zigui_base");
+const settings = @import("autocode_settings");
+const View = @import("autocode_shell").Workspace.LanguageService;
+const launch = @import("launch.zig");
+const grants = @import("grants.zig");
+const uri = @import("uri.zig");
+const lsp = @import("session.zig");
+const Allocator = std.mem.Allocator;
+const Dir = std.Io.Dir;
+const Io = std.Io;
+
+pub const Position = View.Position;
+
+pub const Runtime = struct {
+    env: *const std.process.Environ.Map,
+    config: Dir,
+    exe: Dir,
+};
+
+const Plan = struct {
+    candidate: launch.Candidate,
+    root: []const u8,
+    root_uri: []const u8,
+    argv: []const []const u8,
+    env: std.process.Environ.Map,
+    key: grants.Key,
+    details: []const u8,
+};
+
+const Preparation = struct {
+    arena: std.heap.ArenaAllocator,
+    worker: std.Thread = undefined,
+    done: std.atomic.Value(bool) = .init(false),
+    result: anyerror!Plan = error.PreparationFailed,
+
+    fn run(self: *Preparation, io: Io, waker: base.Waker, runtime: Runtime, root: []const u8, server: settings.server_registry.Resolved) void {
+        self.result = prepare(self.arena.allocator(), io, runtime, root, server);
+        self.done.store(true, .release);
+        waker.wake();
+    }
+
+    fn prepare(a: Allocator, io: Io, runtime: Runtime, root_path: []const u8, server: settings.server_registry.Resolved) !Plan {
+        const root_dir = try Dir.openDirAbsolute(io, root_path, .{ .follow_symlinks = false });
+        defer root_dir.close(io);
+        var path: [Dir.max_path_bytes]u8 = undefined;
+        const root = try a.dupe(u8, path[0..try root_dir.realPath(io, &path)]);
+        const candidate = try launch.resolve(a, io, runtime.env, runtime.config, runtime.exe, server.path orelse server.definition.command);
+        const argv = try a.alloc([]const u8, server.args.len + 1);
+        argv[0] = candidate.path;
+        @memcpy(argv[1..], server.args);
+        var env = try launch.environment(a, runtime.env);
+        for (server.definition.env) |item| try env.put(item.name, item.value);
+        const invocation = try std.json.Stringify.valueAlloc(a, .{
+            .args = server.args,
+            .env = server.definition.env,
+        }, .{});
+        var hash: launch.Digest = undefined;
+        std.crypto.hash.sha2.Sha256.hash(invocation, &hash, .{});
+        const details = try std.fmt.allocPrint(a, "{s} / {s}\n{s}\n{s}\n{s}", .{
+            server.definition.source_id, server.definition.name, root, candidate.path, invocation,
+        });
+        return .{
+            .candidate = candidate,
+            .root = root,
+            .root_uri = try uri.fromPath(a, root),
+            .argv = argv,
+            .env = env,
+            .details = details,
+            .key = .{
+                .source = server.definition.source_id,
+                .server = server.definition.id,
+                .workspace = root,
+                .program = candidate.path,
+                .sha256 = std.fmt.bytesToHex(candidate.sha256, .lower),
+                .invocation = std.fmt.bytesToHex(hash, .lower),
+            },
+        };
+    }
+};
+
+pub const Navigation = struct { path: []const u8, point: View.Position };
+
+pub const Controller = struct {
+    runtime: ?Runtime = null,
+    preparation: ?*Preparation = null,
+    plan: ?Plan = null,
+    session: ?*lsp.Session = null,
+    diagnostics: ?lsp.Update.Diagnostics = null,
+    offered: ?*const settings.server_registry.Definition = null,
+    synced: ?u64 = null,
+
+    pub fn reset(self: *Controller, view: *View, gpa: Allocator) void {
+        self.stop(view, gpa);
+        self.offered = null;
+        view.* = .{};
+    }
+
+    pub fn revoke(self: *Controller, view: *View, gpa: Allocator, io: Io, source: []const u8) !void {
+        const runtime = self.runtime orelse return error.NoConfiguration;
+        try grants.revoke(gpa, io, runtime.config, source);
+        if (self.offered) |server| if (std.mem.eql(u8, server.source_id, source)) {
+            self.stop(view, gpa);
+            view.status = .idle;
+            view.notice = null;
+        };
+    }
+
+    fn stop(self: *Controller, view: *View, gpa: Allocator) void {
+        if (self.session) |session| session.deinit();
+        self.session = null;
+        self.plan = null;
+        self.synced = null;
+        view.details = "";
+        self.clearDiagnostics(view);
+        if (self.preparation) |p| {
+            p.worker.join();
+            p.arena.deinit();
+            gpa.destroy(p);
+        }
+        self.preparation = null;
+    }
+
+    fn clearDiagnostics(self: *Controller, view: *View) void {
+        view.diagnostics = "";
+        if (self.diagnostics) |*d| d.arena.deinit();
+        self.diagnostics = null;
+    }
+
+    pub fn deselect(self: *Controller, view: *View) void {
+        self.clearDiagnostics(view);
+        view.definition = null;
+        view.notice = null;
+        view.target = null;
+        view.reveal = null;
+        self.sync(view, null);
+    }
+
+    pub const Context = struct {
+        gpa: Allocator,
+        io: Io,
+        waker: base.Waker,
+        root: ?[]const u8,
+        server: ?settings.server_registry.Resolved,
+        path: ?[]const u8,
+        text: ?[]const u8,
+        generation: u64,
+    };
+
+    pub fn beforeFrame(self: *Controller, view: *View, ctx: Context, storage: []u8) ?Navigation {
+        const runtime = self.runtime orelse return null;
+        if (ctx.text == null) return null;
+        const server = ctx.server;
+        if (server) |s| {
+            if (self.offered != s.definition) {
+                self.reset(view, ctx.gpa);
+                self.offered = s.definition;
+                self.begin(view, ctx, runtime, s) catch failed(view, .unavailable);
+            }
+        }
+        if (server == null) {
+            if (self.offered != null) self.reset(view, ctx.gpa);
+            return null;
+        }
+        if (self.preparation) |p| if (self.plan == null and p.done.load(.acquire)) {
+            self.finish(view, ctx, runtime, p, server) catch {
+                self.stop(view, ctx.gpa);
+                failed(view, .unavailable);
+            };
+        };
+        const session = self.session orelse return null;
+        if (self.synced != ctx.generation) {
+            self.clearDiagnostics(view);
+            view.notice = null;
+            view.target = null;
+            view.reveal = null;
+            self.send(ctx, server.?) catch {
+                self.stop(view, ctx.gpa);
+                failed(view, .failed);
+                return null;
+            };
+        }
+        var update = session.take();
+        defer update.deinit();
+        if (update.status == .failed) {
+            self.stop(view, ctx.gpa);
+            const cause = update.failure orelse error.SessionStopped;
+            failed(view, if (cause == error.ExecutableChanged) .changed else .failed);
+            return null;
+        }
+        view.status = if (update.status == .ready) .ready else .starting;
+        if (update.diagnostics) |event| if (event.generation == self.synced) {
+            self.clearDiagnostics(view);
+            self.diagnostics = event;
+            update.diagnostics = null;
+            if (event.items.len != 0) view.diagnostics = event.items[0].message;
+        };
+        const event = update.definition orelse return null;
+        if (event.generation != self.synced) return null;
+        const location = event.location orelse {
+            view.notice = .no_definition;
+            return null;
+        };
+        const path = uri.relative(self.plan.?.root, location.uri, storage) orelse {
+            view.notice = .outside;
+            return null;
+        };
+        return .{ .path = path, .point = .{ .line = location.position.line, .character = location.position.character } };
+    }
+
+    pub fn afterFrame(self: *Controller, view: *View, ctx: Context) void {
+        const runtime = self.runtime orelse return;
+        if (view.intent) |intent| {
+            view.intent = null;
+            defer ctx.waker.wake();
+            view.notice = null;
+            switch (intent) {
+                .prepare => {
+                    const server = ctx.server orelse return;
+                    self.begin(view, ctx, runtime, server) catch failed(view, .unavailable);
+                },
+                .approve, .decline => {
+                    const plan = self.plan orelse return;
+                    grants.save(ctx.gpa, ctx.io, runtime.config, plan.key, if (intent == .approve) .allow else .deny) catch {
+                        self.stop(view, ctx.gpa);
+                        failed(view, .failed);
+                        return;
+                    };
+                    if (intent == .approve) {
+                        self.start(view, ctx, ctx.server orelse return) catch {
+                            self.stop(view, ctx.gpa);
+                            failed(view, .failed);
+                        };
+                    } else {
+                        self.stop(view, ctx.gpa);
+                        view.status = .denied;
+                    }
+                },
+                .stop => {
+                    self.stop(view, ctx.gpa);
+                    view.status = .idle;
+                },
+            }
+        }
+        const point = view.definition orelse return;
+        view.definition = null;
+        const session = self.session orelse return;
+        const gen = self.synced orelse return;
+        view.notice = null;
+        session.definition(gen, .{ .line = point.line, .character = point.character }) catch {
+            view.notice = .failed;
+        };
+        ctx.waker.wake();
+    }
+
+    fn begin(self: *Controller, view: *View, ctx: Context, runtime: Runtime, server: settings.server_registry.Resolved) !void {
+        const root = ctx.root orelse return error.InvalidRoot;
+        if (self.preparation != null) return;
+        const p = try ctx.gpa.create(Preparation);
+        errdefer ctx.gpa.destroy(p);
+        p.* = .{ .arena = .init(ctx.gpa) };
+        p.worker = try std.Thread.spawn(.{}, Preparation.run, .{ p, ctx.io, ctx.waker, runtime, root, server });
+        self.preparation = p;
+        view.status = .preparing;
+    }
+
+    fn finish(self: *Controller, view: *View, ctx: Context, runtime: Runtime, p: *Preparation, server: ?settings.server_registry.Resolved) !void {
+        const matching = server orelse return;
+        const plan = try p.result;
+        self.plan = plan;
+        switch (try grants.lookup(ctx.gpa, ctx.io, runtime.config, plan.key) orelse {
+            view.status = .approval;
+            view.details = plan.details;
+            return;
+        }) {
+            .allow => try self.start(view, ctx, matching),
+            .deny => {
+                self.stop(view, ctx.gpa);
+                view.status = .denied;
+            },
+        }
+    }
+
+    fn start(self: *Controller, view: *View, ctx: Context, server: settings.server_registry.Resolved) !void {
+        const plan = &self.plan.?;
+        self.session = try lsp.Session.start(ctx.gpa, ctx.io, ctx.waker, .{
+            .argv = plan.argv,
+            .executable_digest = plan.candidate.sha256,
+            .env = &plan.env,
+            .cwd = plan.root,
+            .root_uri = plan.root_uri,
+            .configuration = server.configuration,
+            .initialization_options = server.initialization_options,
+            .settings_key = server.definition.settings_key,
+        });
+        view.status = .starting;
+        view.details = "";
+    }
+
+    fn send(self: *Controller, ctx: Context, server: settings.server_registry.Resolved) !void {
+        const path = ctx.path orelse return;
+        const text = ctx.text orelse return;
+        const absolute = try Dir.path.join(ctx.gpa, &.{ self.plan.?.root, path });
+        defer ctx.gpa.free(absolute);
+        const url = try uri.fromPath(ctx.gpa, absolute);
+        defer ctx.gpa.free(url);
+        try self.session.?.select(.{ .uri = url, .text = text, .language_id = server.language_id, .generation = ctx.generation });
+        self.synced = ctx.generation;
+    }
+
+    fn sync(self: *Controller, view: *View, doc: ?lsp.Document) void {
+        const session = self.session orelse return;
+        self.synced = null;
+        session.select(doc) catch {
+            failed(view, .failed);
+        };
+    }
+
+    fn failed(view: *View, notice: View.NoticeType) void {
+        view.status = .failed;
+        view.notice = notice;
+    }
+};

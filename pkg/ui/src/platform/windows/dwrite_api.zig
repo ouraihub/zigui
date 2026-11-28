@@ -1,0 +1,280 @@
+//! The DirectWrite methods zigui calls, by vtable slot. Slots, structs and constants follow
+//! mingw-w64's `dwrite.h` as shipped with Zig 0.17.1 (`lib/libc/include/any-windows-any`).
+//! Every call returns `error.DirectWrite` on a failed HRESULT; `last_hresult` keeps the code
+//! for the log.
+const std = @import("std");
+
+pub const HRESULT = i32;
+pub const Guid = extern struct { a: u32, b: u16, c: u16, d: [8]u8 };
+
+pub const iid_factory: Guid = .{
+    .a = 0xb859ee5a,
+    .b = 0xd838,
+    .c = 0x4b5b,
+    .d = .{ 0xa2, 0xe8, 0x1a, 0xdc, 0x7d, 0x93, 0xdb, 0x48 },
+};
+pub const iid_unknown: Guid = .{
+    .a = 0,
+    .b = 0,
+    .c = 0,
+    .d = .{ 0xc0, 0, 0, 0, 0, 0, 0, 0x46 },
+};
+pub const iid_pixel_snapping: Guid = .{
+    .a = 0xeaf3a2da,
+    .b = 0xecf4,
+    .c = 0x4d24,
+    .d = .{ 0xb6, 0x44, 0xb3, 0x4f, 0x68, 0x42, 0x02, 0x4b },
+};
+pub const iid_text_renderer: Guid = .{
+    .a = 0xef8a8135,
+    .b = 0x5cc6,
+    .c = 0x45fe,
+    .d = .{ 0x88, 0x25, 0xc5, 0xa0, 0x72, 0x4e, 0xb8, 0x19 },
+};
+
+pub const s_ok: HRESULT = 0;
+pub const e_fail: HRESULT = @bitCast(@as(u32, 0x80004005));
+pub const e_nointerface: HRESULT = @bitCast(@as(u32, 0x80004002));
+const e_not_sufficient_buffer: HRESULT = @bitCast(@as(u32, 0x8007007A));
+
+pub const word_wrapping_no_wrap: u32 = 1;
+pub const line_spacing_uniform: u32 = 1;
+pub const rendering_mode_natural_symmetric: u32 = 5;
+pub const measuring_mode_natural: u32 = 0;
+pub const texture_cleartype_3x1: u32 = 1;
+const font_style_normal: u32 = 0;
+const font_stretch_normal: u32 = 5;
+
+pub const Error = error{DirectWrite};
+pub const ListError = Error || error{OutOfMemory};
+
+/// The last failed HRESULT, for the log. Written on the UI thread only.
+pub var last_hresult: u32 = 0;
+
+fn check(hr: HRESULT) Error!void {
+    if (hr >= 0) return;
+    last_hresult = @bitCast(hr);
+    return error.DirectWrite;
+}
+
+pub const Rect = extern struct { left: i32, top: i32, right: i32, bottom: i32 };
+pub const Matrix = extern struct { m11: f32, m12: f32, m21: f32, m22: f32, dx: f32, dy: f32 };
+pub const GlyphOffset = extern struct { advance: f32, ascender: f32 };
+
+pub const GlyphRun = extern struct {
+    face: *Com,
+    em_size: f32,
+    count: u32,
+    indices: [*]const u16,
+    advances: ?[*]const f32,
+    offsets: ?[*]const GlyphOffset,
+    sideways: i32,
+    bidi_level: u32,
+};
+
+pub const LineMetrics = extern struct {
+    length: u32,
+    trailing_whitespace: u32,
+    newline: u32,
+    height: f32,
+    baseline: f32,
+    trimmed: i32,
+};
+
+pub const TextMetrics = extern struct {
+    left: f32,
+    top: f32,
+    width: f32,
+    width_with_trailing_whitespace: f32,
+    height: f32,
+    layout_width: f32,
+    layout_height: f32,
+    max_bidi_depth: u32,
+    line_count: u32,
+};
+
+pub const ClusterMetrics = extern struct {
+    width: f32,
+    length: u16,
+    flags: u16,
+};
+
+extern "dwrite" fn DWriteCreateFactory(u32, *const Guid, *?*Com) callconv(.winapi) HRESULT;
+
+pub fn createFactory() Error!*Com {
+    var out: ?*Com = null;
+    try check(DWriteCreateFactory(0, &iid_factory, &out)); // shared factory
+    return out orelse error.DirectWrite;
+}
+
+/// Any COM object: a pointer to its vtable.
+pub const Com = extern struct {
+    vtable: [*]const *const anyopaque,
+
+    fn slot(self: *Com, comptime index: usize, comptime F: type) F {
+        return @ptrCast(@alignCast(self.vtable[index]));
+    }
+
+    pub fn addRef(self: *Com) void {
+        _ = self.slot(1, *const fn (*Com) callconv(.winapi) u32)(self);
+    }
+
+    pub fn release(self: *Com) void {
+        _ = self.slot(2, *const fn (*Com) callconv(.winapi) u32)(self);
+    }
+
+    // IDWriteFactory
+
+    pub fn createTextFormat(
+        f: *Com,
+        family: [*:0]const u16,
+        weight: u32,
+        size: f32,
+        locale: [*:0]const u16,
+    ) Error!*Com {
+        const F = *const fn (
+            *Com,
+            [*:0]const u16,
+            ?*Com,
+            u32,
+            u32,
+            u32,
+            f32,
+            [*:0]const u16,
+            *?*Com,
+        ) callconv(.winapi) HRESULT;
+        var out: ?*Com = null;
+        try check(f.slot(15, F)(
+            f,
+            family,
+            null,
+            weight,
+            font_style_normal,
+            font_stretch_normal,
+            size,
+            locale,
+            &out,
+        ));
+        return out orelse error.DirectWrite;
+    }
+
+    pub fn createTextLayout(f: *Com, str: []const u16, format: *Com, w: f32, h: f32) Error!*Com {
+        const F = *const fn (
+            *Com,
+            [*]const u16,
+            u32,
+            *Com,
+            f32,
+            f32,
+            *?*Com,
+        ) callconv(.winapi) HRESULT;
+        var out: ?*Com = null;
+        try check(f.slot(18, F)(f, str.ptr, @intCast(str.len), format, w, h, &out));
+        return out orelse error.DirectWrite;
+    }
+
+    pub fn createGlyphRunAnalysis(
+        f: *Com,
+        run: *const GlyphRun,
+        pixels_per_dip: f32,
+        baseline_x: f32,
+        baseline_y: f32,
+    ) Error!*Com {
+        const F = *const fn (
+            *Com,
+            *const GlyphRun,
+            f32,
+            ?*const Matrix,
+            u32,
+            u32,
+            f32,
+            f32,
+            *?*Com,
+        ) callconv(.winapi) HRESULT;
+        var out: ?*Com = null;
+        try check(f.slot(23, F)(
+            f,
+            run,
+            pixels_per_dip,
+            null,
+            rendering_mode_natural_symmetric,
+            measuring_mode_natural,
+            baseline_x,
+            baseline_y,
+            &out,
+        ));
+        return out orelse error.DirectWrite;
+    }
+
+    // IDWriteTextFormat (and IDWriteTextLayout, which inherits it)
+
+    pub fn setWordWrapping(t: *Com, mode: u32) Error!void {
+        try check(t.slot(5, *const fn (*Com, u32) callconv(.winapi) HRESULT)(t, mode));
+    }
+
+    pub fn setLineSpacing(t: *Com, method: u32, spacing: f32, baseline: f32) Error!void {
+        const F = *const fn (*Com, u32, f32, f32) callconv(.winapi) HRESULT;
+        try check(t.slot(10, F)(t, method, spacing, baseline));
+    }
+
+    // IDWriteTextLayout
+
+    pub fn draw(l: *Com, context: *anyopaque, renderer: *anyopaque, x: f32, y: f32) Error!void {
+        const F = *const fn (*Com, *anyopaque, *anyopaque, f32, f32) callconv(.winapi) HRESULT;
+        try check(l.slot(58, F)(l, context, renderer, x, y));
+    }
+
+    pub fn lineMetrics(l: *Com, arena: std.mem.Allocator) ListError![]LineMetrics {
+        const F = *const fn (*Com, ?[*]LineMetrics, u32, *u32) callconv(.winapi) HRESULT;
+        return counted(LineMetrics, l, 59, F, arena);
+    }
+
+    pub fn metrics(l: *Com) Error!TextMetrics {
+        var m: TextMetrics = undefined;
+        try check(l.slot(60, *const fn (*Com, *TextMetrics) callconv(.winapi) HRESULT)(l, &m));
+        return m;
+    }
+
+    pub fn clusterMetrics(l: *Com, arena: std.mem.Allocator) ListError![]ClusterMetrics {
+        const F = *const fn (*Com, ?[*]ClusterMetrics, u32, *u32) callconv(.winapi) HRESULT;
+        return counted(ClusterMetrics, l, 62, F, arena);
+    }
+
+    // IDWriteGlyphRunAnalysis
+
+    pub fn alphaTextureBounds(a: *Com) Error!Rect {
+        var r: Rect = undefined;
+        const F = *const fn (*Com, u32, *Rect) callconv(.winapi) HRESULT;
+        try check(a.slot(3, F)(a, texture_cleartype_3x1, &r));
+        return r;
+    }
+
+    /// Three bytes per pixel (ClearType's subpixels), rows of `bounds`' width.
+    pub fn createAlphaTexture(a: *Com, bounds: *const Rect, out: []u8) Error!void {
+        const F = *const fn (*Com, u32, *const Rect, [*]u8, u32) callconv(.winapi) HRESULT;
+        try check(a.slot(4, F)(a, texture_cleartype_3x1, bounds, out.ptr, @intCast(out.len)));
+    }
+};
+
+/// Calls a "fill this array" method twice: once for the count, once for the items.
+fn counted(
+    comptime T: type,
+    obj: *Com,
+    comptime index: usize,
+    comptime F: type,
+    arena: std.mem.Allocator,
+) ListError![]T {
+    var n: u32 = 0;
+    const first = obj.slot(index, F)(obj, null, 0, &n);
+    if (first != e_not_sufficient_buffer) try check(first);
+    const items = try arena.alloc(T, n);
+    if (n == 0) return items;
+    try check(obj.slot(index, F)(obj, items.ptr, n, &n));
+    return items[0..n];
+}
+
+comptime {
+    std.debug.assert(@sizeOf(ClusterMetrics) == 8);
+    std.debug.assert(@sizeOf(LineMetrics) == 24);
+    std.debug.assert(@sizeOf(TextMetrics) == 36);
+}

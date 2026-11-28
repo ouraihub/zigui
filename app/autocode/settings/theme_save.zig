@@ -1,0 +1,151 @@
+//! Patches theme selections without rewriting unrelated JSONC.
+const std = @import("std");
+const json = @import("settings_json.zig");
+const Appearance = @import("settings_theme.zig").Appearance;
+const Allocator = std.mem.Allocator;
+const Span = struct { start: usize, end: usize };
+const Scanner = std.json.Scanner;
+
+/// The caller owns the result via its scratch arena. The source is validated before editing.
+pub fn patch(
+    arena: Allocator,
+    source: []const u8,
+    name: []const u8,
+    target: Appearance,
+    system: Appearance,
+) (json.Error || error{InvalidSettings})![]const u8 {
+    const normalized = try json.normalize(arena, source);
+    const root = try json.parseNormalized(arena, normalized);
+    if (root != .object) return error.InvalidSettings;
+    const quoted = try std.json.Stringify.valueAlloc(arena, name, .{});
+    const found = try fields(arena, normalized, .{ "theme", "" });
+    const theme = json.field(root, "theme") orelse
+        return insert(arena, source, found, try member(arena, "theme", quoted));
+    const span = found.values[0].?;
+    switch (theme) {
+        .string => return splice(arena, source, span, quoted),
+        .object => {},
+        else => return error.InvalidSettings,
+    }
+
+    const side = @tagName(target);
+    const current_mode = if (json.field(theme, "mode")) |m| blk: {
+        if (m != .string) return error.InvalidSettings;
+        break :blk m.string;
+    } else "system";
+    const mode_needed = !std.mem.eql(u8, current_mode, side) and
+        !(std.mem.eql(u8, current_mode, "system") and target == system);
+    if (!std.mem.eql(u8, current_mode, "system") and
+        !std.mem.eql(u8, current_mode, "light") and
+        !std.mem.eql(u8, current_mode, "dark")) return error.InvalidSettings;
+
+    const nested = try fields(arena, normalized[span.start..span.end], .{ side, "mode" });
+    const raw = source[span.start..span.end];
+    const mode_value = if (target == .light) "\"light\"" else "\"dark\"";
+    var additions: []const u8 = "";
+    var edits: [2]Edit = undefined;
+    var count: usize = 0;
+    for ([_][]const u8{ side, "mode" }, [_][]const u8{ quoted, mode_value }, 0..) |key, val, i| {
+        if (i == 1 and !mode_needed) break;
+        if (nested.values[i]) |value_span| {
+            edits[count] = .{ .span = value_span, .text = val };
+            count += 1;
+        } else {
+            const field = try member(arena, key, val);
+            additions = if (additions.len == 0) field else try std.mem.concat(arena, u8, &.{ additions, ", ", field });
+        }
+    }
+    if (count == 2 and edits[0].span.start < edits[1].span.start) {
+        std.mem.swap(Edit, &edits[0], &edits[1]);
+    }
+    var updated = raw;
+    for (edits[0..count]) |edit| updated = try splice(arena, updated, edit.span, edit.text);
+    if (additions.len != 0) updated = try insert(arena, updated, nested, additions);
+    return splice(arena, source, span, updated);
+}
+
+/// Patches a fixed icon choice or the active side of a dynamic choice, preserving mode.
+pub fn patchIcon(
+    arena: Allocator,
+    source: []const u8,
+    name: ?[]const u8,
+    system: Appearance,
+) (json.Error || error{InvalidSettings})![]const u8 {
+    const key = "icon_theme";
+    const normalized = try json.normalize(arena, source);
+    const root = try json.parseNormalized(arena, normalized);
+    if (root != .object) return error.InvalidSettings;
+    const quoted = try std.json.Stringify.valueAlloc(arena, name, .{});
+    const found = try fields(arena, normalized, .{ key, "" });
+    const span = found.values[0] orelse
+        return insert(arena, source, found, try member(arena, key, quoted));
+    const value = json.field(root, key).?;
+    if (value == .string or value == .null) return splice(arena, source, span, quoted);
+    if (value != .object) return error.InvalidSettings;
+    const mode = json.field(value, "mode") orelse std.json.Value{ .string = "system" };
+    if (mode != .string) return error.InvalidSettings;
+    const side = if (std.mem.eql(u8, mode.string, "system")) @tagName(system) else mode.string;
+    if (!std.mem.eql(u8, side, "light") and !std.mem.eql(u8, side, "dark"))
+        return error.InvalidSettings;
+    const raw = source[span.start..span.end];
+    const nested = try fields(arena, normalized[span.start..span.end], .{ side, "" });
+    const updated = if (nested.values[0]) |at|
+        try splice(arena, raw, at, quoted)
+    else
+        try insert(arena, raw, nested, try member(arena, side, quoted));
+    return splice(arena, source, span, updated);
+}
+
+const Edit = struct { span: Span, text: []const u8 };
+const Fields = struct {
+    after_open: usize,
+    has_members: bool = false,
+    values: [2]?Span = @splat(null),
+};
+
+fn fields(arena: Allocator, bytes: []const u8, names: [2][]const u8) json.Error!Fields {
+    var scan = Scanner.initCompleteInput(arena, bytes);
+    defer scan.deinit();
+    if (try peek(&scan) != .object_begin) return error.InvalidJson;
+    _ = scan.next() catch |err| return translate(err);
+    var result: Fields = .{ .after_open = scan.cursor };
+    while (try peek(&scan) != .object_end) {
+        const token = scan.nextAllocMax(arena, .alloc_if_needed, bytes.len) catch |err|
+            return translate(err);
+        const key = switch (token) {
+            .string => |text| text,
+            .allocated_string => |text| text,
+            else => return error.InvalidJson,
+        };
+        _ = try peek(&scan); // Skip the colon and whitespace before capturing the value span.
+        const start = scan.cursor;
+        scan.skipValue() catch |err| return translate(err);
+        result.has_members = true;
+        for (names, &result.values) |name, *value| {
+            if (std.mem.eql(u8, key, name)) value.* = .{ .start = start, .end = scan.cursor };
+        }
+    }
+    return result;
+}
+
+fn peek(scan: *Scanner) json.Error!std.json.TokenType {
+    return scan.peekNextTokenType() catch |err| return translate(err);
+}
+
+fn translate(err: anyerror) json.Error {
+    return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidJson;
+}
+
+fn member(arena: Allocator, key: []const u8, value: []const u8) Allocator.Error![]const u8 {
+    return std.mem.concat(arena, u8, &.{ "\"", key, "\": ", value });
+}
+
+fn insert(arena: Allocator, source: []const u8, at: Fields, text: []const u8) Allocator.Error![]const u8 {
+    return std.mem.concat(arena, u8, &.{
+        source[0..at.after_open], text, if (at.has_members) ", " else "", source[at.after_open..],
+    });
+}
+
+fn splice(arena: Allocator, source: []const u8, span: Span, text: []const u8) Allocator.Error![]const u8 {
+    return std.mem.concat(arena, u8, &.{ source[0..span.start], text, source[span.end..] });
+}

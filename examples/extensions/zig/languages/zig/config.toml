@@ -1,0 +1,4 @@
+# Adapted from zed-extensions/zig v0.4.2. Only fields consumed by the preview are shipped.
+name = "Zig"
+grammar = "zig"
+path_suffixes = ["zig", "zon"]

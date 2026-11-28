@@ -1,0 +1,294 @@
+//! Workbench navigation and dock interaction tests with isolated view state.
+const std = @import("std");
+const ui = @import("zigui_ui");
+const shell_module = @import("root.zig");
+const Shell = shell_module.Shell;
+const t = std.testing;
+
+const entries = [_]@import("autocode_project").Entry{
+    .{ .id = "", .name = "", .relative_path = "", .kind = .directory, .parent = null, .depth = 0 },
+    .{
+        .id = "src",
+        .name = "src",
+        .relative_path = "src",
+        .kind = .directory,
+        .parent = 0,
+        .depth = 1,
+    },
+    .{
+        .id = "src/a",
+        .name = "a",
+        .relative_path = "src/a",
+        .kind = .file,
+        .parent = 1,
+        .depth = 2,
+    },
+};
+
+fn expectFocus(tester: *ui.Tester, label: []const u8) !void {
+    try t.expectEqual((try tester.node(label)).id, tester.ctx.focus);
+}
+
+fn expectSelected(tester: *ui.Tester, label: []const u8, selected: bool) !void {
+    try t.expectEqual(@as(?bool, selected), (try tester.node(label)).semantic.button.selected);
+}
+
+test "rail switches views without navigating; choosing a file or conversation navigates" {
+    const gpa = t.allocator;
+    var chat = shell_module.Conversation.init(gpa);
+    defer chat.deinit();
+    var terminal = shell_module.TerminalPane.init(gpa);
+    defer terminal.deinit();
+    var shell: Shell = .{ .locale = .en };
+    defer shell.deinit(gpa);
+    shell.showConversationWorkspace(&chat, &terminal);
+    shell.workspace.status = .ready;
+    shell.workspace.setEntries(&entries);
+    var tester = try ui.Tester.init(gpa, .{ .size = .{ .w = 1040, .h = 680 } });
+    defer tester.deinit();
+    const view = ui.View.init(&shell, Shell.view);
+    tester.frame(view);
+
+    try tester.click("Write a message…");
+    tester.typeText("draft survives");
+    try tester.click("Resize left pane");
+    tester.key(.right, .{});
+    const divider = try tester.find("Resize left pane");
+    const terminal_bounds = try tester.find("Terminal panel");
+
+    try tester.click("Explorer");
+    try expectFocus(&tester, "Files");
+    try expectSelected(&tester, "Explorer", true);
+    try expectSelected(&tester, "New conversation 1", true);
+    try t.expect(!tester.has("Workspace"));
+    try t.expectEqual(terminal_bounds, try tester.find("Terminal panel"));
+    try tester.click("src");
+    try t.expect(!tester.has("src/a"));
+    try t.expect(shell.workspace.open_request == null);
+
+    try tester.click("Chat");
+    try expectFocus(&tester, "Search conversations…");
+    try tester.click("Chat");
+    try t.expect(!tester.has("Resize left pane"));
+    try expectFocus(&tester, "Write a message…");
+    const composer = try tester.node("Write a message…");
+    try t.expectEqualStrings("draft survives", composer.semantic.textbox.value.?);
+
+    // Activate the rail with Tab + Enter, not a click or a direct focus assignment.
+    try focusViaTab(&tester, "Explorer");
+    tester.key(.enter, .{});
+    try expectSelected(&tester, "Explorer", true);
+    try expectSelected(&tester, "New conversation 1", true);
+    try t.expectEqual(divider, try tester.find("Resize left pane"));
+    try t.expect(!tester.has("src/a"));
+    try tester.click("src");
+    try tester.click("src/a");
+    try t.expectEqualStrings("src/a", shell.workspace.open_request.?);
+
+    // Supply the preview as the host does after consuming the file-open intent.
+    shell.workspace.open_request = null;
+    shell.workspace.selection = "src/a";
+    shell.workspace.preview = .{ .lines = &.{"const n = 7;"} };
+    shell.revealWorkspace();
+    tester.frame(view);
+    try tester.expectText("const n = 7;");
+    try expectFocus(&tester, "a");
+    try tester.click("Chat");
+    try expectSelected(&tester, "a", true);
+    try tester.click("Conversations: New conversation 1");
+    try expectSelected(&tester, "New conversation 1", true);
+    try expectFocus(&tester, "Write a message…");
+    try t.expectEqual(@as(u32, 0), tester.ctx.duplicates);
+}
+
+fn focusViaTab(tester: *ui.Tester, name: []const u8) !void {
+    const target = (try tester.node(name)).id;
+    for (0..tester.ctx.focus_order.items.len) |_| {
+        if (tester.ctx.focus == target) return;
+        tester.key(.tab, .{});
+    }
+    try expectFocus(tester, name);
+}
+
+test "project focus shortcut leaves the dock open on return and does not interrupt preedit" {
+    const gpa = t.allocator;
+    var chat = shell_module.Conversation.init(gpa);
+    defer chat.deinit();
+    var terminal = shell_module.TerminalPane.init(gpa);
+    defer terminal.deinit();
+    var shell: Shell = .{ .locale = .en };
+    defer shell.deinit(gpa);
+    shell.showConversationWorkspace(&chat, &terminal);
+    var tester = try ui.Tester.init(gpa, .{ .size = .{ .w = 1040, .h = 680 } });
+    defer tester.deinit();
+    tester.frame(ui.View.init(&shell, Shell.view));
+    try tester.click("Write a message…");
+    const mods: ui.input.Mods = .{ .ctrl = true, .shift = true };
+    tester.ctx.input.preedit = .{ .owner = tester.ctx.focus, .text = "ni", .caret = 2 };
+    tester.key(.e, mods);
+    try expectFocus(&tester, "Write a message…");
+    try expectSelected(&tester, "Chat", true);
+    tester.ctx.input.preedit = null;
+    tester.key(.e, mods);
+    try expectFocus(&tester, "Files");
+    try expectSelected(&tester, "New conversation 1", true);
+    tester.key(.e, mods);
+    try expectFocus(&tester, "Write a message…");
+    try expectSelected(&tester, "Explorer", true);
+    try tester.click("Explorer");
+    try t.expect(!tester.has("Files"));
+    tester.key(.e, mods);
+    try expectFocus(&tester, "Files");
+}
+
+test "translated workbench fields retain focus and edit in place" {
+    const gpa = t.allocator;
+    var chat = shell_module.Conversation.init(gpa);
+    defer chat.deinit();
+    var terminal = shell_module.TerminalPane.init(gpa);
+    defer terminal.deinit();
+    terminal.status = .running;
+    var shell: Shell = .{ .locale = .en };
+    defer shell.deinit(gpa);
+    shell.showConversationWorkspace(&chat, &terminal);
+    var tester = try ui.Tester.init(gpa, .{ .size = .{ .w = 1040, .h = 680 } });
+    defer tester.deinit();
+    const view = ui.View.init(&shell, Shell.view);
+    tester.frame(view);
+
+    for ([_][2][]const u8{
+        .{ "Search conversations…", "搜索会话…" },
+        .{ "Write a message…", "输入消息…" },
+        .{ "Run command", "运行命令" },
+    }) |names| {
+        try tester.click(names[0]);
+        tester.typeText("abc");
+        tester.key(.left, .{});
+        tester.key(.left, .{ .shift = true });
+        const id = (try tester.node(names[0])).id;
+        shell.locale = .zh_cn;
+        tester.frame(view);
+        try t.expectEqual(id, (try tester.node(names[1])).id);
+        try expectFocus(&tester, names[1]);
+        tester.typeText("中");
+        try t.expectEqualStrings("a中c", (try tester.node(names[1])).semantic.textbox.value.?);
+        shell.locale = .en;
+        tester.frame(view);
+    }
+}
+
+test "bottom dock stays inside the center column" {
+    var shell: Shell = .{ .locale = .en };
+    defer shell.deinit(t.allocator);
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 1040, .h = 680 } });
+    defer tester.deinit();
+    tester.frame(ui.View.init(&shell, Shell.view));
+    const before = try tester.find("Files");
+    try tester.click("Output");
+    const left = try tester.find("Files");
+    const bottom = try tester.find("Workspace output");
+    try t.expectEqual(before, left);
+    try t.expect(bottom.x >= left.x + left.w);
+    try t.expectEqual(left.y + left.h, bottom.y + bottom.h);
+}
+
+test "conversation workbench terminal can hide without disturbing the sidebar" {
+    const gpa = t.allocator;
+    var chat = shell_module.Conversation.init(gpa);
+    defer chat.deinit();
+    var terminal = shell_module.TerminalPane.init(gpa);
+    defer terminal.deinit();
+    var shell: Shell = .{ .locale = .en };
+    defer shell.deinit(gpa);
+    shell.showConversationWorkspace(&chat, &terminal);
+    var tester = try ui.Tester.init(gpa, .{ .size = .{ .w = 1531, .h = 1000 } });
+    defer tester.deinit();
+    tester.frame(ui.View.init(&shell, Shell.view));
+    const left = try tester.find("Resize left pane");
+    const bottom = try tester.find("Terminal panel");
+    try t.expectEqual(left.x + left.w, bottom.x);
+    try t.expectEqual(left.y + left.h, bottom.y + bottom.h);
+    try tester.click("Hide terminal panel");
+    try t.expect(!tester.has("Terminal panel"));
+    try t.expectEqual(left, try tester.find("Resize left pane"));
+}
+
+test "Markdown source and preview preserve document selection" {
+    const gpa = t.allocator;
+    const source = "# Notes\n\nSee [guide](https://example.test).\n\n```\nconst n = 7;\n```";
+    var doc = @import("zigui_markdown").Document.init(gpa);
+    defer doc.deinit();
+    try doc.replace(source);
+    var shell: Shell = .{ .locale = .en };
+    defer shell.deinit(gpa);
+    shell.workspace.status = .ready;
+    shell.workspace.selection = "notes.md";
+    shell.workspace.preview = .{ .lines = &.{"# Notes"} };
+    shell.workspace.markdown_doc = &doc;
+    shell.revealWorkspace();
+    var tester = try ui.Tester.init(gpa, .{ .size = .{ .w = 1040, .h = 680 } });
+    defer tester.deinit();
+    tester.frame(ui.View.init(&shell, Shell.view));
+    try tester.expectText("Notes");
+    try tester.expectText("See guide.");
+    try tester.expectText("const n = 7;");
+    try tester.click("Source");
+    try tester.expectText("# Notes");
+    try tester.click("Preview");
+    try tester.expectText("Notes");
+    try t.expectEqualStrings("notes.md", shell.workspace.selection.?);
+}
+
+test "workbench switches tabs and restores a dock without dropping the active tab" {
+    var shell: Shell = .{};
+    defer shell.deinit(std.testing.allocator);
+    var tester = try ui.Tester.init(std.testing.allocator, .{ .size = .{ .w = 1040, .h = 680 } });
+    defer tester.deinit();
+    tester.frame(ui.View.init(&shell, Shell.view));
+    try tester.click("工作区");
+    try t.expectEqual(shell_module.Tab.workspace, shell.active_tab);
+    const id = (try tester.node("工作区")).id;
+    try tester.click("资源管理器");
+    try std.testing.expect(!tester.has("调整左侧面板"));
+    try std.testing.expectEqual(id, (try tester.node("工作区")).id);
+    try tester.click("资源管理器");
+    try std.testing.expect(tester.has("调整左侧面板"));
+    try tester.click("关闭工作区标签");
+    try std.testing.expect(!tester.has("工作区"));
+    try tester.expectText("Autocode 工作台");
+    try tester.click("打开工作区标签");
+    try t.expectEqual(shell_module.Tab.workspace, shell.active_tab);
+}
+
+test "workbench dock splitters drag and accept arrow keys" {
+    var shell: Shell = .{ .right = .{ .extent = 248 }, .bottom = .{ .extent = 224 } };
+    defer shell.deinit(t.allocator);
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 1040, .h = 680 } });
+    defer tester.deinit();
+    const view = ui.View.init(&shell, Shell.view);
+    tester.frame(view);
+    inline for (.{
+        .{ "调整左侧面板", 20, 0, .left },
+        .{ "调整右侧面板", -20, 0, .right },
+        .{ "调整底部面板", 0, -20, .down },
+    }) |case| {
+        const panel = switch (case[3]) {
+            .left => &shell.left.panel,
+            .right => &shell.right,
+            else => &shell.bottom,
+        };
+        const start = (try tester.find(case[0])).center();
+        const before = panel.extent;
+        tester.ctx.input.pointer = start;
+        tester.ctx.input.pointer_down = true;
+        tester.ctx.input.pressed = true;
+        tester.frame(view);
+        tester.moveTo(.{ .x = start.x + case[1], .y = start.y + case[2] });
+        tester.ctx.input.pointer_down = false;
+        tester.ctx.input.released = true;
+        tester.frame(view);
+        try t.expectEqual(before + 20, panel.extent);
+        tester.key(case[3], .{});
+        try t.expectEqual(before + 4, panel.extent);
+    }
+}

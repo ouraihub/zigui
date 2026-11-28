@@ -1,0 +1,15 @@
+# Adapted from zed-extensions/zig v0.4.2 (64fc8ac0fb074565f91764cf76ac5ff68638df8d).
+# Uses the host's pinned Tree-sitter Zig grammar and upstream highlights.scm.
+id = "zig"
+name = "Zig"
+description = "Zig and ZON syntax highlighting in the file preview."
+version = "0.4.2"
+schema_version = 1
+authors = ["Allan Calix <contact@acx.dev>"]
+repository = "https://github.com/zed-extensions/zig"
+languages = ["languages/zig/config.toml"]
+
+[language_servers.zls]
+name = "Zig Language Server"
+languages = ["Zig"]
+command = "zls"

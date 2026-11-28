@@ -1,0 +1,386 @@
+//! End-to-end workbench menu tests using the same view as the native window.
+const std = @import("std");
+const ui = @import("zigui_ui");
+const shell_module = @import("root.zig");
+const settings = @import("autocode_settings");
+const t = std.testing;
+
+fn expectFocus(tester: *ui.Tester, name: []const u8) !void {
+    try t.expectEqual((try tester.node(name)).id, tester.ctx.focus);
+}
+
+test "application menu takes keyboard focus and dispatches only the chosen command" {
+    const gpa = t.allocator;
+    var chat = shell_module.Conversation.init(gpa);
+    defer chat.deinit();
+    var terminal = shell_module.TerminalPane.init(gpa);
+    defer terminal.deinit();
+    var shell: shell_module.Shell = .{ .locale = .en };
+    defer shell.deinit(gpa);
+    shell.showConversationWorkspace(&chat, &terminal);
+    var tester = try ui.Tester.init(gpa, .{ .size = .{ .w = 1040, .h = 680 } });
+    defer tester.deinit();
+    tester.frame(ui.View.init(&shell, shell_module.Shell.view));
+    try tester.click("Write a message…");
+    tester.typeText("keep draft");
+    tester.ctx.input.preedit = .{ .owner = tester.ctx.focus, .text = "ni", .caret = 2 };
+    tester.key(.f10, .{});
+    try t.expect(!tester.has("Quit autocode"));
+    tester.ctx.input.preedit = null;
+    tester.key(.f10, .{});
+    try expectFocus(&tester, "Settings…");
+    tester.typeText("not draft text");
+    tester.key(.right, .{});
+    try expectFocus(&tester, "Open File…");
+    tester.key(.right, .{});
+    for (0..2) |_| tester.key(.right, .{});
+    try expectFocus(&tester, "Toggle left sidebar");
+    tester.key(.down, .{});
+    try expectFocus(&tester, "Toggle terminal panel");
+    tester.key(.enter, .{});
+    try t.expect(!tester.has("Toggle terminal panel"));
+    try t.expect(!tester.has("Terminal panel"));
+    try expectFocus(&tester, "Write a message…");
+    const composer = try tester.node("Write a message…");
+    try t.expectEqualStrings("keep draft", composer.semantic.textbox.value.?);
+
+    tester.key(.f10, .{});
+    tester.key(.left, .{});
+    tester.key(.left, .{});
+    try expectFocus(&tester, "Minimize window");
+    tester.key(.up, .{});
+    try expectFocus(&tester, "Maximize / restore window");
+    tester.key(.enter, .{});
+    try t.expectEqual(@as(?ui.intent.Action, .toggle_maximize), tester.ctx.action);
+    tester.key(.f10, .{});
+    tester.key(.left, .{});
+    tester.key(.left, .{});
+    tester.key(.enter, .{});
+    try t.expectEqual(@as(?ui.intent.Action, .minimize), tester.ctx.action);
+    tester.key(.f10, .{});
+    tester.key(.up, .{});
+    tester.key(.enter, .{});
+    try t.expectEqual(@as(?ui.intent.Action, .close), tester.ctx.action);
+}
+
+test "File menu and Ctrl+O queue the correct action without conflicting with IME" {
+    var shell: shell_module.Shell = .{ .locale = .en };
+    defer shell.deinit(t.allocator);
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 900, .h = 600 } });
+    defer tester.deinit();
+    tester.frame(ui.View.init(&shell, shell_module.Shell.view));
+    tester.key(.f10, .{});
+    tester.key(.right, .{});
+    const save = try tester.node("Save");
+    try t.expect(save.semantic.button.disabled and !save.focusable);
+    try tester.click("Save");
+    try t.expect(shell.menu.open and shell.open_location == null);
+    tester.key(.down, .{});
+    tester.key(.enter, .{});
+    try t.expectEqual(@as(?shell_module.Shell.OpenKind, .folder), shell.open_location);
+    shell.open_location = null;
+    tester.ctx.input.preedit = .{ .owner = tester.ctx.focus, .text = "ni", .caret = 2 };
+    tester.key(.o, .{ .ctrl = true });
+    try t.expectEqual(null, shell.open_location);
+    tester.ctx.input.preedit = null;
+    tester.key(.o, .{ .ctrl = true });
+    try t.expectEqual(@as(?shell_module.Shell.OpenKind, .file), shell.open_location);
+    shell.open_location = null;
+    tester.key(.k, .{ .ctrl = true });
+    tester.key(.o, .{ .ctrl = true });
+    try t.expectEqual(@as(?shell_module.Shell.OpenKind, .folder), shell.open_location);
+}
+
+test "pointer menus switch groups, dismiss without click-through and preserve workspace" {
+    var shell: shell_module.Shell = .{ .locale = .en };
+    defer shell.deinit(t.allocator);
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 320, .h = 480 } });
+    defer tester.deinit();
+    const view = ui.View.init(&shell, shell_module.Shell.view);
+    tester.frame(view);
+    try tester.click("Workspace");
+    try tester.click("Application menu");
+    try expectFocus(&tester, "Settings…");
+    tester.moveTo((try tester.find("View")).center());
+    try expectFocus(&tester, "Toggle left sidebar");
+    const panel = try tester.find("app-menu-popup");
+    try t.expect(panel.x >= 0 and panel.x + panel.w <= tester.ctx.size.w);
+    try t.expect(panel.y >= 0 and panel.y + panel.h <= tester.ctx.size.h);
+    tester.key(.escape, .{});
+    try expectFocus(&tester, "Workspace");
+    try tester.click("Application menu");
+    tester.clickAt(.{ .x = 310, .y = 470 });
+    try t.expect(!shell.center.zoomed);
+    try t.expect(!tester.has("Quit autocode"));
+    try expectFocus(&tester, "Workspace");
+    try t.expectEqual(@as(?bool, true), (try tester.node("Workspace")).semantic.button.selected);
+
+    tester.ctx.size = .{ .w = 1040, .h = 680 };
+    tester.frame(view);
+    const left = try tester.find("Resize left pane");
+    try tester.click("Application menu");
+    try tester.click("View");
+    try tester.click("Toggle left sidebar");
+    try t.expect(!tester.has("Resize left pane"));
+    try expectFocus(&tester, "Workspace");
+    try tester.click("Application menu");
+    try tester.click("View");
+    try tester.click("Toggle left sidebar");
+    try t.expectEqual(left, try tester.find("Resize left pane"));
+    try t.expectEqual(@as(?bool, true), (try tester.node("Workspace")).semantic.button.selected);
+}
+
+test "theme picker restores the composer or gear and preserves the draft" {
+    const gpa = t.allocator;
+    var config = try settings.Config.fromLayers(gpa, &.{.{
+        .theme =
+        \\ {"themes":[{"name":"Midnight","appearance":"dark","style":{"background":"#102030"}}]}
+        ,
+    }});
+    defer config.deinit();
+    var chat = shell_module.Conversation.init(gpa);
+    defer chat.deinit();
+    var terminal = shell_module.TerminalPane.init(gpa);
+    defer terminal.deinit();
+    var shell: shell_module.Shell = .{ .locale = .en };
+    defer shell.deinit(gpa);
+    shell.theme_picker.catalog = config.themeCatalog();
+    shell.showConversationWorkspace(&chat, &terminal);
+    var tester = try ui.Tester.init(gpa, .{ .size = .{ .w = 1040, .h = 680 } });
+    defer tester.deinit();
+    tester.frame(ui.View.init(&shell, shell_module.Shell.view));
+    try tester.click("Write a message…");
+    tester.typeText("keep draft");
+    tester.key(.f10, .{});
+    for (0..2) |_| tester.key(.down, .{});
+    tester.key(.enter, .{});
+    try expectFocus(&tester, "Search themes…");
+    const search_id = tester.ctx.focus;
+    tester.key(.up, .{});
+    try t.expectEqualStrings("Midnight", shell.theme_picker.effectiveName());
+    try t.expectEqual(search_id, tester.ctx.focus);
+    try t.expect((try tester.node("autocode Dark")).semantic.button.selected.?);
+    tester.typeText("zzz");
+    tester.key(.enter, .{});
+    try tester.expectText("No matching themes.");
+    try t.expect(shell.theme_picker.requested == null);
+    tester.key(.a, .{ .ctrl = true });
+    tester.key(.backspace, .{});
+    try t.expectEqualStrings("Midnight", shell.theme_picker.effectiveName());
+    tester.ctx.input.preedit = .{ .owner = search_id, .text = "zhong", .caret = 5 };
+    tester.key(.enter, .{});
+    tester.key(.down, .{});
+    tester.key(.escape, .{});
+    try t.expectEqualStrings("Midnight", shell.theme_picker.effectiveName());
+    try t.expect(shell.theme_picker.open and shell.theme_picker.requested == null);
+    tester.ctx.input.preedit = null;
+    tester.key(.escape, .{});
+    try t.expectEqualStrings("autocode Dark", shell.theme_picker.effectiveName());
+    try expectFocus(&tester, "Write a message…");
+    const composer = try tester.node("Write a message…");
+    try t.expectEqualStrings("keep draft", composer.semantic.textbox.value.?);
+
+    try t.expect(shell.theme_picker.requested == null);
+    try tester.click("Manage");
+    try tester.click("Select theme…");
+    try tester.expectText("Applies until exit");
+    tester.typeText("mdnght");
+    try tester.click("Midnight");
+    const choice = shell.theme_picker.requested orelse return error.ThemeNotConfirmed;
+    try t.expectEqualStrings("Midnight", choice.named);
+    try expectFocus(&tester, "Manage");
+    shell.theme_picker.choice = choice;
+    shell.theme_picker.requested = null;
+    try tester.click("Manage");
+    try tester.click("Select theme…");
+    try t.expect((try tester.node("Midnight")).semantic.button.selected.?);
+    tester.key(.down, .{});
+    try t.expectEqualStrings("autocode Dark", shell.theme_picker.effectiveName());
+    tester.clickAt(.{ .x = 4, .y = 4 });
+    try t.expect(!shell.theme_picker.open);
+    try t.expectEqualStrings("Midnight", shell.theme_picker.effectiveName());
+    try expectFocus(&tester, "Manage");
+}
+
+test "theme package picker filters contributors and restores the full catalog on close" {
+    const entries: []const settings.ThemeInfo = &.{
+        .{ .name = "Built-in", .appearance = .dark },
+        .{ .name = "Package Dark", .appearance = .dark, .package_id = "offline" },
+        .{ .name = "Package Light", .appearance = .light, .package_id = "offline" },
+    };
+    var shell: shell_module.Shell = .{ .locale = .en };
+    defer shell.deinit(t.allocator);
+    shell.theme_picker.catalog = entries;
+    shell.theme_picker.configured_name = "Built-in";
+    shell.theme_picker.package_filter = "offline";
+    shell.theme_picker.open = true;
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 800, .h = 600 } });
+    defer tester.deinit();
+    tester.frame(ui.View.init(&shell, shell_module.Shell.view));
+    try tester.expectText("Package Dark");
+    try t.expect(!tester.has("Built-in"));
+    tester.key(.down, .{});
+    try t.expectEqualStrings("Package Light", shell.theme_picker.effectiveName());
+    tester.key(.escape, .{});
+    try t.expectEqualStrings("Built-in", shell.theme_picker.effectiveName());
+    tester.key(.f10, .{});
+    for (0..2) |_| tester.key(.down, .{});
+    tester.key(.enter, .{});
+    try tester.expectText("Built-in");
+    try tester.click("Package Dark");
+    try t.expectEqualStrings("Package Dark", shell.theme_picker.requested.?.named);
+}
+
+test "keymap viewer shows merged bindings from either menu and restores focus" {
+    const gpa = t.allocator;
+    var config = try settings.Config.fromLayers(gpa, &.{.{
+        .keymap =
+        \\ [{"bindings":{"ctrl-a":"workspace::Old","ctrl-b":"workspace::Removed"}},
+        \\  {"bindings":{"ctrl-a":["workspace::Open","hidden input"],"ctrl-b":null}},
+        \\  {"context":"Editor","bindings":{"ctrl-k ctrl-s":"editor::Save"}}]
+        ,
+    }});
+    defer config.deinit();
+    var shell: shell_module.Shell = .{ .locale = .en };
+    defer shell.deinit(gpa);
+    const view = ui.View.init(&shell, shell_module.Shell.view);
+    var tester = try ui.Tester.init(gpa, .{ .size = .{ .w = 640, .h = 400 } });
+    defer tester.deinit();
+    tester.frame(view);
+    try tester.click("Manage");
+    try tester.click("View keymap…");
+    try tester.click("Close keymap");
+    try expectFocus(&tester, "Manage");
+
+    shell.settings_menu.bindings = config.keymap();
+    try tester.click("Workspace");
+    tester.key(.f10, .{});
+    tester.key(.down, .{});
+    tester.key(.enter, .{});
+    try tester.expectText("workspace::Open");
+    try tester.expectText("Global");
+    try tester.expectText("Editor");
+    try tester.expectText("ctrl-k ctrl-s");
+    try t.expect(!tester.has("workspace::Old") and !tester.has("workspace::Removed"));
+    try t.expect(!tester.has("hidden input"));
+    tester.key(.f10, .{});
+    try t.expect(!tester.has("Quit autocode"));
+    tester.key(.escape, .{});
+    try expectFocus(&tester, "Workspace");
+    try tester.click("Manage");
+    try tester.click("View keymap…");
+    try tester.expectText("editor::Save");
+    try tester.click("Close keymap");
+    try expectFocus(&tester, "Manage");
+}
+
+test "keymap viewer scrolls virtual rows with the keyboard" {
+    const gpa = t.allocator;
+    var shell: shell_module.Shell = .{ .locale = .en };
+    defer shell.deinit(gpa);
+    var bindings: [40]settings.Binding = @splat(.{
+        .context = "Editor",
+        .keystrokes = "ctrl-a",
+        .action = .{ .name = "editor::Other" },
+        .use_key_equivalents = false,
+    });
+    bindings[0].action.name = "editor::First";
+    bindings[bindings.len - 1].action.name = "editor::Last";
+    shell.settings_menu.bindings = &bindings;
+    var tester = try ui.Tester.init(gpa, .{ .size = .{ .w = 320, .h = 240 } });
+    defer tester.deinit();
+    tester.frame(ui.View.init(&shell, shell_module.Shell.view));
+    tester.key(.f10, .{});
+    tester.key(.down, .{});
+    tester.key(.enter, .{});
+    try tester.expectText("editor::First");
+    try t.expect(!tester.has("editor::Last"));
+    tester.key(.end, .{});
+    const viewport = try tester.find("keymap-bindings");
+    const last = try tester.find("editor::Last");
+    try t.expect(viewport.contains(last.center()));
+    try t.expect(!tester.has("editor::First"));
+    tester.key(.home, .{});
+    try tester.expectText("editor::First");
+}
+
+test "settings use both entries and keep the workbench and focus intact" {
+    const gpa = t.allocator;
+    var chat = shell_module.Conversation.init(gpa);
+    defer chat.deinit();
+    var terminal = shell_module.TerminalPane.init(gpa);
+    defer terminal.deinit();
+    var shell: shell_module.Shell = .{ .locale = .en };
+    defer shell.deinit(gpa);
+    shell.showConversationWorkspace(&chat, &terminal);
+    var tester = try ui.Tester.init(gpa, .{ .size = .{ .w = 320, .h = 480 } });
+    defer tester.deinit();
+    const view = ui.View.init(&shell, shell_module.Shell.view);
+    tester.frame(view);
+    try tester.click("Write a message…");
+    tester.typeText("keep draft");
+    tester.key(.f10, .{});
+    tester.key(.enter, .{});
+    const panel = try tester.find("Settings");
+    const close = try tester.find("Close settings");
+    try t.expect(panel.x >= 0 and panel.x + panel.w <= tester.ctx.size.w);
+    try t.expect(panel.y >= 0 and panel.y + panel.h <= tester.ctx.size.h);
+    try t.expect(panel.contains(close.center()));
+    try expectFocus(&tester, "Theme");
+    tester.key(.enter, .{});
+    try expectFocus(&tester, "Use startup configuration");
+    tester.key(.down, .{});
+    try expectFocus(&tester, "Light");
+    tester.key(.enter, .{});
+    try t.expectEqualStrings(settings.light_theme_name, shell.preferences.requested.?.theme.named);
+    try expectFocus(&tester, "Theme");
+    try tester.click("UI density");
+    tester.key(.escape, .{});
+    try t.expect(shell.preferences.open);
+    try expectFocus(&tester, "UI density");
+    try tester.click("UI density");
+    try tester.click("Compact");
+    try t.expect(shell.preferences.requested.?.density == .compact);
+    try tester.click("Display language");
+    try tester.click("简体中文");
+    try t.expect(shell.preferences.requested.?.locale == .zh_cn);
+    const language = (try tester.node("Display language")).id;
+    shell.locale = .zh_cn;
+    tester.frame(view);
+    try tester.expectText("关闭设置");
+    try t.expectEqual(language, tester.ctx.focus);
+    tester.key(.tab, .{});
+    try expectFocus(&tester, "关闭设置");
+    tester.key(.escape, .{});
+    try expectFocus(&tester, "输入消息…");
+    const composer = try tester.node("输入消息…");
+    try t.expectEqualStrings("keep draft", composer.semantic.textbox.value.?);
+
+    try tester.click("管理");
+    try tester.click("设置…");
+    try t.expectEqual(panel, try tester.find("设置"));
+    const bottom_was_open = shell.bottom.open;
+    const behind = try tester.find("终端");
+    try t.expect(!panel.contains(behind.center()));
+    tester.clickAt(behind.center());
+    try t.expect(!shell.preferences.open);
+    try t.expectEqual(bottom_was_open, shell.bottom.open);
+    try expectFocus(&tester, "管理");
+}
+
+test "language and theme switches retain the selected tab and keyboard focus" {
+    var shell: shell_module.Shell = .{};
+    defer shell.deinit(t.allocator);
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 620, .h = 460 } });
+    defer tester.deinit();
+    tester.frame(ui.View.init(&shell, shell_module.Shell.view));
+    try tester.click("工作区");
+    const id = (try tester.node("工作区")).id;
+    try t.expectEqual(id, tester.ctx.focus);
+    shell.locale = .en;
+    tester.ctx.theme = .dark;
+    tester.frame(ui.View.init(&shell, shell_module.Shell.view));
+    try t.expectEqual(id, (try tester.node("Workspace")).id);
+    try t.expectEqual(id, tester.ctx.focus);
+    try t.expectEqual(shell_module.Tab.workspace, shell.active_tab);
+}

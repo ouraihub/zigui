@@ -1,0 +1,502 @@
+//! The UI submits immutable document snapshots and takes owned results. A writer owns
+//! protocol ordering; stdout and stderr are drained independently so neither can block writes.
+const std = @import("std");
+const base = @import("zigui_base");
+const proc = @import("zigui_proc");
+const rpc = @import("protocol.zig");
+const model = @import("model.zig");
+const Allocator = std.mem.Allocator;
+const Io = std.Io;
+
+pub const Options = model.Options;
+pub const Document = model.Document;
+pub const Position = rpc.Position;
+pub const Range = rpc.Range;
+pub const Diagnostic = rpc.Diagnostic;
+pub const Location = rpc.Location;
+pub const Update = model.Update;
+pub const Status = model.Status;
+pub const Shutdown = enum { graceful, forced };
+
+pub const Session = struct {
+    pub const Options = model.Options;
+    pub const Document = model.Document;
+    pub const Position = rpc.Position;
+    pub const Update = model.Update;
+
+    const Request = struct { generation: u64, id: i64, position: rpc.Position };
+    const Writer = struct { pipe: *Io.Writer, scratch: []u8 };
+    const Action = union(enum) { stop, reply: rpc.Reply, select: ?model.OwnedDocument, definition: Request };
+    const initialize_ms = 10_000;
+    const shutdown_ms = 500;
+
+    gpa: Allocator,
+    io: Io,
+    waker: base.Waker,
+    launch: model.Launch,
+    thread: std.Thread = undefined,
+    joined: ?Shutdown = null,
+
+    // Shared state only. No pipe I/O or wake callbacks under this lock. The borrowed
+    // wire URI points into the worker's open document and is cleared before freeing it.
+    mutex: Io.Mutex = .init,
+    changed: Io.Condition = .init,
+    job: ?*proc.Child = null,
+    stopping: bool = false,
+    shutdown_sent: bool = false,
+    shutdown_response: bool = false,
+    shutdown_result: Shutdown = .forced,
+    sync: ?rpc.Sync = null,
+    pending_select: bool = false,
+    next_document: ?model.OwnedDocument = null,
+    generation: ?u64 = null,
+    wire: ?model.WireDocument = null,
+    next_definition: ?Request = null,
+    latest_definition: ?i64 = null,
+    outstanding: ?Request = null,
+    next_id: i64 = rpc.first_definition_id,
+    replies: [8]rpc.Reply = undefined,
+    reply_head: usize = 0,
+    reply_count: usize = 0,
+    update: model.Update = .{},
+
+    /// Startup and all subprocess I/O run on workers. Options are borrowed only for this
+    /// call. The allocator must be thread-safe; keep the I/O backend and waker alive until deinit.
+    pub fn start(gpa: Allocator, io: Io, waker: base.Waker, options: model.Options) !*Session {
+        if (comptime @import("builtin").os.tag != .windows) return error.UnsupportedPlatform;
+        const self = try gpa.create(Session);
+        errdefer gpa.destroy(self);
+        self.* = .{ .gpa = gpa, .io = io, .waker = waker, .launch = try model.Launch.init(gpa, options) };
+        errdefer self.launch.arena.deinit();
+        self.thread = try std.Thread.spawn(.{}, worker, .{self});
+        return self;
+    }
+
+    /// Each generation identifies an immutable snapshot. Only the latest selection is queued.
+    pub fn select(self: *Session, document: ?model.Document) !void {
+        var owned = if (document) |doc| try model.OwnedDocument.init(self.gpa, doc) else null;
+        defer if (owned) |*doc| doc.arena.deinit();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        try self.requireRunning();
+        const generation = if (document) |doc| doc.generation else null;
+        if (generation == self.generation) return;
+        std.mem.swap(?model.OwnedDocument, &owned, &self.next_document);
+        self.generation = generation;
+        self.pending_select = true;
+        self.invalidateDefinition();
+        if (self.update.diagnostics) |*event| event.arena.deinit();
+        self.update.diagnostics = null;
+        self.changed.broadcast(self.io);
+    }
+
+    pub fn definition(self: *Session, generation: u64, position: rpc.Position) !void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        try self.requireRunning();
+        if (self.generation != generation) return error.StaleDocument;
+        // LSP integers are signed 32-bit; never wrap a live request ID.
+        if (position.line > std.math.maxInt(i32) or position.character > std.math.maxInt(i32)) return error.InvalidPosition;
+        if (self.next_id > std.math.maxInt(i32)) return error.RequestLimit;
+        self.invalidateDefinition();
+        self.latest_definition = self.next_id;
+        self.next_definition = .{ .generation = generation, .id = self.next_id, .position = position };
+        self.next_id += 1;
+        self.changed.broadcast(self.io);
+    }
+
+    fn invalidateDefinition(self: *Session) void {
+        self.latest_definition = null;
+        self.next_definition = null;
+        if (self.update.definition) |*event| event.arena.deinit();
+        self.update.definition = null;
+    }
+
+    fn requireRunning(self: *Session) !void {
+        if (self.stopping or self.update.status == .failed) return error.SessionStopped;
+    }
+
+    /// Moves the latest results into the returned value. The caller owns `Update.deinit()`.
+    pub fn take(self: *Session) model.Update {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        const update = self.update;
+        self.update.diagnostics = null;
+        self.update.definition = null;
+        return update;
+    }
+
+    /// Attempt shutdown/exit, then end the process job and join the workers. Owner thread only.
+    pub fn shutdown(self: *Session) Shutdown {
+        if (self.joined) |result| return result;
+        self.mutex.lockUncancelable(self.io);
+        self.stopping = true;
+        self.changed.broadcast(self.io);
+        const deadline = timeout(self.io, shutdown_ms);
+        // The owner may terminate the job while stdin is blocked or the server ignores
+        // shutdown. All handle lifetime transitions are protected by this same lock.
+        while (self.job != null) {
+            self.changed.waitTimeout(self.io, &self.mutex, deadline) catch {
+                if (self.job) |child| child.terminate();
+                break;
+            };
+        }
+        self.mutex.unlock(self.io);
+        self.thread.join();
+        self.joined = self.shutdown_result;
+        return self.shutdown_result;
+    }
+
+    pub fn deinit(self: *Session) void {
+        _ = self.shutdown();
+        if (self.next_document) |*doc| doc.arena.deinit();
+        while (self.popReply()) |item| {
+            var reply = item;
+            reply.arena.deinit();
+        }
+        self.update.deinit();
+        self.launch.arena.deinit();
+        self.gpa.destroy(self);
+    }
+
+    fn timeout(io: Io, ms: i64) Io.Timeout {
+        return .{ .deadline = .fromNow(io, .{ .clock = .awake, .raw = .fromMilliseconds(ms) }) };
+    }
+
+    fn fail(self: *Session, err: anyerror) void {
+        self.mutex.lockUncancelable(self.io);
+        const report = self.failLocked(err);
+        self.mutex.unlock(self.io);
+        if (report) self.waker.wake();
+    }
+
+    fn failLocked(self: *Session, err: anyerror) bool {
+        if (self.stopping or self.update.status == .failed) return false;
+        self.update.deinit();
+        self.update = .{ .status = .failed, .failure = err };
+        if (self.job) |child| child.terminate();
+        self.changed.broadcast(self.io);
+        return true;
+    }
+
+    fn worker(self: *Session) void {
+        self.run() catch |err| self.fail(err);
+    }
+
+    fn spawn(self: *Session, options: model.Options) !proc.Child {
+        const pin = if (options.executable_digest) |digest| blk: {
+            if (options.argv.len == 0) return error.InvalidArgument;
+            break :blk try @import("launch.zig").verified(
+                self.gpa,
+                self.io,
+                options.argv[0],
+                digest,
+            );
+        } else null;
+        defer if (pin) |file| file.close(self.io);
+        return proc.Child.spawn(self.gpa, .{
+            .argv = options.argv,
+            .env = options.env,
+            .cwd = options.cwd,
+        });
+    }
+
+    fn run(self: *Session) !void {
+        const options = self.launch.options;
+        var child = try self.spawn(options);
+        defer child.deinit();
+        self.mutex.lockUncancelable(self.io);
+        if (self.stopping) {
+            self.mutex.unlock(self.io);
+            return;
+        }
+        self.job = &child;
+        self.mutex.unlock(self.io);
+        var stdout: ?std.Thread = null;
+        var stderr: ?std.Thread = null;
+        var timer: ?std.Thread = null;
+        defer {
+            self.mutex.lockUncancelable(self.io);
+            child.terminate();
+            self.job = null;
+            self.changed.broadcast(self.io);
+            self.mutex.unlock(self.io);
+            if (stdout) |thread| thread.join();
+            if (stderr) |thread| thread.join();
+            if (timer) |thread| thread.join();
+            _ = child.waitTimeout(shutdown_ms) catch null;
+        }
+        stderr = try std.Thread.spawn(.{}, drainStderr, .{ self.io, child.stderrFile() });
+        stdout = try std.Thread.spawn(.{}, readStdout, .{ self, child.stdoutFile() });
+        timer = try std.Thread.spawn(.{}, watchChild, .{ self, &child });
+        var buffer: [8192]u8 = undefined;
+        var pipe = child.stdinFile().?.writerStreaming(self.io, &buffer);
+        const scratch = try self.gpa.alloc(u8, rpc.max_frame_bytes);
+        defer self.gpa.free(scratch);
+        const tx: Writer = .{ .pipe = &pipe.interface, .scratch = scratch };
+        const sync = try self.initialize(tx, options) orelse return;
+        try self.dispatch(tx, options, sync);
+        if (self.tryShutdown(tx)) {
+            child.closeStdin();
+            if ((child.waitTimeout(shutdown_ms) catch null) == 0) self.shutdown_result = .graceful;
+        }
+    }
+
+    fn drainStderr(io: Io, file: Io.File) void {
+        var buffer: [8192]u8 = undefined;
+        while (true) _ = file.readStreaming(io, &.{&buffer}) catch return;
+    }
+
+    fn watchChild(self: *Session, child: *const proc.Child) void {
+        const deadline = timeout(self.io, initialize_ms);
+        self.mutex.lockUncancelable(self.io);
+        var report = false;
+        while (!self.stopping and self.update.status == .starting) {
+            self.changed.waitTimeout(self.io, &self.mutex, deadline) catch {
+                report = self.update.status == .starting and self.failLocked(error.InitializeTimeout);
+                break;
+            };
+        }
+        const watch_exit = !self.stopping and self.update.status == .ready;
+        self.mutex.unlock(self.io);
+        if (report) self.waker.wake();
+        if (watch_exit) {
+            _ = child.wait() catch |err| return self.fail(err);
+            self.fail(error.ServerDisconnected);
+        }
+    }
+
+    fn initialize(self: *Session, tx: Writer, options: model.Options) !?rpc.Sync {
+        try rpc.initialize(tx.pipe, tx.scratch, options.root_uri, options.initialization_options);
+        while (true) {
+            self.mutex.lockUncancelable(self.io);
+            while (!self.stopping and self.update.status != .failed and self.sync == null and self.reply_count == 0)
+                self.changed.waitUncancelable(self.io, &self.mutex);
+            const running = !self.stopping and self.update.status != .failed;
+            const queued = if (running and self.sync == null) self.popReply() else null;
+            const sync = if (running) self.sync else null;
+            self.mutex.unlock(self.io);
+            if (queued) |item| {
+                var reply = item;
+                defer reply.arena.deinit();
+                try reply.send(tx.pipe, tx.scratch, options.configuration, options.settings_key);
+                continue;
+            }
+            if (sync == null) return null;
+            try rpc.notify(tx.pipe, tx.scratch, "initialized", struct {}{});
+            self.mutex.lockUncancelable(self.io);
+            const ready = !self.stopping and self.update.status != .failed;
+            if (ready) {
+                self.update.status = .ready;
+                self.changed.broadcast(self.io);
+            }
+            self.mutex.unlock(self.io);
+            if (!ready) return null;
+            self.waker.wake();
+            return sync;
+        }
+    }
+
+    fn dispatch(self: *Session, tx: Writer, options: model.Options, sync: rpc.Sync) !void {
+        var active: ?model.OwnedDocument = null;
+        defer {
+            self.setWire(null);
+            if (active) |*doc| doc.arena.deinit();
+        }
+        var version: i32 = 0;
+        // ponytail: after 64 distinct URIs, drop ambiguous unversioned reports for new
+        // URIs too rather than forgetting a URI and treating a late report as fresh.
+        var history_arena = std.heap.ArenaAllocator.init(self.gpa);
+        defer history_arena.deinit();
+        var opened: std.StringHashMapUnmanaged(void) = .empty;
+        while (true) {
+            const action = self.nextAction();
+            switch (action) {
+                .stop => break,
+                .reply => |item| {
+                    var reply = item;
+                    defer reply.arena.deinit();
+                    try reply.send(tx.pipe, tx.scratch, options.configuration, options.settings_key);
+                },
+                .select => |item| {
+                    var incoming = item;
+                    defer if (incoming) |*doc| doc.arena.deinit();
+                    try self.cancelObsolete(tx);
+                    self.setWire(null);
+                    const replace = sync == .full and active != null and incoming != null and
+                        std.mem.eql(u8, active.?.view.uri, incoming.?.view.uri) and
+                        std.mem.eql(u8, active.?.view.language_id, incoming.?.view.language_id);
+                    if (!replace) if (active) |doc| try rpc.closeDocument(tx.pipe, tx.scratch, doc.view.uri);
+                    std.mem.swap(?model.OwnedDocument, &incoming, &active);
+                    if (active) |doc| {
+                        if (version == std.math.maxInt(i32)) return error.DocumentVersionLimit;
+                        version += 1;
+                        const view = doc.view;
+                        const first = opened.count() < 64 and !opened.contains(view.uri);
+                        if (first) {
+                            const a = history_arena.allocator();
+                            try opened.put(a, try a.dupe(u8, view.uri), {});
+                        }
+                        self.setWire(.{ .generation = view.generation, .uri = view.uri, .version = version, .unversioned = first });
+                        try rpc.publishDocument(tx.pipe, tx.scratch, replace, view.uri, view.language_id, version, view.text);
+                    }
+                },
+                .definition => |req| {
+                    try self.cancelObsolete(tx);
+                    const doc = active orelse continue;
+                    if (doc.view.generation != req.generation) continue;
+                    self.mutex.lockUncancelable(self.io);
+                    const current = self.latest_definition == req.id and self.generation == req.generation;
+                    if (current) self.outstanding = req;
+                    self.mutex.unlock(self.io);
+                    if (!current) continue;
+                    try rpc.request(tx.pipe, tx.scratch, req.id, "textDocument/definition", .{
+                        .textDocument = .{ .uri = doc.view.uri },
+                        .position = req.position,
+                    });
+                },
+            }
+        }
+    }
+
+    fn cancelObsolete(self: *Session, tx: Writer) !void {
+        self.mutex.lockUncancelable(self.io);
+        const id = if (self.outstanding) |req| req.id else null;
+        const cancel = id != null and self.latest_definition != id;
+        if (cancel) self.outstanding = null;
+        self.mutex.unlock(self.io);
+        if (cancel) try rpc.notify(tx.pipe, tx.scratch, "$/cancelRequest", .{ .id = id.? });
+    }
+
+    fn setWire(self: *Session, wire: ?model.WireDocument) void {
+        self.mutex.lockUncancelable(self.io);
+        self.wire = wire;
+        self.mutex.unlock(self.io);
+    }
+
+    fn popReply(self: *Session) ?rpc.Reply {
+        if (self.reply_count == 0) return null;
+        const reply = self.replies[self.reply_head];
+        self.reply_head = (self.reply_head + 1) % self.replies.len;
+        self.reply_count -= 1;
+        return reply;
+    }
+
+    fn nextAction(self: *Session) Action {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        while (true) {
+            if (self.stopping or self.update.status == .failed) return .stop;
+            if (self.popReply()) |reply| return .{ .reply = reply };
+            if (self.pending_select) {
+                const doc = self.next_document;
+                self.pending_select = false;
+                self.next_document = null;
+                return .{ .select = doc };
+            }
+            if (self.next_definition) |request| {
+                self.next_definition = null;
+                return .{ .definition = request };
+            }
+            self.changed.waitUncancelable(self.io, &self.mutex);
+        }
+    }
+
+    fn tryShutdown(self: *Session, tx: Writer) bool {
+        self.mutex.lockUncancelable(self.io);
+        const graceful = self.stopping and self.update.status == .ready;
+        self.shutdown_sent = graceful;
+        self.mutex.unlock(self.io);
+        if (!graceful) return false;
+        const deadline = timeout(self.io, shutdown_ms);
+        rpc.write(tx.pipe, tx.scratch, .{ .jsonrpc = "2.0", .id = rpc.shutdown_id, .method = "shutdown" }) catch return false;
+        self.mutex.lockUncancelable(self.io);
+        while (!self.shutdown_response) self.changed.waitTimeout(self.io, &self.mutex, deadline) catch break;
+        const responded = self.shutdown_response;
+        self.mutex.unlock(self.io);
+        if (!responded) return false;
+        rpc.write(tx.pipe, tx.scratch, .{ .jsonrpc = "2.0", .method = "exit" }) catch return false;
+        return true;
+    }
+
+    fn readStdout(self: *Session, file: Io.File) void {
+        self.receiveFrames(file) catch |err| self.fail(err);
+    }
+
+    fn receiveFrames(self: *Session, file: Io.File) !void {
+        const body = try self.gpa.alloc(u8, rpc.max_frame_bytes);
+        defer self.gpa.free(body);
+        var buffer: [8192]u8 = undefined;
+        var reader = file.readerStreaming(self.io, &buffer);
+        var frames = proc.StdioReader.init(&reader.interface, body);
+        while (try frames.next()) |frame| {
+            var arena = std.heap.ArenaAllocator.init(self.gpa);
+            defer arena.deinit();
+            const msg = try rpc.envelope(frame, arena.allocator());
+            self.mutex.lockUncancelable(self.io);
+            const wake = self.receiveLocked(msg);
+            self.mutex.unlock(self.io);
+            if (try wake) self.waker.wake();
+        }
+        return error.ServerDisconnected;
+    }
+
+    fn receiveLocked(self: *Session, msg: rpc.Value) !bool {
+        const id = rpc.get(msg, "id");
+        const result = rpc.get(msg, "result");
+        const rpc_error = rpc.get(msg, "error");
+        if (self.stopping) {
+            if (self.shutdown_sent and rpc.integer(id) == rpc.shutdown_id and rpc.get(msg, "method") == null and
+                result != null and result.? == .null and rpc_error == null)
+            {
+                self.shutdown_response = true;
+                self.changed.broadcast(self.io);
+            }
+            return false;
+        }
+        if (self.update.status == .failed) return false;
+        const params = rpc.get(msg, "params");
+        if (rpc.get(msg, "method")) |field| {
+            const method = rpc.string(field) orelse return error.InvalidJsonRpc;
+            if (id) |request_id| {
+                if (self.reply_count == self.replies.len) return error.ServerRequestQueueFull;
+                const reply = try rpc.Reply.init(self.gpa, request_id, method, params);
+                self.replies[(self.reply_head + self.reply_count) % self.replies.len] = reply;
+                self.reply_count += 1;
+                self.changed.broadcast(self.io);
+                return false;
+            }
+            if (!std.mem.eql(u8, method, "textDocument/publishDiagnostics")) return false;
+            const wire = self.wire orelse return false;
+            const payload = params orelse return false;
+            const uri = rpc.string(rpc.get(payload, "uri")) orelse return false;
+            if (!wire.accepts(uri, rpc.get(payload, "version"), self.generation)) return false;
+            const list = rpc.get(payload, "diagnostics") orelse return false;
+            if (list != .array) return false;
+            const event = try model.copyDiagnostics(self.gpa, wire.generation, list.array.items);
+            if (self.update.diagnostics) |*old| old.arena.deinit();
+            self.update.diagnostics = event;
+            return true;
+        }
+        const response_id = rpc.integer(id) orelse return false;
+        if (response_id == rpc.initialize_id) {
+            if (self.sync != null) return false;
+            if (rpc_error != null) return error.InitializeRejected;
+            self.sync = try rpc.syncKind(result orelse return error.InvalidInitializeResult);
+            self.changed.broadcast(self.io);
+            return false;
+        }
+        const req = self.outstanding orelse return false;
+        if (response_id != req.id) return false;
+        self.outstanding = null;
+        if (self.latest_definition != req.id or self.generation != req.generation) return false;
+        const event = try model.copyDefinition(self.gpa, req.generation, if (rpc_error != null) .null else result orelse .null);
+        if (self.update.definition) |*old| old.arena.deinit();
+        self.update.definition = event;
+        return true;
+    }
+};
+
+test "definition drops superseded results" {
+    try @import("session_test.zig").definitionFreshness(Session, Session.receiveLocked);
+}

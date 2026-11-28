@@ -1,0 +1,425 @@
+//! A02 config model. Builds an immutable snapshot from defaults and explicit Autocode JSONC.
+const std = @import("std");
+const json = @import("settings_json.zig");
+const themes = @import("settings_theme.zig");
+const keys = @import("settings_keymap.zig");
+const theme_save = @import("theme_save.zig");
+/// Validates enabled theme contributions for `autocode_extensions` changes.
+pub const extension_themes = @import("extension_themes.zig");
+const extensions = @import("autocode_extensions");
+/// Icon theme contributions and their package resources.
+pub const extension_icons = @import("extension_icons.zig");
+pub const icons = @import("autocode_icons");
+pub const language_registry = @import("language_registry.zig");
+pub const server_registry = @import("server_registry.zig");
+pub const server_settings = @import("server_settings.zig");
+pub const HighlightSpan = extensions.language.syntax.Span;
+const Allocator = std.mem.Allocator;
+const Io = std.Io;
+const settings_file = "settings.json";
+const max_config_bytes = 4 * 1024 * 1024;
+
+/// Host-provided light or dark appearance.
+pub const Appearance = themes.Appearance;
+/// Runtime theme choice; a named choice borrows the config that owns the name.
+pub const ThemeChoice = themes.ThemeChoice;
+/// Borrowed display metadata for a named theme.
+pub const ThemeInfo = themes.ThemeInfo;
+/// Built-in defaults for appearance shortcuts.
+pub const light_theme_name = themes.light_name;
+pub const dark_theme_name = themes.dark_name;
+/// Workbench and editor appearance. The syntax palette borrows the Config.
+pub const UiSettings = themes.UiSettings;
+pub const SyntaxPalette = themes.SyntaxPalette;
+/// A surviving binding with borrowed strings and action input.
+pub const Binding = keys.Binding;
+/// An action name and optional JSON input, borrowed from Config.
+pub const Action = keys.Action;
+
+/// One optional source per config kind. Sources need only live until `fromLayers` returns.
+pub const Layer = struct {
+    settings: ?[]const u8 = null,
+    theme: ?[]const u8 = null,
+    keymap: ?[]const u8 = null,
+};
+
+/// A syntax error, invalid supported field/shape, or allocation failure.
+pub const ParseError = json.Error || themes.Error || keys.Error || server_settings.Error;
+/// Parse errors plus inventory, language compilation, and I/O errors.
+pub const LoadError = ParseError || Io.Dir.ReadFileAllocError || extensions.registry.ReadError || language_registry.Error;
+pub const ChangeError = LoadError || extensions.registry.Error;
+pub const SaveError = LoadError || Io.Dir.CreateFileAtomicError || Io.File.SyncError ||
+    Io.File.Writer.Error || Io.File.Atomic.ReplaceError || error{ ThemeUnavailable, SettingsChanged };
+
+/// Owns its immutable config data; do not copy or mutate internal fields.
+/// Readers may share the snapshot only while its owner keeps it alive.
+pub const Config = struct {
+    arena: std.heap.ArenaAllocator,
+    theme_model: themes.Merge = .{},
+    bindings: []const Binding = &.{},
+    catalog: []const ThemeInfo = &.{},
+    /// Icon themes contributed by enabled extensions, in inventory order.
+    icon_themes: []const extension_icons.Entry = &.{},
+    icon_catalog: []const ThemeInfo = &.{},
+    /// `icon_theme` from settings: a name, or light/dark names; null uses the shipped default.
+    icon_theme_setting: IconThemeSetting = .{},
+    languages: language_registry.Registry = .{},
+    language_servers: server_registry.Registry = .{},
+    lsp_settings: server_settings.Settings = .{},
+
+    /// Loads `settings.json`, `theme.json` and `keymap.json` from a borrowed isolated directory.
+    /// Also reads the published extension inventory. Never writes or discovers user paths.
+    pub fn load(gpa: Allocator, io: Io, dir: ?Io.Dir) LoadError!Config {
+        const config_dir = dir orelse return fromLayers(gpa, &.{});
+        const settings = try readOptional(gpa, io, config_dir, settings_file);
+        defer if (settings) |bytes| gpa.free(bytes);
+        return loadWithSettings(gpa, io, config_dir, settings);
+    }
+
+    /// Validates a replacement snapshot before publishing the selected theme to disk.
+    /// Returns the new snapshot to the caller only after the write succeeds.
+    pub fn saveTheme(
+        gpa: Allocator,
+        io: Io,
+        dir: Io.Dir,
+        name: []const u8,
+        target: Appearance,
+        system: Appearance,
+    ) SaveError!Config {
+        return saveSelection(gpa, io, dir, .{ .theme = .{ .name = name, .target = target } }, system);
+    }
+
+    /// Saves a confirmed icon theme, or null to restore the built-in default.
+    pub fn saveIconTheme(
+        gpa: Allocator,
+        io: Io,
+        dir: Io.Dir,
+        name: ?[]const u8,
+        system: Appearance,
+    ) SaveError!Config {
+        return saveSelection(gpa, io, dir, .{ .icons = name }, system);
+    }
+
+    const SelectionEdit = union(enum) {
+        theme: struct { name: []const u8, target: Appearance },
+        icons: ?[]const u8,
+    };
+
+    fn saveSelection(
+        gpa: Allocator,
+        io: Io,
+        dir: Io.Dir,
+        selection: SelectionEdit,
+        system: Appearance,
+    ) SaveError!Config {
+        var scratch: std.heap.ArenaAllocator = .init(gpa);
+        defer scratch.deinit();
+        const arena = scratch.allocator();
+        const before = try readOptional(arena, io, dir, settings_file);
+        const source = before orelse "{}\n";
+        const patch = switch (selection) {
+            .theme => |theme| try theme_save.patch(arena, source, theme.name, theme.target, system),
+            .icons => |name| try theme_save.patchIcon(arena, source, name, system),
+        };
+        if (patch.len >= max_config_bytes) return error.StreamTooLong;
+        var next = try loadWithSettings(gpa, io, dir, patch);
+        errdefer next.deinit();
+        switch (selection) {
+            .theme => |theme| if (!std.mem.eql(u8, theme.name, next.configuredThemeName(system)))
+                return error.ThemeUnavailable,
+            .icons => |name| if (name) |wanted| {
+                const actual = next.iconTheme(system) orelse return error.ThemeUnavailable;
+                if (!std.mem.eql(u8, wanted, actual.theme.name)) return error.ThemeUnavailable;
+            } else if (next.icon_theme_setting.pick(system) != null) return error.ThemeUnavailable,
+        }
+        if (before) |bytes| if (std.mem.eql(u8, bytes, patch)) return next;
+
+        var atomic = try dir.createFileAtomic(io, settings_file, .{ .replace = true });
+        defer atomic.deinit(io);
+        try atomic.file.writeStreamingAll(io, patch);
+        try atomic.file.sync(io);
+        // Do not overwrite an edit made while building the snapshot or writing the temp file.
+        const current = try readOptional(arena, io, dir, settings_file);
+        if (before) |bytes| {
+            if (!std.mem.eql(u8, bytes, current orelse return error.SettingsChanged))
+                return error.SettingsChanged;
+        } else if (current != null) return error.SettingsChanged;
+        try atomic.replace(io);
+        return next;
+    }
+
+    /// Prepares a complete replacement before publishing the inventory. On failure neither
+    /// the published inventory nor the caller's active Config changes.
+    pub fn changeExtensions(gpa: Allocator, io: Io, dir: Io.Dir, action: extensions.Action) ChangeError!Config {
+        var next: Config = .{ .arena = .init(gpa) };
+        errdefer next.deinit();
+        const Prepare = struct {
+            config: *Config,
+            gpa: Allocator,
+            io: Io,
+            dir: Io.Dir,
+
+            fn run(self: @This(), packs: []const extensions.Package) (LoadError || extension_icons.Error)!void {
+                try self.config.applyPackages(self.gpa, packs, true);
+                const settings = try readOptional(self.gpa, self.io, self.dir, settings_file);
+                defer if (settings) |bytes| self.gpa.free(bytes);
+                try self.config.mergeFiles(self.gpa, self.io, self.dir, settings);
+            }
+        };
+        try extensions.registry.changePrepared(gpa, next.arena.allocator(), io, dir, action, Prepare{
+            .config = &next,
+            .gpa = gpa,
+            .io = io,
+            .dir = dir,
+        }, Prepare.run);
+        return next;
+    }
+
+    fn loadWithSettings(
+        gpa: Allocator,
+        io: Io,
+        config_dir: Io.Dir,
+        settings: ?[]const u8,
+    ) LoadError!Config {
+        var self: Config = .{ .arena = .init(gpa) };
+        errdefer self.deinit();
+        var scratch: std.heap.ArenaAllocator = .init(gpa);
+        defer scratch.deinit();
+        // Icon entries and language metadata borrow package files from the config arena.
+        const installed = try extensions.registry.snapshot(self.arena.allocator(), io, config_dir);
+        var packs: std.ArrayList(extensions.Package) = .empty;
+        for (installed) |item| if (item.pack) |pack| try packs.append(scratch.allocator(), pack);
+        try self.applyPackages(gpa, packs.items, false);
+        try self.mergeFiles(gpa, io, config_dir, settings);
+        return self;
+    }
+
+    fn applyPackages(
+        self: *Config,
+        gpa: Allocator,
+        packs: []const extensions.Package,
+        comptime strict: bool,
+    ) !void {
+        const arena = self.arena.allocator();
+        try extension_themes.apply(&self.theme_model, arena, gpa, packs);
+        self.languages = try language_registry.Registry.collect(arena, gpa, packs);
+        self.language_servers = try server_registry.Registry.collect(arena, gpa, packs, strict);
+        if (strict) {
+            self.icon_themes = try extension_icons.collect(arena, packs);
+            try extension_icons.validateEntries(gpa, self.icon_themes);
+        } else {
+            // Preserve startup behavior for existing inventory with invalid icon themes.
+            self.icon_themes = extension_icons.collect(arena, packs) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => &.{},
+            };
+        }
+        const catalog = try arena.alloc(ThemeInfo, self.icon_themes.len);
+        for (self.icon_themes, catalog) |entry, *item| item.* = .{
+            .name = entry.theme.name,
+            .appearance = if (entry.theme.appearance == .dark) .dark else .light,
+            .package_id = entry.theme.package_id,
+        };
+        self.icon_catalog = catalog;
+    }
+
+    fn mergeFiles(
+        self: *Config,
+        gpa: Allocator,
+        io: Io,
+        dir: Io.Dir,
+        settings: ?[]const u8,
+    ) (ParseError || Io.Dir.ReadFileAllocError)!void {
+        const theme = try readOptional(gpa, io, dir, "theme.json");
+        defer if (theme) |bytes| gpa.free(bytes);
+        const keymap_bytes = try readOptional(gpa, io, dir, "keymap.json");
+        defer if (keymap_bytes) |bytes| gpa.free(bytes);
+        try self.mergeLayers(gpa, &.{.{ .settings = settings, .theme = theme, .keymap = keymap_bytes }});
+    }
+
+    /// Merges layers oldest to newest over the built-ins. Invalid input returns no snapshot.
+    /// Unknown settings/style tokens are ignored; present, supported fields are validated.
+    pub fn fromLayers(gpa: Allocator, layers: []const Layer) ParseError!Config {
+        var self: Config = .{ .arena = .init(gpa) };
+        errdefer self.deinit();
+        try self.mergeLayers(gpa, layers);
+        return self;
+    }
+
+    fn mergeLayers(self: *Config, gpa: Allocator, layers: []const Layer) ParseError!void {
+        const arena = self.arena.allocator();
+        var bindings: keys.Merge = .{};
+        for (layers) |layer| {
+            if (layer.settings) |source| {
+                const root = try json.parse(arena, gpa, source);
+                try self.theme_model.applySettings(arena, root);
+                try self.icon_theme_setting.apply(root);
+                try self.lsp_settings.apply(arena, root);
+            }
+            if (layer.theme) |source| {
+                try self.theme_model.applyFamily(arena, try json.parse(arena, gpa, source));
+            }
+            if (layer.keymap) |source| try bindings.apply(arena, try json.parse(arena, gpa, source));
+        }
+        self.bindings = bindings.finish();
+        self.catalog = try self.theme_model.catalog(arena);
+    }
+
+    /// Closes native queries and releases all snapshot metadata and package resources.
+    pub fn deinit(self: *Config) void {
+        self.languages.deinit(self.arena.child_allocator);
+        self.arena.deinit();
+        self.* = undefined;
+    }
+
+    /// Resolves the configured selection without I/O; `system` is the host's current appearance.
+    pub fn projectUi(self: *const Config, system: Appearance) UiSettings {
+        return self.theme_model.projectNamed(self.configuredThemeName(system)).?;
+    }
+
+    /// Effective startup theme name, including fallback. Borrows this snapshot.
+    pub fn configuredThemeName(self: *const Config, system: Appearance) []const u8 {
+        return self.theme_model.configuredName(system);
+    }
+
+    /// The installed icon theme for `system`, or null to use the shipped default.
+    /// The entry borrows this snapshot.
+    pub fn iconTheme(self: *const Config, system: Appearance) ?*const extension_icons.Entry {
+        const name = self.icon_theme_setting.pick(system) orelse return null;
+        return self.iconThemeNamed(name);
+    }
+
+    pub fn iconThemeNamed(self: *const Config, name: []const u8) ?*const extension_icons.Entry {
+        for (self.icon_themes) |*entry| if (std.mem.eql(u8, entry.theme.name, name)) return entry;
+        return null;
+    }
+
+    /// Borrows the sorted catalog until `deinit`.
+    pub fn themeCatalog(self: *const Config) []const ThemeInfo {
+        return self.catalog;
+    }
+
+    /// Projects an exact theme name without I/O; null means it is not in the catalog.
+    pub fn projectNamedTheme(self: *const Config, name: []const u8) ?UiSettings {
+        return self.theme_model.projectNamed(name);
+    }
+
+    /// Projects an inert candidate for the exact language name. No executable lookup,
+    /// authorization or launch takes place here; the returned fields borrow this snapshot.
+    pub fn languageServer(self: *const Config, language_name: []const u8) ?server_registry.Resolved {
+        return self.language_servers.resolve(self.lsp_settings, language_name);
+    }
+
+    /// Borrows effective bindings in last-definition order, until `deinit`.
+    /// Identity is the exact trimmed context and whitespace-normalized keystroke sequence.
+    /// Null or NoAction removes that identity; a targeted unbind removes only a matching action.
+    pub fn keymap(self: *const Config) []const Binding {
+        return self.bindings;
+    }
+};
+
+/// Autocode `icon_theme`: a fixed name, or `{mode, light, dark}` like `theme`.
+pub const IconThemeSetting = struct {
+    mode: enum { system, light, dark } = .system,
+    light: ?[]const u8 = null,
+    dark: ?[]const u8 = null,
+
+    fn apply(self: *IconThemeSetting, root: std.json.Value) ParseError!void {
+        const v = json.field(root, "icon_theme") orelse return;
+        switch (v) {
+            .null => self.* = .{},
+            .string => |name| self.* = .{ .light = name, .dark = name },
+            .object => {
+                if (json.field(v, "mode")) |m| {
+                    if (m != .string) return error.InvalidSettings;
+                    self.mode = std.meta.stringToEnum(@TypeOf(self.mode), m.string) orelse
+                        return error.InvalidSettings;
+                }
+                if (json.field(v, "light")) |l| self.light = try iconName(l);
+                if (json.field(v, "dark")) |d| self.dark = try iconName(d);
+            },
+            else => return error.InvalidSettings,
+        }
+    }
+
+    fn iconName(value: std.json.Value) ParseError!?[]const u8 {
+        return switch (value) {
+            .null => null,
+            .string => |name| name,
+            else => error.InvalidSettings,
+        };
+    }
+
+    pub fn pick(self: IconThemeSetting, system: Appearance) ?[]const u8 {
+        const dark = switch (self.mode) {
+            .system => system == .dark,
+            .light => false,
+            .dark => true,
+        };
+        return if (dark) self.dark else self.light;
+    }
+};
+
+fn readOptional(
+    gpa: Allocator,
+    io: Io,
+    dir: Io.Dir,
+    path: []const u8,
+) Io.Dir.ReadFileAllocError!?[]u8 {
+    const file = dir.openFile(io, path, .{
+        .allow_directory = false,
+        .follow_symlinks = false,
+        .resolve_beneath = true,
+    }) catch |err| switch (err) {
+        error.FileNotFound => return null,
+        else => |other| return other,
+    };
+    defer file.close(io);
+    var reader = file.reader(io, &.{});
+    const limit: Io.Limit = .limited(max_config_bytes);
+    return reader.interface.allocRemaining(gpa, limit) catch |err| switch (err) {
+        error.ReadFailed => return reader.err.?,
+        error.OutOfMemory, error.StreamTooLong => |other| return other,
+    };
+}
+
+test "invalid local settings prevent an extension uninstall from publishing" {
+    const t = std.testing;
+    const gpa = t.allocator;
+    const io = t.io;
+    var source = t.tmpDir(.{});
+    defer source.cleanup();
+    var dest = t.tmpDir(.{});
+    defer dest.cleanup();
+    try source.dir.createDirPath(io, "themes");
+    try source.dir.writeFile(io, .{
+        .sub_path = "extension.toml",
+        .data = "id = \"moon\"\nname = \"Moon\"\nversion = \"1.0.0\"\nschema_version = 1\n",
+    });
+    try source.dir.writeFile(io, .{ .sub_path = "LICENSE", .data = "MIT\n" });
+    try source.dir.writeFile(io, .{
+        .sub_path = "themes/moon.json",
+        .data = "{\"themes\":[{\"name\":\"Moon\",\"appearance\":\"dark\",\"style\":{}}]}",
+    });
+    var buffer: [Io.Dir.max_path_bytes]u8 = undefined;
+    const path = buffer[0..try source.dir.realPath(io, &buffer)];
+    var active = try Config.changeExtensions(gpa, io, dest.dir, .{ .install = .{ .path = path } });
+    defer active.deinit();
+    try t.expect(active.projectNamedTheme("Moon") != null);
+
+    try dest.dir.writeFile(io, .{ .sub_path = settings_file, .data = "[" });
+    try t.expectError(error.InvalidJson, Config.changeExtensions(gpa, io, dest.dir, .{ .uninstall = "moon" }));
+    try dest.dir.deleteFile(io, settings_file);
+    var published = try Config.load(gpa, io, dest.dir);
+    defer published.deinit();
+    try t.expect(published.projectNamedTheme("Moon") != null);
+    try t.expect(active.projectNamedTheme("Moon") != null);
+}
+
+test {
+    _ = @import("settings_tests.zig");
+    _ = @import("theme_registry_test.zig");
+    _ = @import("icon_theme_test.zig");
+    _ = @import("theme_save_test.zig");
+    _ = @import("server_registry_test.zig");
+}

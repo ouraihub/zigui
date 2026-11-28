@@ -1,0 +1,122 @@
+const std = @import("std");
+const Controller = @import("controller.zig").Controller;
+const View = @import("autocode_shell").Workspace.LanguageService;
+const settings = @import("autocode_settings");
+
+test {
+    _ = @import("session.zig");
+    _ = @import("grants.zig");
+    _ = @import("uri.zig");
+}
+
+test "local zls honors authorization, resolves a definition, reports a diagnostic, and exits" {
+    const t = std.testing;
+    const io = t.io;
+    const a = t.allocator;
+    var env = try t.environ.createMap(a);
+    defer env.deinit();
+    const zls = env.get("AUTOCODE_TEST_ZLS") orelse return error.SkipZigTest;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPath(io, &root_buf)];
+    try env.put("USERPROFILE", root);
+    try env.put("LOCALAPPDATA", root);
+    try env.put("APPDATA", root);
+    const source = "const lib = @import(\"lib.zig\");\npub const result = lib.answer;\n";
+    const broken = "pub const broken = ;\n";
+    try tmp.dir.writeFile(io, .{ .sub_path = "main.zig", .data = source });
+    try tmp.dir.writeFile(io, .{ .sub_path = "lib.zig", .data = "pub const answer = 42;\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "broken.zig", .data = broken });
+    var config = try settings.Config.changeExtensions(a, io, tmp.dir, .{
+        .install = .{ .path = "examples/extensions/zig" },
+    });
+    defer config.deinit();
+    var server = config.languageServer("Zig") orelse return error.MissingZlsContribution;
+    server.path = zls;
+    var controller: Controller = .{ .runtime = .{ .env = &env, .config = tmp.dir, .exe = tmp.dir } };
+    var view: View = .{};
+    defer controller.reset(&view, a);
+    var wake_target: u8 = 0;
+    var ctx: Controller.Context = .{
+        .gpa = a,
+        .io = io,
+        .waker = .{ .ptr = &wake_target, .wakeFn = struct {
+            fn wake(_: *anyopaque) void {}
+        }.wake },
+        .root = root,
+        .server = server,
+        .path = "main.zig",
+        .text = source,
+        .generation = 1,
+    };
+    var storage: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const stages = .{ .approval, .denied, .approval, .ready };
+    inline for (stages) |stage| {
+        const until = std.Io.Timestamp.now(io, .awake).addDuration(.fromSeconds(12));
+        while (view.status != stage) {
+            _ = controller.beforeFrame(&view, ctx, &storage);
+            if (view.status == .failed) {
+                std.debug.print("Language service failed: {?}\n", .{view.notice});
+                return error.LanguageServiceFailed;
+            }
+            pauseUntil(io, until) catch |err| {
+                std.debug.print("waiting for {s}: current {s}\n", .{ @tagName(stage), @tagName(view.status) });
+                return err;
+            };
+        }
+        switch (stage) {
+            .approval => {
+                try t.expect(controller.session == null);
+                view.intent = if (controller.plan != null and ctx.generation == 1) .decline else .approve;
+            },
+            .denied => {
+                try t.expect(controller.session == null);
+                controller.reset(&view, a);
+                _ = controller.beforeFrame(&view, ctx, &storage);
+                while (view.status == .preparing) {
+                    _ = controller.beforeFrame(&view, ctx, &storage);
+                    try pauseUntil(io, until);
+                }
+                try t.expect(view.status == .denied and controller.session == null);
+                try controller.revoke(&view, a, io, "zig");
+                ctx.generation = 2;
+                view.intent = .prepare;
+            },
+            .ready => {},
+            else => unreachable,
+        }
+        controller.afterFrame(&view, ctx);
+    }
+    view.definition = .{ .line = 1, .character = 24 };
+    controller.afterFrame(&view, ctx);
+    const definition_deadline = std.Io.Timestamp.now(io, .awake).addDuration(.fromSeconds(12));
+    const target = while (true) {
+        if (controller.beforeFrame(&view, ctx, &storage)) |navigation| break navigation;
+        if (view.notice != null) return error.DefinitionFailed;
+        pauseUntil(io, definition_deadline) catch return error.DefinitionTimedOut;
+    };
+    try t.expectEqualStrings("lib.zig", target.path);
+    try t.expectEqual(@as(u32, 0), target.point.line);
+
+    ctx.path = "broken.zig";
+    ctx.text = broken;
+    ctx.generation += 1;
+    const diagnostic_deadline = std.Io.Timestamp.now(io, .awake).addDuration(.fromSeconds(12));
+    while (view.diagnostics.len == 0) {
+        _ = controller.beforeFrame(&view, ctx, &storage);
+        if (view.status == .failed) return error.DiagnosticsFailed;
+        pauseUntil(io, diagnostic_deadline) catch return error.DiagnosticsTimedOut;
+    }
+    const diagnostic = controller.diagnostics.?.items[0];
+    try t.expectEqual(.@"error", diagnostic.severity);
+    try t.expectEqual(@as(u32, 0), diagnostic.range.start.line);
+    try t.expectEqual(.graceful, controller.session.?.shutdown());
+    try controller.revoke(&view, a, io, "zig");
+    try t.expect(controller.session == null);
+}
+
+fn pauseUntil(io: std.Io, until: std.Io.Timestamp) !void {
+    if (std.Io.Timestamp.now(io, .awake).nanoseconds >= until.nanoseconds) return error.ZlsTimedOut;
+    try io.sleep(.fromMilliseconds(10), .awake);
+}
