@@ -78,6 +78,8 @@ pub const Shell = struct {
     workspace_open: bool = true,
     locale: Locale = .zh_cn,
     workspace: Workspace = .{},
+    /// Borrowed for the window lifetime; independent of the active file icon theme.
+    activity_icons: ?*ui.SvgCache = null,
     conversation: ?*Conversation = null,
     terminal: ?*TerminalPane = null,
     focus_request: ?FocusDestination = null,
@@ -351,6 +353,10 @@ pub const Shell = struct {
         const manage = ui.iconButton(c, "manage", s.locale.text(.manage), .gear, .{
             .size = rail_width - 8,
             .disabled = s.menu.open or s.center.split_menu or s.settingsOpen(),
+            .svg = if (s.activity_icons) |cache| .{
+                .cache = cache,
+                .source = @embedFile("activity_icons/activity_settings.svg"),
+            } else null,
         });
         if (manage.clicked) s.settings_menu.open = true;
         return manage.id;
@@ -361,6 +367,10 @@ pub const Shell = struct {
         if (ui.iconButton(c, @tagName(sidebar), s.locale.text(sidebar.label()), sidebar.icon(), .{
             .size = rail_width - 8,
             .selected = selected,
+            .svg = if (s.activity_icons) |cache| .{ .cache = cache, .source = switch (sidebar) {
+                .project => @embedFile("activity_icons/activity_explorer.svg"),
+                .conversations => @embedFile("activity_icons/tabler_cat.svg"),
+            } } else null,
         }).clicked) s.toggleSidebar(sidebar);
     }
 

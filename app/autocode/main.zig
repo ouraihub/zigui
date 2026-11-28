@@ -95,6 +95,7 @@ pub fn main(init: std.process.Init) !void {
         break :blk &.{};
     };
     app.shell.workspace.icons.cache = &svg_cache;
+    app.shell.activity_icons = &svg_cache;
     app.icons = &icon_provider;
     app.shell.icon_picker.catalog = config.icon_catalog;
     app.shell.icon_picker.persist = !smoke or options.smoke_theme != null;

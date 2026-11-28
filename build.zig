@@ -327,6 +327,12 @@ fn addWorkbench(
     b.installFile("third_party/tree-sitter/LICENSE", "licenses/tree-sitter.txt");
     b.installFile("third_party/tree-sitter-zig/LICENSE", "licenses/tree-sitter-zig.txt");
     b.installFile("third_party/pcre2/UPSTREAM-LICENSE", "licenses/pcre2.txt");
+    for ([_][]const u8{ "NOTICE.txt", "UPSTREAM-LICENSES.txt" }) |name| {
+        b.installFile(
+            b.fmt("app/autocode/shell/activity_icons/{s}", .{name}),
+            b.fmt("licenses/activity-icons/{s}", .{name}),
+        );
+    }
     const run = b.addRunArtifact(exe);
     run.setCwd(b.path("."));
     run.addPassthruArgs();

@@ -5,7 +5,7 @@
 ## 1. 入口与参考范围
 
 - 实现仓库：`zigui/`；组合入口 `app/autocode/main.zig`，视图 `app/autocode/shell/`，宿主协调 `app/autocode/workbench.zig`。从 [概要设计 §8](02-概要设计.md#8-autocode-应用结构) 和 [工程规范](05-工程规范.md)继续读。
-- 只读参考：`E:/workspace/autocode-dev/autocode`，Zed 派生的 Rust 版。源码下表路径相对此参考根目录。行号是导航线索，文件变化后按符号定位。Zed 的渲染框架是 GPUI，不是 egui。借鉴结构和行为，不直接拷贝 Rust 代码或美术资产。
+- 只读参考：`E:/workspace/autocode-dev/autocode`，Zed 派生的 Rust 版，使用 GPUI。源码表路径相对此参考根目录，按符号定位。交互独立实现；活动栏的项目和管理使用原版 SVG，Agent 对话使用 Tabler Cat。
 - 视觉目标：图 2 的深色对话工作台。窄活动栏、可搜索的左侧会话列表、中央会话标签和限宽正文、底部输入框，以及仅占中央列的终端。文件树及预览从活动栏进入；截图不用于推断实际字体或 DPI。
 
 ## 2. Rust 源码地图

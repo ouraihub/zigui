@@ -39,15 +39,30 @@ test "rail switches views without navigating; choosing a file or conversation na
     defer chat.deinit();
     var terminal = shell_module.TerminalPane.init(gpa);
     defer terminal.deinit();
-    var shell: Shell = .{ .locale = .en };
+    var cache = ui.SvgCache.init(gpa);
+    defer cache.deinit();
+    var shell: Shell = .{ .locale = .en, .activity_icons = &cache };
     defer shell.deinit(gpa);
     shell.showConversationWorkspace(&chat, &terminal);
     shell.workspace.status = .ready;
     shell.workspace.setEntries(&entries);
-    var tester = try ui.Tester.init(gpa, .{ .size = .{ .w = 1040, .h = 680 } });
+    var tester = try ui.Tester.init(gpa, .{ .size = .{ .w = 1040, .h = 680 }, .scale = 1.5 });
     defer tester.deinit();
     const view = ui.View.init(&shell, Shell.view);
     tester.frame(view);
+    // Check the buttons render distinct nonempty device-pixel images, not fallback canvases.
+    var icon_hashes: [3]u64 = undefined;
+    for ([_][]const u8{ "Explorer", "Chat", "Manage" }, 0..) |label, i| {
+        const button = try tester.node(label);
+        const icon = tester.ctx.node(button.first_child).content;
+        try t.expect(icon == .image);
+        const image = icon.image;
+        const scaled = @ceil(tester.ctx.theme.controls.icon_size * tester.ctx.scale);
+        try t.expectEqual(@as(u32, @intFromFloat(scaled)), image.w);
+        try t.expect(std.mem.indexOfNone(u32, image.pixels, &.{0}) != null);
+        icon_hashes[i] = std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(image.pixels));
+        try t.expect(std.mem.indexOfScalar(u64, icon_hashes[0..i], icon_hashes[i]) == null);
+    }
 
     try tester.click("Write a message…");
     tester.typeText("draft survives");

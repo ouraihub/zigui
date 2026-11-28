@@ -5,11 +5,14 @@ const input = @import("input.zig");
 const media = @import("media.zig");
 const widgets = @import("widgets.zig");
 const drawing = @import("canvas.zig");
+const svg_icon = @import("svg_icon.zig");
 
 pub const IconButtonOptions = struct {
     selected: ?bool = null,
     size: f32 = 32,
     disabled: bool = false,
+    /// Draw this SVG through a caller-owned cache, with `kind` as the fallback.
+    svg: ?struct { cache: *svg_icon.SvgCache, source: []const u8 } = null,
 };
 
 pub const Axis = enum { x, y };
@@ -68,7 +71,10 @@ pub fn iconButton(
         c.node(b.index).style.border = th.focus;
         c.node(b.index).style.border_width = m.focus_width;
     }
-    media.iconColor(c, kind, null, if (opts.disabled) th.muted else th.text);
+    const ink = if (opts.disabled) th.muted else th.text;
+    if (opts.svg) |asset| {
+        svg_icon.svgIcon(c, asset.cache, asset.source, kind, .{ .tint = ink });
+    } else media.iconColor(c, kind, null, ink);
     return .{
         .id = it.id,
         .clicked = it.clicked and !opts.disabled,
