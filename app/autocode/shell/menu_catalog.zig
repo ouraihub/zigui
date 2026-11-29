@@ -27,6 +27,8 @@ pub const Command = enum {
     open_recent,
     reveal_file,
     copy_relative_path,
+    open_coding_partners,
+    open_model_services,
 
     pub fn label(command: Command) i18n.Message {
         return switch (command) {
@@ -56,6 +58,8 @@ pub const Command = enum {
             .open_recent => .open_recent,
             .reveal_file => .reveal_file,
             .copy_relative_path => .copy_relative_path,
+            .open_coding_partners => .coding_partners,
+            .open_model_services => .model_services,
         };
     }
 };

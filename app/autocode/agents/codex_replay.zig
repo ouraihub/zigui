@@ -1,6 +1,6 @@
 //! Imports completed text items from a single Codex exec JSONL turn. Never runs commands.
 const std = @import("std");
-const agent = @import("agent_session.zig");
+const agent = @import("session.zig");
 
 pub const max_bytes = 4 * 1024 * 1024;
 const max_line = 256 * 1024;

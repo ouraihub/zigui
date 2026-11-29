@@ -4,7 +4,7 @@ const ui = @import("zigui_ui");
 const shell_module = @import("root.zig");
 const t = std.testing;
 
-const entries = [_]@import("autocode_project").Entry{
+const entries = [_]@import("autocode_project_contract").Entry{
     .{ .id = "", .name = "", .relative_path = "", .kind = .directory, .parent = null, .depth = 0 },
     .{ .id = "src", .name = "src", .relative_path = "src", .kind = .directory, .parent = 0, .depth = 1 },
     .{ .id = "src/main.zig", .name = "main.zig", .relative_path = "src/main.zig", .kind = .file, .parent = 1, .depth = 2 },

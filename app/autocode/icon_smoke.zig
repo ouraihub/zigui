@@ -57,7 +57,8 @@ pub fn run(app: *Workbench) !void {
     if (!eql(u8, active.theme.name, selection)) return error.IconSwitchFailed;
     var reloaded = try settings.Config.load(app.allocator, app.io, dir);
     defer reloaded.deinit();
-    const saved = reloaded.iconTheme(Workbench.systemAppearance()) orelse return error.IconNotSaved;
+    const saved = reloaded.iconTheme(@import("settings_window.zig").systemAppearance()) orelse
+        return error.IconNotSaved;
     if (!eql(u8, saved.theme.name, selection)) return error.IconNotSaved;
 }
 

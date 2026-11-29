@@ -1,11 +1,12 @@
 //! Workspace presentation. The host owns every snapshot and preview supplied here.
 const std = @import("std");
 const ui = @import("zigui_ui");
-const project = @import("autocode_project");
+const project = @import("autocode_project_contract");
 const Locale = @import("autocode_i18n").Locale;
 const markdown = @import("zigui_markdown");
 const document_view = @import("markdown_view.zig");
-const Span = @import("autocode_settings").HighlightSpan;
+const settings = @import("autocode_settings_contract");
+const Span = settings.HighlightSpan;
 const highlights = @import("highlight_preview.zig");
 pub const language_service = @import("language_service.zig");
 pub const FileIcons = @import("file_icons.zig").Icons;
@@ -25,7 +26,7 @@ pub const Workspace = struct {
         end: usize,
         reveal: bool = true,
     };
-    pub const LanguageService = language_service.View;
+    const LanguageService = @import("autocode_language_contract").State;
 
     status: enum { absent, loading, ready, failed } = .absent,
     entries: []const project.Entry = &.{},
@@ -51,7 +52,7 @@ pub const Workspace = struct {
     navigation: ?Target = null,
     font_size: f32 = 15,
     /// Borrows the active theme's immutable syntax colors from the host.
-    syntax: @import("autocode_settings").SyntaxPalette = .{},
+    syntax: settings.SyntaxPalette = .{},
     /// Host-supplied icon theme; built-in glyphs when unset.
     icons: FileIcons = .{},
     // Owns only IDs of collapsed folders. Snapshots can be replaced independently.
@@ -270,10 +271,10 @@ pub const Workspace = struct {
             .failed => ui.text(c, lang.text(.read_failed), opts),
             .lines => |lines| {
                 if (lines.len == 0) {
-                    _ = self.lsp.draw(c, lang);
+                    _ = language_service.draw(&self.lsp, c, lang);
                     return ui.text(c, lang.text(.empty_file), opts);
                 }
-                var viewport = @max(0, height - self.lsp.draw(c, lang));
+                var viewport = @max(0, height - language_service.draw(&self.lsp, c, lang));
                 if (self.markdown_doc) |doc| {
                     const toolbar = ui.div(c).row().wFull().gap(c.theme.controls.inset);
                     const prefix = c.theme.font_size * 1.5 + 2 * c.theme.controls.button_pad_y;
@@ -307,7 +308,7 @@ pub const Workspace = struct {
                     const row = ui.div(c).wFull().h(row_h).shrink(0).clip();
                     defer row.end();
                     const line = lines[index];
-                    self.lsp.sourceRow(c, row, line, index, self.font_size);
+                    language_service.sourceRow(&self.lsp, c, row, line, index, self.font_size);
                     const colored = self.source_spans.len != 0 and self.source.len != 0 and
                         highlights.draw(
                             c,
@@ -334,71 +335,6 @@ pub const Workspace = struct {
         }
     }
 };
-
-test "Zig preview renders built-in and imported syntax colors without reparsing" {
-    const t = std.testing;
-    const Config = @import("autocode_settings").Config;
-    var tmp = t.tmpDir(.{});
-    defer tmp.cleanup();
-    var zig = try Config.changeExtensions(t.allocator, t.io, tmp.dir, .{
-        .install = .{ .path = "examples/extensions/zig" },
-    });
-    defer zig.deinit();
-    var config = try Config.changeExtensions(t.allocator, t.io, tmp.dir, .{
-        .install = .{ .path = "examples/extensions/catppuccin" },
-    });
-    defer config.deinit();
-    const line = "const url = \"https://example.test\"; // note";
-    var workspace: Workspace = .{ .status = .ready, .preview = .{ .lines = &.{line} } };
-    defer workspace.deinit(t.allocator);
-    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 600, .h = 320 } });
-    defer tester.deinit();
-    const view = ui.View.init(&workspace, struct {
-        fn draw(model: *Workspace, c: *ui.Context) void {
-            model.document(c, .en, 200);
-        }
-    }.draw);
-    for ([_][]const u8{ "src/main.zig", "build.zon" }) |path| {
-        workspace.selection = path;
-        workspace.source = line;
-        workspace.language_name = "Zig";
-        const language = config.languages.match(path) orelse return error.MissingLanguage;
-        const query = language.query orelse return error.MissingQuery;
-        const spans = try query.highlight(t.allocator, t.io, line);
-        defer t.allocator.free(spans);
-        workspace.source_spans = spans;
-        for ([_]struct { theme: []const u8, keyword: u24, string: u24, comment: u24 }{
-            .{ .theme = "autocode Light", .keyword = 0x5b43e8, .string = 0x15803d, .comment = 0x6b7280 },
-            .{ .theme = "autocode Dark", .keyword = 0x8b7cf6, .string = 0x34d399, .comment = 0x92929a },
-            .{ .theme = "Catppuccin Mocha", .keyword = 0xcba6f7, .string = 0xa6e3a1, .comment = 0x9399b2 },
-        }) |case| {
-            const prefs = config.projectNamedTheme(case.theme) orelse return error.MissingTheme;
-            tester.ctx.theme = prefs.theme;
-            workspace.syntax = prefs.syntax;
-            tester.frame(view);
-            var keyword = false;
-            var string = false;
-            var comment = false;
-            for (tester.ctx.nodes.items) |node| if (node.content == .canvas) {
-                for (node.content.canvas.shapes.items) |shape| if (shape == .text) {
-                    const run = shape.text;
-                    const eql = std.mem.eql;
-                    if (eql(u8, run.str, "const")) keyword =
-                        std.meta.eql(run.color, ui.Color.hex(case.keyword));
-                    if (eql(u8, run.str, "\"https://example.test\"")) string =
-                        std.meta.eql(run.color, ui.Color.hex(case.string));
-                    if (eql(u8, run.str, "// note")) comment =
-                        std.meta.eql(run.color, ui.Color.hex(case.comment));
-                };
-            };
-            try t.expect(keyword and string and comment);
-        }
-        workspace.language_name = null;
-        workspace.source_spans = &.{};
-        tester.frame(view);
-        try t.expect((try tester.node(line)).content == .text);
-    }
-}
 
 test "source navigation clamps scalar positions and invalidates on replacement" {
     var space: Workspace = .{ .selection = "notes.md", .preview = .{ .lines = &.{ "a😀é", "尾" } } };

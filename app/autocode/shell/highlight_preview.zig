@@ -1,8 +1,9 @@
 //! Draws already evaluated source highlights. No grammar or package handling in the view.
 const std = @import("std");
 const ui = @import("zigui_ui");
-const Span = @import("autocode_settings").HighlightSpan;
-const Palette = @import("autocode_settings").SyntaxPalette;
+const settings = @import("autocode_settings_contract");
+const Span = settings.HighlightSpan;
+const Palette = settings.SyntaxPalette;
 
 /// Draws a row if any evaluated span overlaps it; otherwise the caller draws plain text.
 pub fn draw(

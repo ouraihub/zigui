@@ -5,7 +5,8 @@ const base = @import("zigui_base");
 const project = @import("autocode_project");
 const Shell = @import("autocode_shell").Shell;
 const settings = @import("autocode_settings");
-const appearance = @import("platform/windows/appearance.zig");
+const settings_window = @import("settings_window.zig");
+const coding_partners = @import("coding_partners_host.zig");
 const markdown = @import("zigui_markdown");
 const Terminal = @import("platform/windows/terminal.zig").Terminal;
 const ExtensionHost = @import("extension_host.zig").Host;
@@ -13,6 +14,11 @@ const file_icons = @import("icon_provider.zig");
 const lsp = @import("lsp/controller.zig");
 const locations = @import("workspace_locations.zig");
 const search_host = @import("project_search_host.zig");
+const agents = @import("agents/controller.zig");
+const ProviderHost = @import("model_services_adapter.zig").Host;
+const partner_settings = @import("agents/partner_settings.zig");
+const managed = @import("agents/managed.zig");
+const engines = @import("agents/engine_manager.zig");
 
 pub const Workbench = struct {
     allocator: std.mem.Allocator,
@@ -20,8 +26,11 @@ pub const Workbench = struct {
     config: *settings.Config,
     retired_config: ?settings.Config = null,
     window: *ui.platform.Window,
+    settings_window: ?*ui.platform.Window = null,
+    native_settings: bool = false,
     log: base.Logger,
     io: std.Io,
+    config_dir: ?std.Io.Dir = null,
     workspace_path: ?[]u8 = null,
     applied_theme_name: ?[]const u8 = null,
     terminal: ?*Terminal = null,
@@ -42,6 +51,11 @@ pub const Workbench = struct {
     markdown_doc: ?markdown.Document = null,
     highlights: ?[]settings.HighlightSpan = null,
     language: lsp.Controller = .{},
+    agent: agents.Controller = .{},
+    model_services: ?*ProviderHost = null,
+    engine_manager: ?*engines.Manager = null,
+    partners: partner_settings.Settings = .{},
+    agent_home: ?[]const u8 = null,
     document_generation: base.Generation = .{},
     definition_target: ?lsp.Position = null,
     preview_position: ?@import("autocode_shell").PreviewPosition = null,
@@ -53,38 +67,33 @@ pub const Workbench = struct {
 
     /// Joins the worker before the window or its wake target can be released.
     pub fn deinit(self: *Workbench) void {
+        if (self.engine_manager) |manager| manager.join();
+        settings_window.close(self);
+        self.agent.deinit();
         locations.close(self);
         if (self.terminal) |terminal| terminal.deinit();
         self.shell.deinit(self.allocator);
         if (self.retired_config) |*old| old.deinit();
     }
 
-    pub fn systemAppearance() settings.Appearance {
-        return if (appearance.prefersDark()) .dark else .light;
-    }
-
-    pub fn settingsChanged(ptr: *anyopaque) void {
+    pub fn beforeDestroy(ptr: *anyopaque) void {
         const self: *Workbench = @ptrCast(@alignCast(ptr));
-        const system = systemAppearance();
-        const picker = &self.shell.theme_picker;
-        picker.configured_name = self.config.configuredThemeName(system);
-        const name = picker.effectiveName();
-        const prefs = self.config.projectNamedTheme(name) orelse self.config.projectUi(system);
-        self.applied_theme_name = name;
-        var theme = prefs.theme;
-        if (self.shell.preferences.density == .compact) {
-            theme.controls.gap *= 0.75;
-            theme.controls.button_pad_x *= 0.75;
-            theme.controls.button_pad_y *= 0.75;
-        }
-        self.window.ctx.theme = theme;
-        self.shell.workspace.font_size = prefs.buffer_font_size;
-        self.shell.workspace.syntax = prefs.syntax;
-        _ = file_icons.sync(self);
+        self.agent.deinit();
+        if (self.engine_manager) |manager| manager.join();
+        if (self.model_services) |host| host.stop();
+        settings_window.close(self);
     }
 
     pub fn beforeFrame(ptr: *anyopaque) void {
         const self: *Workbench = @ptrCast(@alignCast(ptr));
+        coding_partners.poll(self);
+        if (self.shell.conversation) |chat| {
+            chat.agent_available = self.agent.env != null and !self.agent.engine_operation and (self.workspace_path != null or self.agent_home != null);
+            chat.default_backend = self.partners.default_backend;
+            chat.sources = self.partners.sources;
+            self.agent.receive(chat);
+        }
+        if (self.settings_window == null) if (self.model_services) |host| host.beforeFrame(&self.shell.preferences);
         if (self.terminal) |terminal| {
             const pane = self.shell.terminal.?;
             const state = terminal.snapshot(&self.terminal_buffer);
@@ -170,50 +179,13 @@ pub const Workbench = struct {
         const self: *Workbench = @ptrCast(@alignCast(ptr));
         if (self.retired_config) |*old| old.deinit();
         self.retired_config = null;
-        const picker = &self.shell.theme_picker;
-        const page = &self.shell.preferences;
-        var update_appearance = false;
-        var locale_changed = false;
-        if (picker.requested) |choice| {
-            picker.requested = null;
-            if (!picker.persist) {
-                picker.choice = choice;
-            } else if (picker.open) {
-                self.saveTheme(choice.named);
+        settings_window.afterFrame(self);
+        if (self.shell.conversation) |chat| {
+            const source = self.agentSource(chat.activeSource());
+            if (self.agent.handle(chat, self.workspace_path orelse self.agent_home, self.io, self.window.waker(), source)) {
+                if (source) |selection| self.model_services.?.service.advanceKey(selection.id);
             }
         }
-        const icon_picker = &self.shell.icon_picker;
-        if (icon_picker.requested) |choice| {
-            icon_picker.requested = null;
-            if (!icon_picker.persist) {
-                icon_picker.choice = choice;
-            } else if (icon_picker.open) {
-                file_icons.save(self, choice.named);
-            }
-        }
-        if (page.requested) |change| {
-            page.requested = null;
-            switch (change) {
-                .theme => |choice| {
-                    picker.choice = choice;
-                },
-                .density => |density| {
-                    page.density = density;
-                    update_appearance = true;
-                },
-                .locale => |locale| {
-                    locale_changed = self.shell.locale != locale;
-                    self.shell.locale = locale;
-                },
-                .icon_theme => |name| file_icons.save(self, name),
-            }
-        }
-        if (self.applied_theme_name) |name| {
-            update_appearance = update_appearance or !std.mem.eql(u8, name, picker.effectiveName());
-        }
-        if (update_appearance) settingsChanged(ptr);
-        if (file_icons.sync(self)) self.window.waker().wake();
-        if (update_appearance or locale_changed) self.window.waker().wake();
         if (locations.handle(self)) return;
         self.applyTerminalIntents();
         self.applyExtensionRequest();
@@ -226,6 +198,12 @@ pub const Workbench = struct {
         self.shell.preview_position = null;
         self.openPreview(requested, null);
         if (space.preview == .loading) self.preview_position = position;
+    }
+
+    fn agentSource(self: *Workbench, id: ?u32) ?managed.Selection {
+        const host = self.model_services orelse return null;
+        const source = host.service.source(id orelse return null) orelse return null;
+        return .{ .dir = self.config_dir orelse return null, .id = source.id, .name = source.name, .url = source.url, .model = source.model, .key = source.key, .protocol = source.protocol };
     }
 
     fn languageContext(self: *Workbench) lsp.Controller.Context {
@@ -317,23 +295,6 @@ pub const Workbench = struct {
         self.changeExtension(request, picked);
     }
 
-    fn saveTheme(self: *Workbench, name: []const u8) void {
-        const picker = &self.shell.theme_picker;
-        const dir = self.extensions.?.config.?; // Persistence requires an open configuration.
-        const system = systemAppearance();
-        const theme = self.config.projectNamedTheme(name).?;
-        defer self.window.waker().wake();
-        const next = settings.Config.saveTheme(self.allocator, self.io, dir, name, theme.appearance, system) catch {
-            self.log.warn("app.theme.save_failed", .{ .code = base.Code.storage });
-            picker.save_failed = true;
-            picker.preview = name;
-            return;
-        };
-        picker.choice = .configured;
-        picker.open = false;
-        self.replaceConfig(next);
-    }
-
     /// Applies the same import path after the folder dialog or in a hidden-window check.
     pub fn changeExtension(
         self: *Workbench,
@@ -364,7 +325,7 @@ pub const Workbench = struct {
             if (!std.mem.eql(u8, confirmed, picker.confirmedName())) {
                 picker.choice = .{ .named = confirmed };
                 picker.rebindChoice();
-                settingsChanged(self);
+                settings_window.settingsChanged(self);
             }
             if (!std.mem.eql(u8, confirmed_icons, icon_picker.confirmedName())) {
                 icon_picker.choice = .{ .named = confirmed_icons };
@@ -386,6 +347,7 @@ pub const Workbench = struct {
         const picker = &self.shell.theme_picker;
         const old = self.config;
         self.shell.settings_menu.bindings = next.keymap();
+        self.shell.preferences.keymap_bindings = next.keymap();
         picker.catalog = next.themeCatalog();
         picker.rebindChoice();
         picker.preview = null;
@@ -407,7 +369,7 @@ pub const Workbench = struct {
         }
         old.* = next;
         self.refreshHighlights();
-        settingsChanged(self);
+        settings_window.settingsChanged(self);
     }
 
     fn applyTerminalIntents(self: *Workbench) void {

@@ -183,6 +183,15 @@ pub const Div = struct {
         return d;
     }
 
+    /// Stays at the end when the previous offset was there. User scroll away wins
+    /// unless the caller explicitly requests a reveal in this frame.
+    pub fn scrollYFollowEnd(d: Div, reveal: bool) Div {
+        d.st().scroll = .y;
+        d.st().follow_scroll_end_y = true;
+        d.st().reveal_scroll_end_y = reveal;
+        return d;
+    }
+
     pub fn scrollX(d: Div) Div {
         d.st().scroll = .x;
         return d;

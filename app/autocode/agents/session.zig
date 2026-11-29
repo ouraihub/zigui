@@ -3,17 +3,12 @@ const std = @import("std");
 const markdown = @import("zigui_markdown");
 const Allocator = std.mem.Allocator;
 
-pub const Outcome = enum { completed, canceled, failed, timed_out };
-pub const Decision = enum { allow_once, deny };
-pub const Event = union(enum) {
-    text_delta: []const u8,
-    text_completed: []const u8,
-    tool_started: struct { id: u64, label: []const u8 },
-    tool_finished: struct { id: u64, failed: bool },
-    permission_requested: struct { id: u64, summary: []const u8 },
-    done: Outcome,
-};
-pub const Reply = struct { turn: u64, id: u64, decision: Decision };
+const events = @import("autocode_agent_events");
+pub const codex_replay = @import("codex_replay.zig");
+pub const Outcome = events.Outcome;
+pub const Decision = events.Decision;
+pub const Event = events.Event;
+pub const Reply = events.Reply;
 pub const Permission = struct {
     id: u64,
     summary: []const u8,
@@ -48,6 +43,8 @@ pub const Session = struct {
     entries: std.ArrayList(Entry) = .empty,
     generation: u64 = 0,
     start_index: usize = 0,
+    prompt_index: ?usize = null,
+    streaming: bool = false,
     phase: Phase = .idle,
     reply: ?Reply = null,
     bytes: usize = 0,
@@ -57,7 +54,7 @@ pub const Session = struct {
     const transcript_limit = 4 * 1024 * 1024;
     const entry_limit = 4096;
 
-    /// Creates an empty session. Mutate only on its owning UI thread.
+    /// Creates an empty session. Mutate only on its owning thread.
     pub fn init(gpa: Allocator) Session {
         return .{ .gpa = gpa };
     }
@@ -74,6 +71,11 @@ pub const Session = struct {
         return self.entries.items;
     }
 
+    pub fn lastPrompt(self: *const Session) []const u8 {
+        const index = self.prompt_index orelse return "";
+        return self.entries.items[index].text();
+    }
+
     /// Adds a local message without starting a provider turn.
     pub fn addLocal(self: *Session, prompt: []const u8) Error!void {
         if (self.phase == .running or self.phase == .waiting) return error.Busy;
@@ -84,6 +86,7 @@ pub const Session = struct {
     /// Records the user prompt and returns the generation to associate with incoming events.
     pub fn begin(self: *Session, prompt: []const u8) Error!u64 {
         try self.addLocal(prompt);
+        self.prompt_index = self.entries.items.len - 1;
         return self.startTurn();
     }
 
@@ -93,9 +96,16 @@ pub const Session = struct {
         return self.startTurn();
     }
 
+    /// Opens a new generation without duplicating the previous prompt.
+    pub fn retry(self: *Session) Error!u64 {
+        if (self.phase != .finished or self.prompt_index == null) return error.InvalidEvent;
+        return self.startTurn();
+    }
+
     fn startTurn(self: *Session) u64 {
         self.start_index = self.entries.items.len;
         self.generation +%= 1;
+        self.streaming = false;
         self.reply = null;
         self.phase = .running;
         return self.generation;
@@ -107,14 +117,16 @@ pub const Session = struct {
         if (self.phase != .running and self.phase != .waiting) return error.InvalidEvent;
         switch (event) {
             .done => |outcome| self.finish(outcome),
+            .text_boundary => self.streaming = false,
             .text_completed => |text| {
                 if (self.phase == .waiting) return error.InvalidEvent;
                 if (text.len != 0) try self.addDocument(text, true);
+                self.streaming = false;
             },
             .text_delta => |delta| {
                 if (self.phase == .waiting) return error.InvalidEvent;
                 if (delta.len == 0) return;
-                if (self.entries.items.len > self.start_index) {
+                if (self.streaming and self.entries.items.len > self.start_index) {
                     const last = &self.entries.items[self.entries.items.len - 1];
                     if (last.* == .assistant) {
                         try self.validateText(delta);
@@ -129,12 +141,14 @@ pub const Session = struct {
                     }
                 }
                 try self.addDocument(delta, true);
+                self.streaming = true;
             },
             .tool_started => |item| {
                 if (self.phase == .waiting or item.label.len == 0 or self.toolIndex(item.id) != null)
                     return error.InvalidEvent;
                 const label = try self.copyText(item.label);
                 self.entries.appendAssumeCapacity(.{ .tool = .{ .id = item.id, .label = label } });
+                self.streaming = false;
                 self.bytes += label.len;
             },
             .tool_finished => |result| {
@@ -156,6 +170,7 @@ pub const Session = struct {
                     .id = request.id,
                     .summary = summary,
                 } });
+                self.streaming = false;
                 self.bytes += summary.len;
             },
         }
@@ -222,3 +237,7 @@ pub const Session = struct {
         self.bytes += text.len;
     }
 };
+
+test {
+    _ = codex_replay;
+}

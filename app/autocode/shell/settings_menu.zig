@@ -2,7 +2,7 @@
 const ui = @import("zigui_ui");
 const i18n = @import("autocode_i18n");
 const Command = @import("app_menu.zig").Command;
-const Binding = @import("autocode_settings").Binding;
+const Binding = @import("autocode_settings_contract").Binding;
 
 pub const Menu = struct {
     open: bool = false,
@@ -16,12 +16,13 @@ pub const Menu = struct {
         const row_h = buttonHeight(c);
         const popup = ui.menu(c, "manage-popup", &self.open, anchor, .{
             .w = 230,
-            .h = 5 * row_h + 6 * m.gap,
+            .h = 7 * row_h + 8 * m.gap,
         }) orelse return null;
         defer popup.end();
         _ = popup.panel.scrollY();
         for ([_]Command{
-            .open_settings, .select_theme, .select_icon_theme, .view_keymap, .open_extensions,
+            .open_settings,        .select_theme,        .select_icon_theme, .view_keymap, .open_extensions,
+            .open_coding_partners, .open_model_services,
         }) |command| {
             if (ui.button(c, locale.text(command.label()), .{
                 .key = @tagName(command),

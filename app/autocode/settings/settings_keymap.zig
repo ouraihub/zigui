@@ -1,24 +1,14 @@
 //! Exact-context keymap merge. Shortcut dispatch and context evaluation belong to the host.
 const std = @import("std");
 const json = @import("settings_json.zig");
+const contract = @import("autocode_settings_contract");
 const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
 const eql = std.mem.eql;
 const whitespace = " \t\r\n";
 
-/// An action identifier and its optional JSON input. Input is read-only and borrowed from Config.
-pub const Action = struct {
-    name: []const u8,
-    input: ?Value = null,
-};
-
-/// A surviving binding. Empty context means global; other contexts are unevaluated predicates.
-pub const Binding = struct {
-    context: []const u8,
-    keystrokes: []const u8,
-    action: Action,
-    use_key_equivalents: bool,
-};
+const Action = contract.Action;
+const Binding = contract.Binding;
 
 /// Shape errors in known keymap fields, or allocation failure.
 pub const Error = Allocator.Error || error{InvalidKeymap};

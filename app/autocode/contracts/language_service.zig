@@ -1,0 +1,15 @@
+//! Language-service status and requests exchanged between the controller and UI.
+pub const State = struct {
+    /// Zero-based position; `character` counts UTF-16 code units.
+    pub const Position = struct { line: u32, character: u32 };
+    pub const Notice = enum { unavailable, no_definition, outside, failed, changed };
+
+    status: enum { hidden, idle, preparing, approval, starting, ready, denied, failed } = .hidden,
+    intent: ?enum { prepare, approve, decline, stop } = null,
+    definition: ?Position = null,
+    notice: ?Notice = null,
+    details: []const u8 = "",
+    diagnostics: []const u8 = "",
+    target: ?Position = null,
+    reveal: ?usize = null,
+};

@@ -15,6 +15,9 @@ pub const SelectOptions = struct {
     /// Shown when `selected` is null, e.g. a value outside `choices`.
     placeholder: []const u8 = "",
     disabled: bool = false,
+    icon_only: ?media.Icon = null,
+    /// Smaller trigger padding for toolbar dropdowns. Menu rows keep their standard size.
+    compact: bool = false,
 };
 
 pub const SelectResponse = struct {
@@ -44,8 +47,11 @@ pub fn select(
     const th = c.theme;
     const m = th.controls;
     c.key(opts.key orelse label);
-    const box = div(c).row().w(opts.width).shrink(0).itemsCenter().gap(m.gap)
-        .px(m.button_pad_x).py(m.button_pad_y).rounded(th.radius).clip();
+    const box = if (opts.icon_only != null)
+        div(c).size(24, 26).shrink(0).center().rounded(th.radius)
+    else
+        div(c).row().w(opts.width).shrink(0).itemsCenter().gap(if (opts.compact) 3 else m.gap)
+            .px(if (opts.compact) 4 else m.button_pad_x).py(if (opts.compact) 2 else m.button_pad_y).rounded(th.radius).clip();
     const it = box.interact(.{
         .name = label,
         .focusable = !opts.disabled,
@@ -63,21 +69,23 @@ pub fn select(
         c.changed = true;
     }
     c.node(box.index).semantic = .{ .button = .{ .disabled = opts.disabled } };
-    _ = box.bg(if (it.pressed) th.surface_pressed else if (it.hovered or state.open)
-        th.surface_hover
-    else
-        th.surface);
-    _ = if (it.focused and !opts.disabled)
-        box.border(th.focus, m.focus_width)
-    else
-        box.border(th.border, m.stroke);
-    {
-        const value = div(c).grow(1).shrink(1).clip();
-        defer value.end();
-        const shown = if (selected) |i| choices[i] else opts.placeholder;
-        widgets.text(c, shown, .{ .truncate = true, .color = if (opts.disabled) th.muted else th.text });
+    if (it.pressed or it.hovered or state.open or opts.icon_only == null) {
+        _ = box.bg(if (it.pressed) th.surface_pressed else if (it.hovered or state.open) th.surface_hover else th.surface);
     }
-    media.icon(c, .chevron_down, null);
+    if (it.focused and !opts.disabled) {
+        _ = box.border(th.focus, m.focus_width);
+    } else if (opts.icon_only == null) _ = box.border(th.border, m.stroke);
+    if (opts.icon_only) |kind| {
+        media.iconColor(c, kind, null, if (opts.disabled) th.muted else th.text);
+    } else {
+        {
+            const value = div(c).grow(1).shrink(1).clip();
+            defer value.end();
+            const shown = if (selected) |i| choices[i] else opts.placeholder;
+            widgets.text(c, shown, .{ .truncate = true, .color = if (opts.disabled) th.muted else th.text });
+        }
+        media.icon(c, if (opts.compact) .chevrons else .chevron_down, null);
+    }
     box.end();
     if (it.clicked and !opts.disabled and !state.open) {
         state.open = true;

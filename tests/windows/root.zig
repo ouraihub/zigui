@@ -2,6 +2,7 @@
 test {
     _ = @import("dwrite_test.zig");
     _ = @import("window_test.zig");
+    _ = @import("window_placement_test.zig");
     _ = @import("uia_test.zig");
     _ = @import("d3d11_tests.zig");
 }

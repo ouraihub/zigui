@@ -2,7 +2,7 @@
 const std = @import("std");
 const base = @import("zigui_base");
 const settings = @import("autocode_settings");
-const View = @import("autocode_shell").Workspace.LanguageService;
+const View = @import("autocode_language_contract").State;
 const launch = @import("launch.zig");
 const grants = @import("grants.zig");
 const uri = @import("uri.zig");
@@ -317,7 +317,7 @@ pub const Controller = struct {
         };
     }
 
-    fn failed(view: *View, notice: View.NoticeType) void {
+    fn failed(view: *View, notice: View.Notice) void {
         view.status = .failed;
         view.notice = notice;
     }

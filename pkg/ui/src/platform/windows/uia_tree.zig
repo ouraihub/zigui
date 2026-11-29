@@ -167,7 +167,7 @@ pub fn property(c: *Context, hwnd: w.HWND, i: u32, id: i32, out: *api.Variant) H
         30031 => boolean(out, available_pattern == .invoke),
         30041 => boolean(out, available_pattern == .toggle),
         30043 => boolean(out, available_pattern == .value),
-        30046 => if (available_pattern == .value) boolean(out, false), // Value.IsReadOnly
+        30046 => if (available_pattern == .value) boolean(out, n.semantic.textbox.read_only), // Value.IsReadOnly
         30079 => if (n.semantic == .button) if (n.semantic.button.selected) |selected| boolean(out, selected),
         30086 => if (available_pattern == .toggle) { // Toggle.ToggleState
             const state = if (n.semantic == .checkbox) n.semantic.checkbox else n.semantic.toggle;

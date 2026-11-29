@@ -13,5 +13,5 @@ pub const Semantic = union(enum) {
     list_item,
     image,
     separator,
-    textbox: struct { value: ?[]const u8, multiline: bool },
+    textbox: struct { value: ?[]const u8, multiline: bool, read_only: bool = false },
 };

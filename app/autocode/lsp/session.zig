@@ -5,6 +5,7 @@ const base = @import("zigui_base");
 const proc = @import("zigui_proc");
 const rpc = @import("protocol.zig");
 const model = @import("model.zig");
+const inbound_io = @import("inbound.zig");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
@@ -226,7 +227,7 @@ pub const Session = struct {
             if (timer) |thread| thread.join();
             _ = child.waitTimeout(shutdown_ms) catch null;
         }
-        stderr = try std.Thread.spawn(.{}, drainStderr, .{ self.io, child.stderrFile() });
+        stderr = try std.Thread.spawn(.{}, inbound_io.drainStderr, .{ self.io, child.stderrFile() });
         stdout = try std.Thread.spawn(.{}, readStdout, .{ self, child.stdoutFile() });
         timer = try std.Thread.spawn(.{}, watchChild, .{ self, &child });
         var buffer: [8192]u8 = undefined;
@@ -240,11 +241,6 @@ pub const Session = struct {
             child.closeStdin();
             if ((child.waitTimeout(shutdown_ms) catch null) == 0) self.shutdown_result = .graceful;
         }
-    }
-
-    fn drainStderr(io: Io, file: Io.File) void {
-        var buffer: [8192]u8 = undefined;
-        while (true) _ = file.readStreaming(io, &.{&buffer}) catch return;
     }
 
     fn watchChild(self: *Session, child: *const proc.Child) void {
@@ -424,21 +420,19 @@ pub const Session = struct {
     }
 
     fn receiveFrames(self: *Session, file: Io.File) !void {
-        const body = try self.gpa.alloc(u8, rpc.max_frame_bytes);
-        defer self.gpa.free(body);
         var buffer: [8192]u8 = undefined;
         var reader = file.readerStreaming(self.io, &buffer);
-        var frames = proc.StdioReader.init(&reader.interface, body);
-        while (try frames.next()) |frame| {
+        var inbound = try inbound_io.Inbound.init(self.gpa, &reader.interface);
+        defer inbound.deinit(self.gpa);
+        while (true) {
             var arena = std.heap.ArenaAllocator.init(self.gpa);
             defer arena.deinit();
-            const msg = try rpc.envelope(frame, arena.allocator());
+            const msg = try inbound.next(arena.allocator());
             self.mutex.lockUncancelable(self.io);
             const wake = self.receiveLocked(msg);
             self.mutex.unlock(self.io);
             if (try wake) self.waker.wake();
         }
-        return error.ServerDisconnected;
     }
 
     fn receiveLocked(self: *Session, msg: rpc.Value) !bool {

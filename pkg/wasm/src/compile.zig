@@ -5,6 +5,7 @@ const types = @import("types.zig");
 const ops = @import("ops.zig");
 const Reader = @import("reader.zig").Reader;
 const module_mod = @import("module.zig");
+const compile_ops = @import("compile_ops.zig");
 const Allocator = std.mem.Allocator;
 const ValType = types.ValType;
 const Error = module_mod.Error;
@@ -106,7 +107,7 @@ const Compiler = struct {
     targets: std.ArrayList(ops.Target) = .empty,
     max_height: u32 = 0,
 
-    fn emit(c: *Compiler, inst: ops.Inst) Error!void {
+    pub fn emit(c: *Compiler, inst: ops.Inst) Error!void {
         try c.insts.append(c.a, inst);
     }
 
@@ -114,7 +115,7 @@ const Compiler = struct {
         return @intCast(c.insts.items.len);
     }
 
-    fn push(c: *Compiler, t: ?ValType) Error!void {
+    pub fn push(c: *Compiler, t: ?ValType) Error!void {
         try c.stack.append(c.a, t);
         c.max_height = @max(c.max_height, @as(u32, @intCast(c.stack.items.len)));
     }
@@ -127,7 +128,7 @@ const Compiler = struct {
         return &c.frames.items[c.frames.items.len - 1];
     }
 
-    fn pop(c: *Compiler) Error!?ValType {
+    pub fn pop(c: *Compiler) Error!?ValType {
         const f = c.top();
         if (c.stack.items.len == f.height) {
             if (f.unreachable_) return null;
@@ -136,12 +137,12 @@ const Compiler = struct {
         return c.stack.pop().?;
     }
 
-    fn expect(c: *Compiler, want: ValType) Error!void {
+    pub fn expect(c: *Compiler, want: ValType) Error!void {
         const got = try c.pop();
         if (got != null and got.? != want) return error.Invalid;
     }
 
-    fn expectAll(c: *Compiler, list: []const ValType) Error!void {
+    pub fn expectAll(c: *Compiler, list: []const ValType) Error!void {
         var i = list.len;
         while (i > 0) {
             i -= 1;
@@ -238,7 +239,7 @@ const Compiler = struct {
             try c.emit(.{ .op = code });
             return c.push(sig.out);
         }
-        if (ops.memoryAccess(code)) |access| return c.memoryOp(r, code, access);
+        if (ops.memoryAccess(code)) |access| return compile_ops.memoryAccess(c, r, code, access);
         switch (code) {
             0x00 => {
                 try c.emit(.{ .op = ops.@"unreachable" });
@@ -345,7 +346,16 @@ const Compiler = struct {
                 try c.emit(.{ .op = ops.select });
                 try c.push(t);
             },
-            else => return c.variable(r, code),
+            0x20...0x24 => try compile_ops.variable(c, r, code),
+            0x25, 0x26, ops.table_init, ops.elem_drop, ops.table_copy, ops.table_grow, ops.table_size, ops.table_fill => try compile_ops.tableOp(c, r, code),
+            0x3f, 0x40, ops.memory_init, ops.data_drop, ops.memory_copy, ops.memory_fill => try compile_ops.memory(c, r, code),
+            0x41 => try c.constant(.i32, @as(u32, @bitCast(try r.sleb(i32)))),
+            0x42 => try c.constant(.i64, @bitCast(try r.sleb(i64))),
+            0x43 => try c.constant(.f32, try r.fixed(u32)),
+            0x44 => try c.constant(.f64, try r.fixed(u64)),
+            0xd0...0xd2 => try compile_ops.reference(c, r, code),
+            0xfd => return error.Unsupported, // vector instructions
+            else => return error.Malformed,
         }
     }
 
@@ -380,160 +390,7 @@ const Compiler = struct {
         c.unreachable_();
     }
 
-    fn memoryOp(c: *Compiler, r: *Reader, code: u16, access: ops.Access) Error!void {
-        // WebAssembly 3.0 memarg: bit 6 announces a memory index; offsets are read as u64.
-        const flags = try r.uleb(u32);
-        if (flags >= 0x80) return error.Malformed;
-        if (flags & 0x40 != 0 and try r.uleb(u32) >= c.m.memories.len) return error.Invalid;
-        const alignment = flags & 0x3f;
-        const wide = try r.uleb(u64);
-        if (c.m.memories.len == 0) return error.Invalid;
-        if (wide > std.math.maxInt(u32)) return error.Invalid;
-        const offset: u32 = @intCast(wide);
-        if ((@as(u64, 1) << @intCast(alignment)) > access.bytes) return error.Invalid;
-        if (access.store) {
-            try c.expect(access.type);
-            try c.expect(.i32);
-        } else {
-            try c.expect(.i32);
-        }
-        try c.emit(.{ .op = code, .a = offset });
-        if (!access.store) try c.push(access.type);
-    }
-
-    fn local(c: *Compiler, r: *Reader) Error!u32 {
-        const i = try r.uleb(u32);
-        if (i >= c.locals.len) return error.Invalid;
-        return i;
-    }
-
-    fn table(c: *Compiler, r: *Reader) Error!u32 {
-        const i = try r.uleb(u32);
-        if (i >= c.m.tables.len) return error.Invalid;
-        return i;
-    }
-
-    fn memoryZero(c: *Compiler, r: *Reader) Error!void {
-        if (try r.byte() != 0) return error.Malformed;
-        if (c.m.memories.len == 0) return error.Invalid;
-    }
-
-    fn data(c: *Compiler, r: *Reader) Error!u32 {
-        const i = try r.uleb(u32);
-        if (i >= c.m.datas.len) return error.Invalid;
-        if (!c.has_data_count) return error.Malformed;
-        return i;
-    }
-
-    fn elem(c: *Compiler, r: *Reader) Error!u32 {
-        const i = try r.uleb(u32);
-        if (i >= c.m.elems.len) return error.Invalid;
-        return i;
-    }
-
-    /// Variables, references, memory and table instructions (spec §3.3.4–3.3.7).
-    fn variable(c: *Compiler, r: *Reader, code: u16) Error!void {
-        const m = c.m;
-        switch (code) {
-            0x20, 0x21, 0x22 => {
-                const i = try c.local(r);
-                const t = c.locals[i];
-                if (code != 0x20) try c.expect(t);
-                if (code != 0x21) try c.push(t);
-                try c.emit(.{ .op = code, .a = i });
-            },
-            0x23, 0x24 => {
-                const g = try r.uleb(u32);
-                if (g >= m.globals.len) return error.Invalid;
-                const t = m.globals[g];
-                if (code == 0x24) {
-                    if (!t.mutable) return error.Invalid;
-                    try c.expect(t.val);
-                } else try c.push(t.val);
-                try c.emit(.{ .op = code, .a = g });
-            },
-            0x25, 0x26 => {
-                const t = try c.table(r);
-                const elem_t = m.tables[t].elem;
-                if (code == 0x26) try c.expect(elem_t);
-                try c.expect(.i32);
-                if (code == 0x25) try c.push(elem_t);
-                try c.emit(.{ .op = code, .a = t });
-            },
-            0x3f, 0x40 => {
-                try c.memoryZero(r);
-                if (code == 0x40) try c.expect(.i32);
-                try c.push(.i32);
-                try c.emit(.{ .op = code });
-            },
-            0x41 => try c.constant(.i32, @as(u32, @bitCast(try r.sleb(i32)))),
-            0x42 => try c.constant(.i64, @bitCast(try r.sleb(i64))),
-            0x43 => try c.constant(.f32, try r.fixed(u32)),
-            0x44 => try c.constant(.f64, try r.fixed(u64)),
-            0xd0 => try c.constant(try module_mod.refType(r), 0),
-            0xd1 => {
-                const got = try c.pop();
-                if (got != null and !got.?.isRef()) return error.Invalid;
-                try c.push(.i32);
-                try c.emit(.{ .op = ops.ref_is_null });
-            },
-            0xd2 => {
-                const f = try r.uleb(u32);
-                if (f >= m.funcs.len) return error.Invalid;
-                if (f >= c.refs.bit_length or !c.refs.isSet(f)) return error.Invalid;
-                try c.push(.funcref);
-                try c.emit(.{ .op = ops.ref_func, .a = f });
-            },
-            ops.memory_init => {
-                const d = try c.data(r);
-                try c.memoryZero(r);
-                try c.expectAll(&.{ .i32, .i32, .i32 });
-                try c.emit(.{ .op = code, .a = d });
-            },
-            ops.data_drop => try c.emit(.{ .op = code, .a = try c.data(r) }),
-            ops.memory_copy => {
-                try c.memoryZero(r);
-                try c.memoryZero(r);
-                try c.expectAll(&.{ .i32, .i32, .i32 });
-                try c.emit(.{ .op = code });
-            },
-            ops.memory_fill => {
-                try c.memoryZero(r);
-                try c.expectAll(&.{ .i32, .i32, .i32 });
-                try c.emit(.{ .op = code });
-            },
-            ops.table_init => {
-                const e = try c.elem(r);
-                const t = try c.table(r);
-                if (m.elems[e].type != m.tables[t].elem) return error.Invalid;
-                try c.expectAll(&.{ .i32, .i32, .i32 });
-                try c.emit(.{ .op = code, .a = e, .b = t });
-            },
-            ops.elem_drop => try c.emit(.{ .op = code, .a = try c.elem(r) }),
-            ops.table_copy => {
-                const dst = try c.table(r);
-                const src = try c.table(r);
-                if (m.tables[dst].elem != m.tables[src].elem) return error.Invalid;
-                try c.expectAll(&.{ .i32, .i32, .i32 });
-                try c.emit(.{ .op = code, .a = dst, .b = src });
-            },
-            ops.table_grow, ops.table_size, ops.table_fill => {
-                const t = try c.table(r);
-                const elem_t = m.tables[t].elem;
-                switch (code) {
-                    ops.table_grow => try c.expectAll(&.{ elem_t, .i32 }),
-                    ops.table_fill => try c.expectAll(&.{ .i32, elem_t, .i32 }),
-                    else => {},
-                }
-                if (code != ops.table_fill) try c.push(.i32);
-                try c.emit(.{ .op = code, .a = t });
-            },
-            0xfd => return error.Unsupported, // vector instructions
-            else => return error.Malformed,
-        }
-    }
-
-    fn constant(c: *Compiler, t: ValType, bits: u64) Error!void {
+    pub fn constant(c: *Compiler, t: ValType, bits: u64) Error!void {
         try c.push(t);
         try c.emit(.{ .op = ops.@"const", .b = bits });
     }

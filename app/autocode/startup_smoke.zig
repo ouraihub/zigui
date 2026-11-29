@@ -1,0 +1,162 @@
+//! Hidden workbench checks and the menu paths shared with PNG captures.
+const std = @import("std");
+const ui = @import("zigui_ui");
+const settings = @import("autocode_settings");
+const Locale = @import("autocode_i18n").Locale;
+const Workbench = @import("workbench.zig").Workbench;
+const settings_window = @import("settings_window.zig");
+const Options = @import("startup_cli.zig").Options;
+
+// Start from the first workbench frame. A capture stops at the selected view.
+pub fn exerciseWorkbench(app: *Workbench, options: Options, original_theme: ui.Theme) !void {
+    const window = app.window;
+    if (options.capture == null) try checkSettingsWindow(app);
+    if (window.pixmap == null) return error.WorkbenchFrameMissing;
+    if (window.ctx.regions.items.len != 1) return error.WorkbenchFrameMissing;
+    var vertical = false;
+    var horizontal = false;
+    for (window.ctx.hits.items) |hit| {
+        vertical = vertical or hit.cursor == .resize_ew;
+        horizontal = horizontal or hit.cursor == .resize_ns;
+    }
+    if (!vertical or !horizontal) return error.WorkbenchSplitterMissing;
+    // Exercise the release view without opening a user window or starting a terminal.
+    window.ctx.input.pushKey(.{ .key = .f10 });
+    window.frame();
+    if (!app.shell.menu.open or window.ctx.focus == 0) return error.WorkbenchMenuMissing;
+    if (options.capture_view == .file_menu) {
+        window.ctx.input.pushKey(.{ .key = .right });
+        window.frame();
+    }
+    if (options.capture != null and options.capture_view == .workbench) {
+        window.ctx.input.pushKey(.{ .key = .escape });
+        window.frame();
+        if (app.shell.menu.open) return error.WorkbenchMenuStillOpen;
+    }
+    if (options.capture_view == .theme or options.capture == null) {
+        for (0..2) |_| {
+            window.ctx.input.pushKey(.{ .key = .down });
+            window.frame();
+        }
+        window.ctx.input.pushKey(.{ .key = .enter });
+        window.frame();
+        if (app.shell.menu.open or !app.shell.theme_picker.open) {
+            return error.ThemePickerMissing;
+        }
+        if (options.capture == null) {
+            window.ctx.input.pushText(settings.light_theme_name);
+            window.frame();
+            const light = app.config.projectNamedTheme(settings.light_theme_name).?;
+            if (!app.shell.theme_picker.open or
+                !std.meta.eql(window.ctx.theme, light.theme)) return error.ThemePreviewFailed;
+            window.ctx.input.pushKey(.{ .key = .escape });
+            window.frame();
+            if (app.shell.theme_picker.open or
+                !std.meta.eql(window.ctx.theme, original_theme)) return error.ThemeRevertFailed;
+            window.ctx.input.pushKey(.{ .key = .f10 });
+            window.frame();
+            for (0..2) |_| {
+                window.ctx.input.pushKey(.{ .key = .down });
+                window.frame();
+            }
+            window.ctx.input.pushKey(.{ .key = .enter });
+            window.frame();
+            window.ctx.input.pushText(settings.light_theme_name);
+            window.frame();
+            window.ctx.input.pushKey(.{ .key = .enter });
+            window.frame();
+            if (app.shell.theme_picker.open or app.shell.theme_picker.choice != .named or
+                !std.mem.eql(u8, app.shell.theme_picker.choice.named, settings.light_theme_name) or
+                !std.meta.eql(window.ctx.theme, light.theme)) return error.ThemeSwitchFailed;
+        }
+    }
+    if (options.capture_view == .keymap) {
+        window.ctx.input.pushKey(.{ .key = .down });
+        window.frame();
+        window.ctx.input.pushKey(.{ .key = .enter });
+        window.frame();
+        if (app.shell.menu.open or !app.shell.settings_menu.keymap_open) {
+            return error.KeymapViewerMissing;
+        }
+    }
+    if (options.capture == null or options.capture_view == .settings) {
+        if (options.capture == null) {
+            window.ctx.input.pushKey(.{ .key = .f10 });
+            window.frame();
+        }
+        window.ctx.input.pushKey(.{ .key = .enter });
+        window.frame();
+        if (app.shell.menu.open or !app.shell.preferences.open) return error.SettingsMissing;
+        if (options.capture != null) {
+            window.ctx.input.pushKey(.{ .key = .enter });
+            window.frame();
+            window.frame();
+        }
+        if (options.capture == null) {
+            // Focus starts at the theme dropdown; the next one holds the density choices.
+            const gap = window.ctx.theme.controls.gap;
+            for ([_]ui.input.Key{ .tab, .enter, .down, .enter }) |key| {
+                window.ctx.input.pushKey(.{ .key = key });
+                window.frame();
+            }
+            if (app.shell.preferences.density != .compact or
+                window.ctx.theme.controls.gap >= gap) return error.DensitySwitchFailed;
+            const before = app.shell.locale;
+            const desired: Locale = if (before == .en) .zh_cn else .en;
+            // The file icon dropdown sits between density and language.
+            for ([_]ui.input.Key{ .tab, .tab, .enter, .down, .enter }) |key| {
+                window.ctx.input.pushKey(.{ .key = key });
+                window.frame();
+            }
+            if (app.shell.locale != desired or !app.shell.preferences.open) {
+                return error.LocaleSwitchFailed;
+            }
+        }
+    }
+    if (options.capture == null or options.capture_view == .extensions) {
+        // Reaches the page through the app menu, then exercises filtering without I/O.
+        app.shell.preferences.open = false;
+        app.shell.menu.open = false;
+        window.frame();
+        app.shell.dispatchCommand(&window.ctx, .open_extensions);
+        window.frame();
+        if (!app.shell.extensions_open or app.shell.active_tab != .extensions)
+            return error.ExtensionsPageMissing;
+        if (options.capture == null) {
+            app.shell.extensions.status = .not_installed;
+            window.frame();
+            app.shell.extensions.status = .all;
+            window.frame();
+        }
+    }
+}
+
+fn checkSettingsWindow(app: *Workbench) !void {
+    const window = app.window;
+    app.shell.dispatchCommand(&window.ctx, .open_model_services);
+    try settings_window.open(app, false, null);
+    const child = app.settings_window.?;
+    if (child == window or child.pixmap == null or !app.shell.preferences.detached) return error.SettingsWindowMissing;
+    try clickWindow(child, app.shell.locale.text(.coding_partners));
+    if (app.shell.preferences.section != .partners) return error.CodingPartnersMissing;
+    try clickWindow(child, app.shell.locale.text(.model_services));
+    if (app.shell.preferences.section != .services) return error.ModelServicesMissing;
+    try clickWindow(child, "Close");
+    child.pump();
+    if (!child.closed or app.shell.preferences.open or window.closed) return error.SettingsWindowCloseFailed;
+}
+
+pub fn clickWindow(window: *ui.platform.Window, label: []const u8) !void {
+    for (window.ctx.nodes.items) |node| {
+        if (!node.interactive or !std.mem.eql(u8, node.name orelse continue, label)) continue;
+        window.ctx.input.pointer = node.rect.center();
+        window.ctx.input.pointer_down = true;
+        window.ctx.input.pressed = true;
+        window.frame();
+        window.ctx.input.pointer_down = false;
+        window.ctx.input.released = true;
+        window.frame();
+        return;
+    }
+    return error.SettingsControlMissing;
+}

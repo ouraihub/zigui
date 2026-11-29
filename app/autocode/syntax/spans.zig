@@ -2,7 +2,7 @@ const std = @import("std");
 const Budget = @import("budget.zig").Budget;
 const Allocator = std.mem.Allocator;
 
-pub const Span = struct { start: u32, end: u32, scope: []const u8 };
+pub const Span = @import("autocode_highlight_span").Span;
 
 pub const Capture = struct {
     start: u32,

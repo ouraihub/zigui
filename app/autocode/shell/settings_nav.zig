@@ -1,0 +1,449 @@
+//! SettingsWindow's category tree. Titles and section order follow the reference settings data.
+const std = @import("std");
+const ui = @import("zigui_ui");
+const Locale = @import("autocode_i18n").Locale;
+
+pub const Section = enum {
+    general,
+    appearance,
+    keymap,
+    editor,
+    languages_tools,
+    search_files,
+    window_layout,
+    panels,
+    debugger,
+    terminal,
+    version_control,
+    agent_chat,
+    partners,
+    services,
+    network,
+    developer,
+};
+
+pub const Title = struct {
+    en: []const u8,
+    zh: []const u8,
+
+    pub fn text(self: Title, locale: Locale) []const u8 {
+        return if (locale == .en) self.en else self.zh;
+    }
+
+    fn matches(self: Title, word: []const u8) bool {
+        return std.ascii.findIgnoreCase(self.en, word) != null or std.mem.find(u8, self.zh, word) != null;
+    }
+};
+
+pub const Content = enum { unavailable, appearance, language, theme, keymap, agent_chat, partners, services };
+
+const Topic = struct {
+    title: Title,
+    content: Content = .unavailable,
+    /// Actual control labels, indexed for discovery in both locales.
+    terms: Title = .{ .en = "", .zh = "" },
+};
+
+const Category = struct {
+    content: Content = .unavailable,
+    title: Title,
+    topics: []const Topic = &.{},
+    terms: Title = .{ .en = "", .zh = "" },
+};
+
+const categories = std.EnumArray(Section, Category).init(.{
+    .general = .{ .title = title("General", "常规"), .topics = &.{
+        topic("General Settings", "常规设置"),
+        topic("Security", "安全"),
+        topic("Workspace Restoration", "工作区恢复"),
+        topic("Scoped Settings", "作用域设置"),
+        topic("Auto Update", "自动更新"),
+    } },
+    .appearance = .{ .title = title("Appearance", "外观"), .content = .appearance, .topics = &.{
+        .{ .title = title("Language", "语言"), .content = .language, .terms = title("Display language English", "界面语言 简体中文") },
+        .{ .title = title("Theme", "主题"), .content = .theme, .terms = title("UI density standard compact file icon theme light dark", "界面密度 标准 紧凑 文件图标主题 浅色 深色") },
+        topic("Buffer Font", "缓冲区字体"),
+        topic("UI Font", "界面字体"),
+        topic("Markdown Preview Font", "Markdown 预览字体"),
+        topic("Text Rendering", "文本渲染"),
+        topic("Cursor", "光标"),
+        topic("Highlighting", "高亮"),
+        topic("Guides", "参考线"),
+    } },
+    .keymap = .{ .title = title("Keymap", "键位映射"), .content = .keymap, .topics = &.{
+        .{ .title = title("Keybindings", "快捷键"), .content = .keymap },
+        topic("Base Keymap", "基础键位映射"),
+    } },
+    .editor = .{ .title = title("Editor", "编辑器"), .topics = &.{
+        topic("Auto Save", "自动保存"),
+        topic("Multibuffer", "多缓冲区"),
+        topic("Scrolling", "滚动"),
+        topic("Signature Help", "签名帮助"),
+        topic("Hover Popover", "悬停弹窗"),
+        topic("Drag And Drop Selection", "拖放选区"),
+        topic("Gutter", "装订线"),
+        topic("Scrollbar", "滚动条"),
+        topic("Minimap", "缩略图"),
+        topic("Toolbar", "工具栏"),
+        topic("Indentation", "缩进"),
+        topic("Wrapping", "换行"),
+        topic("Indent Guides", "缩进参考线"),
+        topic("Formatting", "格式化"),
+        topic("Autoclose", "自动闭合"),
+        topic("Whitespace", "空白字符"),
+        topic("Completions", "补全"),
+        topic("Inlay Hints", "内嵌提示"),
+        topic("Tasks", "任务"),
+        topic("Miscellaneous", "其他"),
+    } },
+    .languages_tools = .{ .title = title("Languages & Tools", "语言和工具"), .topics = &.{
+        topic("LSP", "LSP"),
+        topic("LSP Completions", "LSP 补全"),
+        topic("Debuggers", "调试器"),
+        topic("Prettier", "Prettier"),
+        topic("File Types", "文件类型"),
+        topic("Diagnostics", "诊断"),
+        topic("Inline Diagnostics", "行内诊断"),
+        topic("LSP Pull Diagnostics", "LSP 拉取诊断"),
+        topic("LSP Highlights", "LSP 高亮"),
+        topic("Languages", "语言"),
+    } },
+    .search_files = .{ .title = title("Search & Files", "搜索和文件"), .topics = &.{
+        topic("Search", "搜索"),
+        topic("File Finder", "文件查找器"),
+        topic("File Scan", "文件扫描"),
+    } },
+    .window_layout = .{ .title = title("Window & Layout", "窗口和布局"), .topics = &.{
+        topic("Activity Bar", "活动栏"),
+        topic("Status Bar", "状态栏"),
+        topic("Title Bar", "标题栏"),
+        topic("Tab Bar", "标签栏"),
+        topic("Tab Settings", "标签页设置"),
+        topic("Preview Tabs", "预览标签页"),
+        topic("Layout", "布局"),
+        topic("Window", "窗口"),
+        topic("Pane Modifiers", "窗格修饰"),
+        topic("Pane Split Direction", "窗格拆分方向"),
+    } },
+    .panels = .{ .title = title("Panels", "面板"), .topics = &.{
+        topic("Project Panel", "项目面板"),
+        topic("Search Panel", "搜索面板"),
+        topic("Terminal Panel", "终端面板"),
+        topic("Outline Panel", "大纲面板"),
+        topic("Git Panel", "Git 面板"),
+        topic("Debugger Panel", "调试器面板"),
+    } },
+    .debugger = .{ .title = title("Debugger", "调试器"), .topics = &.{topic("General", "常规")} },
+    .terminal = .{ .title = title("Terminal", "终端"), .topics = &.{
+        topic("Environment", "环境"),
+        topic("Font", "字体"),
+        topic("Display Settings", "显示设置"),
+        topic("Behavior Settings", "行为设置"),
+        topic("Layout Settings", "布局设置"),
+        topic("Advanced Settings", "高级设置"),
+        topic("Toolbar", "工具栏"),
+        topic("Scrollbar", "滚动条"),
+    } },
+    .version_control = .{ .title = title("Version Control", "版本控制"), .topics = &.{
+        topic("Git Integration", "Git 集成"),
+        topic("Git Gutter", "Git 装订线"),
+        topic("Inline Git Blame", "行内 Git 逐行追溯"),
+        topic("Git Blame View", "Git 逐行追溯视图"),
+        topic("Git Graph", "Git 图谱"),
+        topic("Branch Picker", "分支选择器"),
+        topic("File Diff", "文件差异"),
+        topic("Git Hunks", "Git 差异块"),
+    } },
+    .agent_chat = .{ .title = title("Agent Chat", "智能体对话"), .content = .agent_chat, .topics = &.{
+        topic("General", "常规"),
+        topic("Chat", "对话"),
+        .{ .title = title("New Chats", "新对话"), .content = .agent_chat },
+        .{ .title = title("Agents", "智能体"), .content = .agent_chat },
+        topic("Context", "上下文"),
+        topic("Commit Messages", "提交消息"),
+        topic("Notifications", "通知"),
+    } },
+    .partners = .{ .title = title("Coding Partners", "编码搭档"), .content = .partners, .terms = title("Pi Oh My Pi OMP DeepSeek Harness DSH default engine model providers", "默认引擎 模型服务商") },
+    .services = .{ .title = title("Model Services", "模型服务"), .content = .services, .terms = title("providers API keys endpoints models", "服务商 API 密钥 线路 模型") },
+    .network = .{ .title = title("Network", "网络"), .topics = &.{topic("Network", "网络")} },
+    .developer = .{ .title = title("Developer", "开发者"), .topics = &.{topic("Instrumentation", "性能检测")} },
+});
+
+const disclosures = blk: {
+    var names: [std.meta.tags(Section).len][2]Title = undefined;
+    for (std.meta.tags(Section), 0..) |section, i| {
+        const label = categories.get(section).title;
+        names[i] = .{ title("Expand " ++ label.en, "展开 " ++ label.zh), title("Collapse " ++ label.en, "折叠 " ++ label.zh) };
+    }
+    break :blk names;
+};
+
+fn title(en: []const u8, zh: []const u8) Title {
+    return .{ .en = en, .zh = zh };
+}
+
+fn topic(en: []const u8, zh: []const u8) Topic {
+    return .{ .title = title(en, zh) };
+}
+
+pub const Entry = struct {
+    section: Section,
+    topic_index: ?usize = null,
+
+    pub fn label(self: Entry, locale: Locale) []const u8 {
+        const category = categories.get(self.section);
+        return (if (self.topic_index) |index| category.topics[index].title else category.title).text(locale);
+    }
+
+    pub fn content(self: Entry) Content {
+        const category = categories.get(self.section);
+        return if (self.topic_index) |index| category.topics[index].content else category.content;
+    }
+
+    pub fn identity(self: Entry) usize {
+        return 256 * @as(usize, @backingInt(self.section)) + if (self.topic_index) |index| index + 1 else 0;
+    }
+
+    fn matches(self: Entry, query: []const u8) bool {
+        const category = categories.get(self.section);
+        const child = if (self.topic_index) |index| category.topics[index] else null;
+        var words = std.mem.tokenizeAny(u8, query, " \t\r\n");
+        while (words.next()) |word| {
+            if (category.title.matches(word) or category.terms.matches(word)) continue;
+            if (child) |item| if (item.title.matches(word) or item.terms.matches(word)) continue;
+            return false;
+        }
+        return true;
+    }
+};
+
+const entry_count = blk: {
+    var count: usize = 0;
+    for (std.meta.tags(Section)) |section| count += 1 + categories.get(section).topics.len;
+    break :blk count;
+};
+
+pub const Selection = struct { entry: Entry, focus_content: bool };
+
+pub const Result = struct {
+    selection: ?Selection = null,
+    focus: ?ui.Id = null,
+    focused: bool = false,
+    toggle_focus: bool = false,
+};
+
+pub const State = struct {
+    expanded: std.EnumSet(Section) = .empty,
+    /// Explicit navigation reveals its target; normal redraws leave manual scroll alone.
+    reveal: bool = true,
+    reveal_offset: ?usize = null,
+    reset_scroll: bool = false,
+
+    pub fn draw(self: *State, c: *ui.Context, locale: Locale, selected: Entry, query: *ui.EditBuffer, width: f32, height: f32) Result {
+        const th = c.theme;
+        const m = th.controls;
+        const line = c.text.lineHeight(.{ .size = th.font_size });
+        const row_h = @max(line, m.icon_size) + 2 * m.button_pad_y;
+        const search_h = line + 2 * m.gap;
+        const footer_h = 24;
+        const padding = 10;
+        const nav = ui.div(c).w(width).hFull().p(padding).shrink(0).clip()
+            .bg(th.panel_background orelse th.surface);
+        defer nav.end();
+
+        const keyboard = c.input.preedit == null and c.input.ime_commit == null;
+        const search = locale.text(.settings_search);
+        var search_id: ui.Id = undefined;
+        const filter = blk: {
+            const box = ui.div(c).row().wFull().h(search_h).shrink(0).itemsCenter().gap(4).px(6)
+                .rounded(th.radius).border(th.border, m.stroke).bg(th.content_background orelse th.background);
+            defer box.end();
+            if (width >= 176) ui.icon(c, .search, null);
+            const field = ui.div(c).w(0).grow(1);
+            const input = ui.textField(c, search, query, .{
+                .key = "settings-search",
+                .placeholder = search,
+                .inset = true,
+                .report_navigation = true,
+            });
+            search_id = c.preferredFocusWithin(field.id()).?;
+            field.end();
+            if (query.text().len != 0 and ui.iconButton(c, "clear-search", title("Clear settings search", "清除设置搜索").text(locale), .close, .{ .size = @min(24, search_h) }).clicked) {
+                query.setText("") catch @panic("settings search: could not clear query");
+                self.reset_scroll = true;
+                c.setFocus(search_id);
+            }
+            break :blk input;
+        };
+        if (filter.changed) self.reset_scroll = true;
+        // Do not toggle focus behind an active select or dialog (the toolkit scopes the last Tab order).
+        const focus_search = keyboard and c.input.keyPressed(.f, .{ .ctrl = true });
+        const focus_toggle = keyboard and c.input.keyPressed(.e, .{ .ctrl = true, .shift = true });
+        const shortcuts = (focus_search or focus_toggle) and std.mem.findScalar(ui.Id, c.focus_order.items, search_id) != null;
+        if (shortcuts and focus_search) c.setFocus(search_id);
+        const toggle_focus = shortcuts and focus_toggle;
+        const needle = std.mem.trim(u8, query.text(), " \t\r\n");
+        const filtering = needle.len != 0;
+        const visible_h = @max(0, height - 2 * padding - search_h - footer_h - m.stroke - 2 * m.inset);
+        ui.div(c).h(m.inset).end();
+        const area = ui.scrollArea(c, "settings-navigation", visible_h);
+        c.node(area.viewport.index).name = title("Settings Navigation", "设置导航").text(locale);
+        c.node(area.viewport.index).semantic = .list;
+        var entries: [entry_count]Row = undefined;
+        var count: usize = 0;
+        var focused: ?usize = null;
+        var current: ?usize = null;
+        var result: Result = .{ .focus = search_id };
+        for (std.meta.tags(Section)) |section| {
+            const root: Entry = .{ .section = section };
+            const topics = categories.get(section).topics;
+            const root_matches = !filtering or root.matches(needle);
+            if (!root_matches) {
+                for (0..topics.len) |index| {
+                    const child: Entry = .{ .section = section, .topic_index = index };
+                    if (child.matches(needle)) break;
+                } else continue;
+            }
+            const open = filtering or self.expanded.contains(section);
+            entries[count] = drawRow(c, locale, root, selected, row_h, topics.len != 0 and !filtering, open);
+            count += 1;
+            if (!open) continue;
+            for (0..topics.len) |index| {
+                const child: Entry = .{ .section = section, .topic_index = index };
+                if (filtering and !child.matches(needle)) continue;
+                entries[count] = drawRow(c, locale, child, selected, row_h, false, false);
+                count += 1;
+            }
+        }
+        if (count == 0) ui.text(c, title("No matching settings.", "没有匹配的设置。").text(locale), .{ .color = th.muted, .wrap = true });
+        for (entries[0..count], 0..) |row, index| {
+            if (c.focus == row.id) focused = index;
+            if (row.entry.section == selected.section and (row.entry.topic_index == null or row.entry.topic_index == selected.topic_index)) current = index;
+            if (row.disclose) {
+                self.expanded.toggle(row.entry.section);
+                c.setFocus(row.id);
+                focused = index;
+                self.reveal_offset = index;
+                if (!self.expanded.contains(row.entry.section) and row.entry.section == selected.section and selected.topic_index != null)
+                    result.selection = .{ .entry = row.entry, .focus_content = false };
+            } else if (row.activate and (keyboard or c.input.released)) {
+                result.selection = .{ .entry = row.entry, .focus_content = true };
+            }
+        }
+        if (self.reset_scroll) {
+            area.scrollBy(-c.scrollOffset(area.viewport.id()).y);
+            self.reset_scroll = false;
+            self.reveal_offset = null;
+        }
+        if (self.reveal) {
+            self.reveal_offset = current;
+            self.reveal = false;
+        }
+        const focus_search_result = count != 0 and (filter.submitted or filter.navigation != null);
+        if (focus_search_result) {
+            const next = if (filter.navigation == .up) count - 1 else 0;
+            const root = entries[next].entry;
+            const target = if (next == 0 and !root.matches(needle) and count > 1) 1 else next;
+            c.setFocus(entries[target].id);
+            self.reveal_offset = target;
+            result.selection = .{ .entry = entries[target].entry, .focus_content = filter.submitted };
+        } else if (focused) |index| {
+            const next = if (!keyboard or result.selection != null) null else self.navigate(c, entries[0..count], index, filtering);
+            if (next) |at| {
+                c.setFocus(entries[at].id);
+                self.reveal_offset = at;
+                result.selection = .{ .entry = entries[at].entry, .focus_content = false };
+            } else if (c.input.keyPressed(.tab, .{}) or c.input.keyPressed(.tab, .{ .shift = true })) {
+                self.reveal_offset = index;
+            }
+        }
+        // Row IDs enter the current tree only after drawing the list.
+        const from_nav = c.focusWithin(nav.id());
+        if (toggle_focus and !from_nav) {
+            if (current) |index| {
+                c.setFocus(entries[index].id);
+                self.reveal_offset = index;
+            } else c.setFocus(search_id);
+        }
+        if (self.reveal_offset) |index| {
+            if (index < count and visible_h > 0) {
+                const top = row_h * @as(f32, @floatFromInt(index));
+                const offset = c.scrollOffset(area.viewport.id()).y;
+                const next = if (top < offset or visible_h <= row_h) top else @max(offset, top + row_h - visible_h);
+                area.scrollBy(next - offset);
+                // A new viewport/filter has not yet established its scroll bounds.
+                if (@abs(c.scrollOffset(area.viewport.id()).y - next) < 0.5) self.reveal_offset = null;
+            } else self.reveal_offset = null;
+        }
+        area.end();
+        ui.div(c).h(m.inset).end();
+        ui.divider(c);
+        result.focused = c.focusWithin(nav.id());
+        result.toggle_focus = toggle_focus and from_nav;
+        const hint = ui.div(c).row().wFull().h(footer_h).shrink(0).itemsCenter().gap(6).clip();
+        defer hint.end();
+        ui.text(c, "Ctrl-Shift-E", .{ .mono = true, .size = 10, .color = th.muted });
+        ui.text(c, locale.text(if (result.focused) .settings_focus_content else .settings_focus_nav), .{ .size = 11, .color = th.muted, .truncate = true });
+        return result;
+    }
+
+    fn navigate(self: *State, c: *ui.Context, rows: []const Row, at: usize, filtering: bool) ?usize {
+        const entry = rows[at].entry;
+        if (c.input.keyPressed(.home, .{})) return 0;
+        if (c.input.keyPressed(.end, .{})) return rows.len - 1;
+        if (c.input.keyPressed(.up, .{})) return at -| 1;
+        if (c.input.keyPressed(.down, .{})) return @min(at + 1, rows.len - 1);
+        if (c.input.keyPressed(.left, .{})) {
+            if (entry.topic_index != null) {
+                var parent = at - 1;
+                while (rows[parent].entry.topic_index != null) parent -= 1;
+                return parent;
+            }
+            if (!filtering and self.expanded.contains(entry.section)) {
+                self.expanded.remove(entry.section);
+                c.changed = true;
+                return at;
+            }
+        }
+        if (c.input.keyPressed(.right, .{}) and entry.topic_index == null) {
+            if (!filtering and !self.expanded.contains(entry.section) and categories.get(entry.section).topics.len != 0) {
+                self.expanded.insert(entry.section);
+                c.changed = true;
+                return at;
+            }
+            if (at + 1 < rows.len and rows[at + 1].entry.section == entry.section) return at + 1;
+        }
+        return null;
+    }
+};
+
+const Row = struct { entry: Entry, id: ui.Id, disclose: bool, activate: bool };
+
+fn drawRow(c: *ui.Context, locale: Locale, entry: Entry, selected: Entry, height: f32, expandable: bool, expanded: bool) Row {
+    const th = c.theme;
+    const m = th.controls;
+    const label = entry.label(locale);
+    c.keyInt(entry.identity());
+    const row = ui.div(c).row().wFull().h(height).shrink(0).px(m.inset).gap(m.inset).itemsCenter().rounded(th.radius).clip();
+    defer row.end();
+    const hit = row.interact(.{ .name = label });
+    const active = entry.section == selected.section and entry.topic_index == selected.topic_index;
+    c.node(row.index).semantic = .{ .button = .{ .selected = active } };
+    if (active or hit.pressed) _ = row.bg(th.surface_pressed) else if (hit.hovered) _ = row.bg(th.surface_hover);
+    if (hit.focused) _ = row.border(th.focus, m.focus_width);
+    var disclose = false;
+    if (entry.topic_index == null and categories.get(entry.section).topics.len != 0) {
+        const arrow = ui.div(c).size(height, height).shrink(0).center();
+        if (expandable) {
+            const name = disclosures[@backingInt(entry.section)][@intFromBool(expanded)].text(locale);
+            disclose = arrow.interact(.{ .name = name, .focusable = false }).clicked;
+            c.node(arrow.index).semantic = .{ .button = .{} };
+        }
+        ui.icon(c, if (expanded) .chevron_down else .chevron_right, null);
+        arrow.end();
+    } else {
+        ui.div(c).w(if (entry.topic_index != null) height + m.gap else height).shrink(0).end();
+    }
+    ui.text(c, label, .{ .truncate = true });
+    return .{ .entry = entry, .id = hit.id, .disclose = disclose, .activate = hit.clicked };
+}

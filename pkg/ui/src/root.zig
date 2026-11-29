@@ -55,6 +55,7 @@ pub const button = widgets.button;
 pub const checkbox = widgets.checkbox;
 pub const Response = widgets.Response;
 pub const toggle = controls.toggle;
+pub const toggleStyled = controls.toggleStyled;
 pub const slider = controls.slider;
 pub const progress = controls.progress;
 pub const segmented = controls.segmented;

@@ -2,25 +2,14 @@
 const std = @import("std");
 const ui = @import("zigui_ui");
 const json = @import("settings_json.zig");
-const syntax = @import("syntax_palette.zig");
-pub const SyntaxPalette = syntax.Palette;
+const contract = @import("autocode_settings_contract");
+const SyntaxPalette = contract.SyntaxPalette;
 const Allocator = std.mem.Allocator;
 const Color = ui.Color;
 const Value = std.json.Value;
 
-/// The system or resolved theme appearance, supplied by the host rather than discovered here.
-pub const Appearance = enum { light, dark };
-
-/// A borrowed name from the theme catalog, or restoration of the startup selection.
-pub const ThemeChoice = union(enum) { configured, named: []const u8 };
-
-/// Display metadata. Names identify themes within one immutable configuration snapshot.
-pub const ThemeInfo = struct {
-    name: []const u8,
-    appearance: Appearance,
-    package_id: ?[]const u8 = null,
-    overrides_package: bool = false,
-};
+const Appearance = contract.Appearance;
+const ThemeInfo = contract.ThemeInfo;
 
 /// Workbench appearance; syntax colors borrow the immutable configuration snapshot.
 pub const UiSettings = struct {
@@ -33,9 +22,8 @@ pub const UiSettings = struct {
 /// Known settings or theme fields have invalid values, or allocation failed.
 pub const Error = Allocator.Error || error{ InvalidSettings, InvalidTheme, ThemeConflict };
 
-/// Default theme names also used for the workbench's light/dark shortcuts.
-pub const light_name = "autocode Light";
-pub const dark_name = "autocode Dark";
+const light_name = contract.light_theme_name;
+const dark_name = contract.dark_theme_name;
 const translucent_name = "autocode Dark Translucent";
 const builtin_names = [_][]const u8{ dark_name, translucent_name, light_name };
 const Mode = enum { system, light, dark };
@@ -67,7 +55,7 @@ const tokens = .{
 
 const Patch = struct {
     colors: [tokens.len]?Color = @splat(null),
-    syntax_colors: syntax.Colors = .empty,
+    syntax_colors: SyntaxPalette.Colors = .empty,
 
     fn merge(self: *Patch, arena: Allocator, source: Value) Error!void {
         if (source != .object) return error.InvalidTheme;

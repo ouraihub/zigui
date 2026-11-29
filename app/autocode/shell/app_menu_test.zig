@@ -2,7 +2,7 @@
 const std = @import("std");
 const ui = @import("zigui_ui");
 const shell_module = @import("root.zig");
-const settings = @import("autocode_settings");
+const settings = @import("autocode_settings_contract");
 const t = std.testing;
 
 fn expectFocus(tester: *ui.Tester, name: []const u8) !void {
@@ -132,19 +132,19 @@ test "pointer menus switch groups, dismiss without click-through and preserve wo
 
 test "theme picker restores the composer or gear and preserves the draft" {
     const gpa = t.allocator;
-    var config = try settings.Config.fromLayers(gpa, &.{.{
-        .theme =
-        \\ {"themes":[{"name":"Midnight","appearance":"dark","style":{"background":"#102030"}}]}
-        ,
-    }});
-    defer config.deinit();
+    const catalog: []const settings.ThemeInfo = &.{
+        .{ .name = "Midnight", .appearance = .dark },
+        .{ .name = settings.dark_theme_name, .appearance = .dark },
+        .{ .name = "autocode Dark Translucent", .appearance = .dark },
+        .{ .name = settings.light_theme_name, .appearance = .light },
+    };
     var chat = shell_module.Conversation.init(gpa);
     defer chat.deinit();
     var terminal = shell_module.TerminalPane.init(gpa);
     defer terminal.deinit();
     var shell: shell_module.Shell = .{ .locale = .en };
     defer shell.deinit(gpa);
-    shell.theme_picker.catalog = config.themeCatalog();
+    shell.theme_picker.catalog = catalog;
     shell.showConversationWorkspace(&chat, &terminal);
     var tester = try ui.Tester.init(gpa, .{ .size = .{ .w = 1040, .h = 680 } });
     defer tester.deinit();
@@ -231,16 +231,22 @@ test "theme package picker filters contributors and restores the full catalog on
     try t.expectEqualStrings("Package Dark", shell.theme_picker.requested.?.named);
 }
 
-test "keymap viewer shows merged bindings from either menu and restores focus" {
+test "keymap viewer shows effective bindings from either menu and restores focus" {
     const gpa = t.allocator;
-    var config = try settings.Config.fromLayers(gpa, &.{.{
-        .keymap =
-        \\ [{"bindings":{"ctrl-a":"workspace::Old","ctrl-b":"workspace::Removed"}},
-        \\  {"bindings":{"ctrl-a":["workspace::Open","hidden input"],"ctrl-b":null}},
-        \\  {"context":"Editor","bindings":{"ctrl-k ctrl-s":"editor::Save"}}]
-        ,
-    }});
-    defer config.deinit();
+    const bindings: []const settings.Binding = &.{
+        .{
+            .context = "",
+            .keystrokes = "ctrl-a",
+            .action = .{ .name = "workspace::Open", .input = .{ .string = "hidden input" } },
+            .use_key_equivalents = false,
+        },
+        .{
+            .context = "Editor",
+            .keystrokes = "ctrl-k ctrl-s",
+            .action = .{ .name = "editor::Save" },
+            .use_key_equivalents = false,
+        },
+    };
     var shell: shell_module.Shell = .{ .locale = .en };
     defer shell.deinit(gpa);
     const view = ui.View.init(&shell, shell_module.Shell.view);
@@ -252,7 +258,7 @@ test "keymap viewer shows merged bindings from either menu and restores focus" {
     try tester.click("Close keymap");
     try expectFocus(&tester, "Manage");
 
-    shell.settings_menu.bindings = config.keymap();
+    shell.settings_menu.bindings = bindings;
     try tester.click("Workspace");
     tester.key(.f10, .{});
     tester.key(.down, .{});
@@ -261,7 +267,6 @@ test "keymap viewer shows merged bindings from either menu and restores focus" {
     try tester.expectText("Global");
     try tester.expectText("Editor");
     try tester.expectText("ctrl-k ctrl-s");
-    try t.expect(!tester.has("workspace::Old") and !tester.has("workspace::Removed"));
     try t.expect(!tester.has("hidden input"));
     tester.key(.f10, .{});
     try t.expect(!tester.has("Quit autocode"));

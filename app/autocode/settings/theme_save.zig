@@ -1,7 +1,7 @@
 //! Patches theme selections without rewriting unrelated JSONC.
 const std = @import("std");
 const json = @import("settings_json.zig");
-const Appearance = @import("settings_theme.zig").Appearance;
+const Appearance = @import("autocode_settings_contract").Appearance;
 const Allocator = std.mem.Allocator;
 const Span = struct { start: usize, end: usize };
 const Scanner = std.json.Scanner;

@@ -78,7 +78,7 @@ pub fn Callbacks(comptime Provider: type) type {
         }
         pub fn readOnly(self: Ptr, out: *i32) callconv(.winapi) Hr {
             out.* = 0;
-            return Provider.of(.value, self).request(.read_only);
+            return Provider.of(.value, self).request(.{ .read_only = out });
         }
     };
 }

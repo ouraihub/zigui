@@ -66,7 +66,10 @@ pub fn spawn(allocator: Allocator, options: SpawnOptions) SpawnError!Child {
         }
         break :blk try map.createWindowsBlock(allocator, .{});
     } else null;
-    defer if (env) |block| block.deinit(allocator);
+    defer if (env) |block| {
+        std.crypto.secureZero(u16, @constCast(block.slice));
+        block.deinit(allocator);
+    };
 
     const job = api.CreateJobObjectW(null, null) orelse return error.JobSetupFailed;
     errdefer w.CloseHandle(job);

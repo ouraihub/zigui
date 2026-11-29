@@ -34,6 +34,7 @@ test "history restores sessions and requests the original file, then branches" {
     try tester.click("Write a message…");
     tester.typeText("first session draft");
     try tester.click("New conversation");
+    try tester.click("Local only");
     try tester.expectText("New conversation 2");
     preview(&app, "one.txt", &.{"first file"});
     tester.frame(view);
@@ -53,6 +54,7 @@ test "history restores sessions and requests the original file, then branches" {
     try tester.click("Go forward");
     try tester.expectText("New conversation 2");
     try tester.click("New conversation");
+    try tester.click("Local only");
     try tester.expectText("New conversation 3");
     try t.expect(try disabled(&tester, "Go forward"));
 }

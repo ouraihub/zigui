@@ -285,7 +285,10 @@ fn scrollContent(c: *Context, index: u32, inner: types.Rect) types.Rect {
     s.max = max;
     s.offset = .{
         .x = std.math.clamp(s.offset.x, 0, max.x),
-        .y = std.math.clamp(s.offset.y, 0, max.y),
+        .y = if (n.style.reveal_scroll_end_y or (n.style.follow_scroll_end_y and old_max.y - old_offset.y < 0.5))
+            max.y
+        else
+            std.math.clamp(old_offset.y, 0, max.y),
     };
     if (s.has_bar and (old_max.y != max.y or old_offset.y != s.offset.y)) c.changed = true;
     return .{ .x = inner.x - s.offset.x, .y = inner.y - s.offset.y, .w = full.w, .h = full.h };

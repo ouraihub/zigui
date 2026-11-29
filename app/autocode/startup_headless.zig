@@ -1,0 +1,110 @@
+//! Dispatches hidden startup scenarios and writes their rendered PNGs.
+const std = @import("std");
+const ui = @import("zigui_ui");
+const project = @import("autocode_project");
+const cli = @import("startup_cli.zig");
+const Workbench = @import("workbench.zig").Workbench;
+const settings_window = @import("settings_window.zig");
+const theme_pack = @import("startup_theme_pack.zig");
+const smoke = @import("startup_smoke.zig");
+const clickWindow = smoke.clickWindow;
+
+/// The caller keeps the capture snapshot alive through workbench and window teardown.
+pub fn run(
+    app: *Workbench,
+    options: cli.Options,
+    original_theme: ui.Theme,
+    arena: std.mem.Allocator,
+    capture_tree: *?project.Snapshot,
+) !void {
+    const window = app.window;
+    if (options.smoke_theme) |action| return theme_pack.checkExtension(app, action, arena);
+    if (options.theme_pack) |id| {
+        try theme_pack.openPackPicker(app, id);
+        if (options.smoke) return theme_pack.smokePack(app, id);
+        if (options.capture_view == .theme and options.capture != null) {
+            return captureFrame(app, window, options.capture.?);
+        }
+    }
+    // A capture shows the real tree without starting the watcher thread.
+    if (options.capture != null) if (options.workspace) |path| {
+        app.shell.project_name = std.Io.Dir.path.basename(path);
+        var model = try project.Model.init(app.allocator, app.io, path, .{});
+        defer model.deinit();
+        capture_tree.* = try model.scan(.{});
+        app.shell.workspace.status = .ready;
+        app.shell.workspace.setEntries(capture_tree.*.?.items());
+        app.shell.showProjectSidebar();
+    };
+    window.frame();
+    switch (options.capture_view) {
+        .model_services, .model_picker, .model_settings, .route_settings, .coding_partners => return captureSettings(app, options.capture_view, options.capture.?),
+        else => {},
+    }
+    try smoke.exerciseWorkbench(app, options, original_theme);
+    if (options.capture) |path| try captureFrame(app, window, path);
+}
+
+fn captureSettings(app: *Workbench, view: cli.CaptureView, path: []const u8) !void {
+    const window = app.window;
+    app.shell.dispatchCommand(&window.ctx, if (view == .coding_partners) .open_coding_partners else .open_model_services);
+    try settings_window.open(app, false, .{ .w = 900, .h = 743 });
+    if (view == .coding_partners) try clickWindow(app.settings_window.?, "DeepSeek Harness");
+    if (view != .coding_partners) {
+        const window_settings = app.settings_window.?;
+        try clickWindow(window_settings, "Fenno");
+        // Visual fixtures use public-shaped IDs, never credentials or network requests.
+        if (view == .model_picker) app.shell.preferences.services.?.showDiscovery(&.{
+            "codex-auto-review",
+            "gpt-5.6-luna",
+            "gpt-5.6-sol",
+            "gpt-6-luna",
+            "gpt-6.2-astra",
+            "gpt-image-2",
+            "gpt-image-2.5-flare",
+            "grok-imagine-image",
+            "grok-2-image",
+            "qwen-chat",
+        });
+        if (view == .model_settings) {
+            const label = if (app.shell.locale == .zh_cn) "模型设置: gpt-6.2-astra" else "Model settings: gpt-6.2-astra";
+            try clickWindow(window_settings, label);
+            const dialog = &app.shell.preferences.services.?.model_settings;
+            if (!dialog.is_open) return error.ModelSettingsMissing;
+            dialog.more = true;
+        }
+        if (view == .route_settings) {
+            try clickWindow(window_settings, if (app.shell.locale == .zh_cn) "线路设置" else "Endpoint settings");
+            if (!app.shell.preferences.services.?.route_settings.is_open) return error.RouteSettingsMissing;
+        }
+        // Match the reference's resting selection rather than a focused row.
+        window_settings.ctx.setFocus(0);
+        window_settings.frame();
+        if (view == .route_settings) {
+            try clickWindow(window_settings, if (app.shell.locale == .zh_cn) "协议" else "Protocol");
+            for ([_][]const u8{ "OpenAI Chat", "OpenAI Responses", "Anthropic Messages" }) |label| {
+                for (window_settings.ctx.nodes.items) |node| {
+                    if (node.interactive and std.mem.eql(u8, node.name orelse continue, label)) break;
+                } else return error.RouteProtocolOptionMissing;
+            }
+        }
+        if (view == .model_services) {
+            // A saved key stays masked; show its hover controls in this capture.
+            const label = if (app.shell.locale == .zh_cn) "打开 API 密钥管理" else "Open API key management";
+            for (window_settings.ctx.nodes.items) |node| {
+                if (!node.interactive or !std.mem.eql(u8, node.name orelse continue, label)) continue;
+                window_settings.ctx.input.pointer = node.rect.center();
+                window_settings.frame();
+                break;
+            }
+        }
+    }
+    return captureFrame(app, app.settings_window.?, path);
+}
+
+fn captureFrame(app: *const Workbench, window: *ui.platform.Window, path: []const u8) !void {
+    const pixmap = window.pixmap orelse return error.WorkbenchFrameMissing;
+    const bytes = try ui.png.encode(app.allocator, pixmap);
+    defer app.allocator.free(bytes);
+    try std.Io.Dir.cwd().writeFile(app.io, .{ .sub_path = path, .data = bytes });
+}

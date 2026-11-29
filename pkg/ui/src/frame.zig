@@ -61,6 +61,7 @@ fn build(c: *Context, view: context.View) void {
     c.changed = false;
     c.first_duplicate = null;
     c.animating = false;
+    c.frame_after_ms = null;
     c.ime_caret = null;
     c.regions.clearRetainingCapacity();
     c.region_nodes.clearRetainingCapacity();

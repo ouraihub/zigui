@@ -8,7 +8,19 @@ const text = widgets.text;
 
 /// Toggles `value` on click or Space/Enter when focused. The label must outlive the frame.
 pub fn toggle(c: *Context, label: []const u8, value: *bool) widgets.Response {
-    c.key(label);
+    return toggleStyled(c, label, value, .{});
+}
+
+pub const ToggleOptions = struct {
+    key: ?[]const u8 = null,
+    show_label: bool = true,
+    track_width: ?f32 = null,
+    inactive_thumb: ?@import("types.zig").Color = null,
+};
+
+/// A switch whose accessible name can be kept out of the visible label.
+pub fn toggleStyled(c: *Context, label: []const u8, value: *bool, opts: ToggleOptions) widgets.Response {
+    c.key(opts.key orelse label);
     const th = c.theme;
     const m = th.controls;
     const row = div(c).row().itemsCenter().gap(m.gap);
@@ -17,17 +29,19 @@ pub fn toggle(c: *Context, label: []const u8, value: *bool) widgets.Response {
     if (it.clicked) value.* = !value.*;
     c.node(row.index).semantic = .{ .toggle = value.* };
     const h = m.toggle_height;
+    const width = @max(h, opts.track_width orelse 2 * h);
     const dot = @max(0, h - 2 * m.inset);
     const edge = if (it.focused) th.focus else th.border;
     const fill = if (value.*) th.accent else if (it.hovered) th.surface_hover else th.surface;
     {
-        const track = div(c).size(2 * h, h).rounded(h / 2)
+        const track = div(c).size(width, h).rounded(h / 2)
             .border(edge, if (it.focused) m.focus_width else m.stroke).bg(fill);
         defer track.end();
-        const x = if (value.*) 2 * h - dot - m.inset else m.inset;
-        div(c).absolute(x, m.inset).size(dot, dot).rounded(dot / 2).bg(th.accent_text).end();
+        const x = if (value.*) width - dot - m.inset else m.inset;
+        const ink = if (value.*) th.accent_text else opts.inactive_thumb orelse th.accent_text;
+        div(c).absolute(x, m.inset).size(dot, dot).rounded(dot / 2).bg(ink).end();
     }
-    text(c, label, .{});
+    if (opts.show_label) text(c, label, .{});
     return .{
         .clicked = it.clicked,
         .hovered = it.hovered,

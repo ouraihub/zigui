@@ -2,6 +2,7 @@ Project and settings SVGs from Rust Autocode, revision e0fc3739c8f0ca3da9c2d6b5b
 https://github.com/ouraihub/autocode/tree/e0fc3739c8f0ca3da9c2d6b5bb1ef202c9e377f8/assets/icons
 
 activity_explorer.svg and activity_settings.svg: Microsoft VS Code Codicons, CC BY 4.0, as attributed by upstream.
+Pi, OMP and DSH glyphs in agent_icons.zig are from the same upstream assets: agent_pi.svg, agent_omp.svg and agent_dsh.svg.
 
 tabler_cat.svg: Cat from Tabler Icons (outline).
 https://github.com/tabler/tabler-icons/blob/main/icons/outline/cat.svg

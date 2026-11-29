@@ -1,0 +1,218 @@
+//! Settings window lifecycle, placement policy, and workbench settings synchronization.
+const base = @import("zigui_base");
+const std = @import("std");
+const ui = @import("zigui_ui");
+const settings = @import("autocode_settings");
+const appearance = @import("platform/windows/appearance.zig");
+const file_icons = @import("icon_provider.zig");
+const partners = @import("coding_partners_host.zig");
+const Workbench = @import("workbench.zig").Workbench;
+
+/// Reads the operating system appearance.
+pub fn systemAppearance() settings.Appearance {
+    return if (appearance.prefersDark()) .dark else .light;
+}
+
+/// Projects the current preferences into both windows.
+pub fn settingsChanged(ptr: *anyopaque) void {
+    const self: *Workbench = @ptrCast(@alignCast(ptr));
+    const system = systemAppearance();
+    const picker = &self.shell.theme_picker;
+    picker.configured_name = self.config.configuredThemeName(system);
+    const name = picker.effectiveName();
+    const prefs = self.config.projectNamedTheme(name) orelse self.config.projectUi(system);
+    self.applied_theme_name = name;
+    var theme = prefs.theme;
+    if (self.shell.preferences.density == .compact) {
+        theme.controls.gap *= 0.75;
+        theme.controls.button_pad_x *= 0.75;
+        theme.controls.button_pad_y *= 0.75;
+    }
+    self.window.ctx.theme = theme;
+    if (self.settings_window) |window| window.ctx.theme = settingsWindowTheme(theme, name);
+    self.shell.workspace.font_size = prefs.buffer_font_size;
+    self.shell.workspace.syntax = prefs.syntax;
+    _ = file_icons.sync(self);
+}
+
+/// Creates or activates the settings window; only newly visible windows are positioned.
+pub fn open(self: *Workbench, visible: bool, size: ?ui.Size) !void {
+    const page = &self.shell.preferences;
+    if (self.settings_window) |window| {
+        if (!window.closed) {
+            if (page.focus_content) window.activate();
+            window.waker().wake();
+            return;
+        }
+        close(self);
+        page.open = true;
+    }
+    const window = try self.allocator.create(ui.platform.Window);
+    errdefer self.allocator.destroy(window);
+    page.detached = true;
+    errdefer page.detached = false;
+    try window.init(self.allocator, self.window.ctx.text, ui.View.init(self, drawSettingsWindow), .{
+        .title = "Autocode — Settings",
+        .size = size orelse .{ .w = 900, .h = 743 },
+        .visible = visible,
+        .frameless = true,
+        .owner = self.window,
+        .center_on_owner = visible, // Offscreen captures keep their requested dimensions.
+        .gpu = if (visible) .auto else null,
+        .theme = settingsWindowTheme(self.window.ctx.theme, self.applied_theme_name orelse ""),
+        .io = self.io,
+        .log = self.log,
+    });
+    self.settings_window = window;
+    window.frame_hooks = .{
+        .ptr = self,
+        .before = settingsBeforeFrame,
+        .after = settingsAfterFrame,
+        .before_destroy = settingsDestroyed,
+    };
+    window.frame();
+    self.window.waker().wake();
+}
+
+fn settingsWindowTheme(theme: ui.Theme, name: []const u8) ui.Theme {
+    if (!std.mem.eql(u8, name, settings.light_theme_name)) return theme;
+    var result = theme;
+    // Rust SettingsWindow uses the original light palette, not the workbench chrome overrides.
+    result.title_background = .hex(0xdcdcdd);
+    result.panel_background = .hex(0xebebec);
+    result.content_background = .hex(0xfafafa);
+    return result;
+}
+
+/// Destroys and releases the settings window, if present.
+pub fn close(self: *Workbench) void {
+    const window = self.settings_window orelse return;
+    window.deinit();
+    self.allocator.destroy(window);
+    self.settings_window = null;
+}
+
+fn settingsDestroyed(ptr: *anyopaque) void {
+    const self: *Workbench = @ptrCast(@alignCast(ptr));
+    if (self.model_services) |host| host.stop();
+    const page = &self.shell.preferences;
+    partners.dismissRemoval(self);
+    page.open = false;
+    page.pending_section = null;
+    page.detached = false;
+    if (page.services) |*service| service.hide();
+    if (page.services) |*service| service.busy = false;
+    if (!self.window.closed) self.window.waker().wake();
+}
+
+fn drawSettingsWindow(self: *Workbench, c: *ui.Context) void {
+    self.shell.preferences.drawWindow(
+        c,
+        self.shell.locale,
+        self.shell.theme_picker.choice,
+        self.shell.theme_picker.confirmedName(),
+    );
+}
+
+fn settingsBeforeFrame(ptr: *anyopaque) void {
+    const self: *Workbench = @ptrCast(@alignCast(ptr));
+    if (self.model_services) |host| host.beforeFrame(&self.shell.preferences);
+}
+
+fn settingsAfterFrame(ptr: *anyopaque) void {
+    const self: *Workbench = @ptrCast(@alignCast(ptr));
+    const window = self.settings_window.?;
+    const waker = window.waker();
+    if (self.model_services) |host| host.afterFrame(&self.shell.preferences, waker, window.ctx.clipboard);
+    partners.update(self, waker);
+    if (self.shell.preferences.requested != null) self.window.waker().wake();
+}
+
+fn saveTheme(self: *Workbench, name: []const u8) void {
+    const picker = &self.shell.theme_picker;
+    const dir = self.extensions.?.config.?; // Persistence requires an open configuration.
+    const system = systemAppearance();
+    const theme = self.config.projectNamedTheme(name).?;
+    defer self.window.waker().wake();
+    const next = settings.Config.saveTheme(
+        self.allocator,
+        self.io,
+        dir,
+        name,
+        theme.appearance,
+        system,
+    ) catch {
+        self.log.warn("app.theme.save_failed", .{ .code = base.Code.storage });
+        picker.save_failed = true;
+        picker.preview = name;
+        return;
+    };
+    picker.choice = .configured;
+    picker.open = false;
+    self.replaceConfig(next);
+}
+
+/// Applies pending settings changes after the main window frame.
+pub fn afterFrame(self: *Workbench) void {
+    const picker = &self.shell.theme_picker;
+    const page = &self.shell.preferences;
+    var update_appearance = false;
+    var locale_changed = false;
+    if (picker.requested) |choice| {
+        picker.requested = null;
+        if (!picker.persist) {
+            picker.choice = choice;
+        } else if (picker.open) {
+            saveTheme(self, choice.named);
+        }
+    }
+    const icon_picker = &self.shell.icon_picker;
+    if (icon_picker.requested) |choice| {
+        icon_picker.requested = null;
+        if (!icon_picker.persist) {
+            icon_picker.choice = choice;
+        } else if (icon_picker.open) {
+            file_icons.save(self, choice.named);
+        }
+    }
+    if (page.requested) |change| {
+        page.requested = null;
+        switch (change) {
+            .theme => |choice| {
+                picker.choice = choice;
+            },
+            .density => |density| {
+                page.density = density;
+                update_appearance = true;
+            },
+            .locale => |locale| {
+                locale_changed = self.shell.locale != locale;
+                self.shell.locale = locale;
+            },
+            .icon_theme => |name| file_icons.save(self, name),
+        }
+    }
+    if (self.applied_theme_name) |name| {
+        update_appearance = update_appearance or !std.mem.eql(u8, name, picker.effectiveName());
+    }
+    if (update_appearance) settingsChanged(self);
+    if (file_icons.sync(self)) self.window.waker().wake();
+    if (update_appearance or locale_changed) {
+        self.window.waker().wake();
+        if (self.settings_window) |window| if (!window.closed) window.waker().wake();
+    }
+    if (self.native_settings and page.open and (page.focus_content or self.settings_window == null)) {
+        open(self, true, null) catch {
+            self.log.warn("app.settings.window_failed", .{});
+            self.native_settings = false;
+            page.native = false;
+            self.window.waker().wake();
+        };
+    }
+    if (self.settings_window == null) {
+        if (self.model_services) |host| {
+            host.afterFrame(page, self.window.waker(), self.window.ctx.clipboard);
+        }
+        partners.update(self, self.window.waker());
+    }
+}

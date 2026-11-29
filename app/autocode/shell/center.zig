@@ -169,10 +169,9 @@ pub fn draw(app: *shell.Shell, c: *ui.Context, extent: ui.Size) ?ui.Id {
                 app.active_tab = companion;
             }
             if (app.conversation) |chat| {
-                if (icon(c, "new-chat-tab", locale.text(.new_chat), .plus, false)) {
-                    if (chat.newSession()) |_| {
-                        app.active_tab = .chat;
-                    } else |_| c.log.warn("app.conversation.create_failed", .{});
+                if (chat.newMenu(c, locale, false)) {
+                    app.active_tab = .chat;
+                    app.focus_request = .center;
                 }
             }
             if (app.workspace_open) {

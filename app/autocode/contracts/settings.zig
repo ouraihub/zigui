@@ -1,16 +1,51 @@
-//! Editor-only colors. Built-in roles come from Rust Autocode's theme family.
+//! Borrowed workbench settings values. No configuration loading or extension management.
 const std = @import("std");
 const Color = @import("zigui_ui").Color;
 
-pub const Colors = std.StringHashMapUnmanaged(Color);
+/// An evaluated byte range and its syntax scope; shared with the highlighter.
+pub const HighlightSpan = @import("autocode_highlight_span").Span;
+
+/// The system or resolved theme appearance, supplied by the host.
+pub const Appearance = enum { light, dark };
+
+/// A borrowed name from the theme catalog, or restoration of the startup selection.
+pub const ThemeChoice = union(enum) { configured, named: []const u8 };
+
+/// Display metadata. Names identify themes within one immutable snapshot.
+pub const ThemeInfo = struct {
+    name: []const u8,
+    appearance: Appearance,
+    package_id: ?[]const u8 = null,
+    overrides_package: bool = false,
+};
+
+/// Built-in defaults for appearance shortcuts.
+pub const light_theme_name = "autocode Light";
+pub const dark_theme_name = "autocode Dark";
+
+/// An action identifier and its optional, borrowed read-only JSON input.
+pub const Action = struct {
+    name: []const u8,
+    input: ?std.json.Value = null,
+};
+
+/// An effective binding. Empty context means global; other contexts are unevaluated predicates.
+pub const Binding = struct {
+    context: []const u8,
+    keystrokes: []const u8,
+    action: Action,
+    use_key_equivalents: bool,
+};
 
 /// Borrowed immutable color layers in descending precedence, plus a built-in palette.
-pub const Palette = struct {
+pub const SyntaxPalette = struct {
+    pub const Colors = std.StringHashMapUnmanaged(Color);
+
     layers: [3]Colors = @splat(.empty),
     dark: bool = false,
 
     /// Searches named scopes before parents, then uses the built-in appearance palette.
-    pub fn color(self: *const Palette, scope: []const u8) ?Color {
+    pub fn color(self: *const SyntaxPalette, scope: []const u8) ?Color {
         var name = scope;
         while (true) {
             for (&self.layers) |*layer| if (layer.get(name)) |ink| return ink;
@@ -24,7 +59,7 @@ pub const Palette = struct {
     }
 
     /// Compares palette values, not the backing allocations (e.g. after reloading settings).
-    pub fn eql(self: Palette, other: Palette) bool {
+    pub fn eql(self: SyntaxPalette, other: SyntaxPalette) bool {
         if (self.dark != other.dark) return false;
         for (&self.layers, &other.layers) |*left, *right| {
             if (left.count() != right.count()) return false;
@@ -43,7 +78,8 @@ fn parent(scope: []const u8) ?[]const u8 {
     return scope[0..dot];
 }
 
-// Dark/Light pairs for the captures used by the Zig preview. Plain variables use editor text.
+// Dark/Light pairs from Rust Autocode's theme family for the Zig preview captures.
+// Plain variables use editor text.
 const defaults = std.StaticStringMap([2]u24).initComptime(.{
     .{ "boolean", .{ 0xfacc15, 0xa16207 } },
     .{ "comment", .{ 0x92929a, 0x6b7280 } },

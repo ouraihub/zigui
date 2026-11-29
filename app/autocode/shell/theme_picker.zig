@@ -2,7 +2,7 @@
 const std = @import("std");
 const ui = @import("zigui_ui");
 const i18n = @import("autocode_i18n");
-const settings = @import("autocode_settings");
+const settings = @import("autocode_settings_contract");
 const eql = std.mem.eql;
 
 pub const Picker = struct {

@@ -2,11 +2,10 @@
 const std = @import("std");
 const ui = @import("zigui_ui");
 const Shell = @import("root.zig").Shell;
-const Entry = @import("autocode_project").Entry;
+const Entry = @import("autocode_project_contract").Entry;
 const t = std.testing;
 const ctrl: ui.input.Mods = .{ .ctrl = true };
 const alt: ui.input.Mods = .{ .alt = true };
-const project = @import("autocode_project");
 const Workspace = @import("root.zig").Workspace;
 const entries: []const Entry = &.{
     .{ .id = "", .relative_path = "", .name = "", .kind = .directory, .parent = null, .depth = 0 },
@@ -91,7 +90,7 @@ test "document shortcuts select the correct read-only navigation mode" {
 
 test "reveal expands only selected file ancestors and focuses its virtual row" {
     const target = "src/nested/main.zig";
-    var tree_entries: [69]project.Entry = undefined;
+    var tree_entries: [69]Entry = undefined;
     tree_entries[0] = .{ .id = "", .name = "root", .relative_path = "", .kind = .directory, .parent = null, .depth = 0 };
     tree_entries[1] = .{ .id = "docs", .name = "docs", .relative_path = "docs", .kind = .directory, .parent = 0, .depth = 1 };
     tree_entries[2] = .{ .id = "docs/readme", .name = "readme", .relative_path = "docs/readme", .kind = .file, .parent = 1, .depth = 2 };

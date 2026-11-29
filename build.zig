@@ -1,7 +1,6 @@
 //! zigui: one build for every package. Each package is a module that imports only the modules
 //! declared here, which is how the dependency direction in docs/02-概要设计.md is enforced.
 const std = @import("std");
-const Translator = @import("translate_c").Translator;
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -26,6 +25,22 @@ pub fn build(b: *std.Build) void {
             .{ .name = "zigui_svg", .module = svg },
         },
     });
+    const model_services_view = b.addModule("zigui_model_services_view", .{
+        .root_source_file = b.path("pkg/components/model_services_view/src/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "zigui_ui", .module = ui }},
+    });
+    const model_view_tests = b.addRunArtifact(b.addTest(.{ .root_module = model_services_view }));
+    const model_view_consumer = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("tests/model_services_view/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{ .{ .name = "zigui_ui", .module = ui }, .{ .name = "zigui_model_services_view", .module = model_services_view } },
+    }) }));
+    const test_model_view = b.step("test-model-services-view", "Test model service components and the standalone page consumer");
+    test_model_view.dependOn(&model_view_tests.step);
+    test_model_view.dependOn(&model_view_consumer.step);
     const svg_tests = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("tests/svg/root.zig"),
         .target = target,
@@ -48,6 +63,7 @@ pub fn build(b: *std.Build) void {
     test_options.addOption(bool, "snapshot_update", snapshot_update);
 
     const test_step = b.step("test", "Run every windowless test");
+    test_step.dependOn(test_model_view);
     const test_base = b.step("test-base", "Run the base package's tests");
     const test_ui = b.step("test-ui", "Run the ui package's tests");
 
@@ -79,8 +95,36 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
-    addSupportTests(b, target, optimize, base, proc, test_step);
-    addWorkbench(b, target, optimize, ui, base, svg, proc, test_step);
+    const package_install = b.addModule("zigui_package_install", .{
+        .root_source_file = b.path("pkg/package_install/src/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "zigui_proc", .module = proc }},
+    });
+    const package_install_view = b.addModule("zigui_package_install_view", .{
+        .root_source_file = b.path("pkg/components/package_install_view/src/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "zigui_ui", .module = ui }},
+    });
+    const net = b.addModule("zigui_net", .{
+        .root_source_file = b.path("pkg/net/src/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "zigui_base", .module = base }},
+    });
+    const markdown = b.addModule("zigui_markdown", .{
+        .root_source_file = b.path("pkg/markdown/src/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const toml = b.addModule("zigui_toml", .{
+        .root_source_file = b.path("pkg/toml/src/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    @import("tools/build_support.zig").addSupportTests(b, target, optimize, base, proc, net, package_install, markdown, toml, test_step);
+    @import("tools/build_autocode.zig").addWorkbench(b, target, optimize, ui, base, svg, proc, net, model_services_view, package_install, package_install_view, markdown, toml, test_step);
 
     const counter = b.createModule(.{
         .root_source_file = b.path("examples/counter.zig"),
@@ -147,304 +191,6 @@ pub fn build(b: *std.Build) void {
         native.setCwd(b.path("."));
         native.has_side_effects = true;
         test_native.dependOn(&native.step);
-    }
-}
-
-fn addWorkbench(
-    b: *std.Build,
-    target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
-    ui: *std.Build.Module,
-    base: *std.Build.Module,
-    svg: *std.Build.Module,
-    proc: *std.Build.Module,
-    all: *std.Build.Step,
-) void {
-    const markdown = b.addModule("zigui_markdown", .{
-        .root_source_file = b.path("pkg/markdown/src/root.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-    const markdown_tests = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
-        .root_source_file = b.path("tests/markdown/root.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{.{ .name = "zigui_markdown", .module = markdown }},
-    }) }));
-    b.step("test-markdown", "Run the standalone Markdown consumer tests")
-        .dependOn(&markdown_tests.step);
-    all.dependOn(&markdown_tests.step);
-    const locale = b.createModule(.{
-        .root_source_file = b.path("app/autocode/i18n/root.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-    const project = b.createModule(.{
-        .root_source_file = b.path("app/autocode/project/root.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{.{ .name = "zigui_base", .module = base }},
-    });
-    const toml = b.addModule("zigui_toml", .{
-        .root_source_file = b.path("pkg/toml/src/root.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-    const toml_tests = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
-        .root_source_file = b.path("tests/toml/root.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{.{ .name = "zigui_toml", .module = toml }},
-    }) }));
-    b.step("test-toml", "Run the standalone TOML consumer tests").dependOn(&toml_tests.step);
-    all.dependOn(&toml_tests.step);
-    const syntax = @import("tools/build_syntax.zig").createModule(b, target, optimize);
-    const extensions = b.createModule(.{
-        .root_source_file = b.path("app/autocode/extensions/root.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{
-            .{ .name = "zigui_toml", .module = toml },
-            .{ .name = "autocode_syntax", .module = syntax },
-        },
-    });
-    const icons = b.createModule(.{
-        .root_source_file = b.path("app/autocode/icons/root.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-    const settings = b.createModule(.{
-        .root_source_file = b.path("app/autocode/settings/root.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{
-            .{ .name = "zigui_ui", .module = ui },
-            .{ .name = "zigui_svg", .module = svg },
-            .{ .name = "autocode_extensions", .module = extensions },
-            .{ .name = "autocode_icons", .module = icons },
-        },
-    });
-    const shell = b.createModule(.{
-        .root_source_file = b.path("app/autocode/shell/root.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{
-            .{ .name = "zigui_ui", .module = ui },
-            .{ .name = "autocode_i18n", .module = locale },
-            .{ .name = "autocode_project", .module = project },
-            .{ .name = "zigui_markdown", .module = markdown },
-            .{ .name = "autocode_settings", .module = settings },
-        },
-    });
-    const test_workbench = b.step(
-        "test-workbench",
-        "Run workspace, project, settings and extension tests",
-    );
-    for ([_]*std.Build.Module{ shell, project, settings, extensions, icons, syntax }) |module| {
-        const tests = b.addRunArtifact(b.addTest(.{ .root_module = module }));
-        test_workbench.dependOn(&tests.step);
-        all.dependOn(&tests.step);
-    }
-    if (target.result.os.tag != .windows) return;
-    const terminal_test = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
-        .root_source_file = b.path("app/autocode/platform/windows/terminal.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{.{ .name = "zigui_base", .module = base }},
-    }) }));
-    test_workbench.dependOn(&terminal_test.step);
-    all.dependOn(&terminal_test.step);
-    const host_test = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
-        .root_source_file = b.path("app/autocode/extension_host.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{
-            .{ .name = "autocode_extensions", .module = extensions },
-            .{ .name = "autocode_settings", .module = settings },
-            .{ .name = "autocode_shell", .module = shell },
-            .{ .name = "autocode_i18n", .module = locale },
-        },
-    }) }));
-    test_workbench.dependOn(&host_test.step);
-    all.dependOn(&host_test.step);
-    const lsp_test = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
-        .root_source_file = b.path("app/autocode/lsp/tests.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{
-            .{ .name = "zigui_proc", .module = proc },
-            .{ .name = "zigui_base", .module = base },
-            .{ .name = "autocode_shell", .module = shell },
-            .{ .name = "autocode_settings", .module = settings },
-        },
-    }) }));
-    test_workbench.dependOn(&lsp_test.step);
-    all.dependOn(&lsp_test.step);
-    const exe = b.addExecutable(.{ .name = "autocode", .root_module = b.createModule(.{
-        .root_source_file = b.path("app/autocode/main.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{
-            .{ .name = "zigui_ui", .module = ui },
-            .{ .name = "zigui_base", .module = base },
-            .{ .name = "autocode_i18n", .module = locale },
-            .{ .name = "autocode_project", .module = project },
-            .{ .name = "autocode_shell", .module = shell },
-            .{ .name = "autocode_settings", .module = settings },
-            .{ .name = "autocode_extensions", .module = extensions },
-            .{ .name = "zigui_markdown", .module = markdown },
-            .{ .name = "zigui_proc", .module = proc },
-        },
-    }) });
-    const location_test = b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module }));
-    test_workbench.dependOn(&location_test.step);
-    exe.subsystem = .windows;
-    b.installArtifact(exe);
-    b.installDirectory(.{
-        .source_dir = b.path("examples/extensions/catppuccin"),
-        .install_dir = .bin,
-        .install_subdir = "catalog/catppuccin",
-        .include_extensions = &.{ "extension.toml", "LICENSE", ".json" },
-    });
-    b.installDirectory(.{
-        .source_dir = b.path("examples/extensions/zig"),
-        .install_dir = .bin,
-        .install_subdir = "catalog/zig",
-        .include_extensions = &.{ ".toml", ".scm", "LICENSE" },
-    });
-    b.installDirectory(.{
-        .source_dir = b.path("examples/extensions/catppuccin-icons"),
-        .install_dir = .bin,
-        .install_subdir = "catalog/catppuccin-icons",
-        .include_extensions = &.{ "extension.toml", "LICENSE", ".json", ".svg" },
-    });
-    b.installDirectory(.{
-        .source_dir = b.path("examples/extensions/symbols"),
-        .install_dir = .bin,
-        .install_subdir = "defaults/symbols",
-        .include_extensions = &.{ "extension.toml", "LICENSE", ".json", ".svg" },
-    });
-    b.installFile("third_party/tree-sitter/LICENSE", "licenses/tree-sitter.txt");
-    b.installFile("third_party/tree-sitter-zig/LICENSE", "licenses/tree-sitter-zig.txt");
-    b.installFile("third_party/pcre2/UPSTREAM-LICENSE", "licenses/pcre2.txt");
-    for ([_][]const u8{ "NOTICE.txt", "UPSTREAM-LICENSES.txt" }) |name| {
-        b.installFile(
-            b.fmt("app/autocode/shell/activity_icons/{s}", .{name}),
-            b.fmt("licenses/activity-icons/{s}", .{name}),
-        );
-    }
-    const run = b.addRunArtifact(exe);
-    run.setCwd(b.path("."));
-    run.addPassthruArgs();
-    b.step("workbench", "Open the Autocode workspace").dependOn(&run.step);
-
-    const extension_cli = b.addExecutable(.{
-        .name = "autocode-extensions",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("app/autocode/extension_cli.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "autocode_settings", .module = settings },
-                .{ .name = "autocode_extensions", .module = extensions },
-            },
-        }),
-    });
-    extension_cli.subsystem = .console;
-    b.installArtifact(extension_cli);
-}
-
-fn addSupportTests(
-    b: *std.Build,
-    target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
-    base: *std.Build.Module,
-    proc: *std.Build.Module,
-    all: *std.Build.Step,
-) void {
-    const text = b.addModule("zigui_text", .{
-        .root_source_file = b.path("pkg/text/src/root.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-    const net = b.addModule("zigui_net", .{
-        .root_source_file = b.path("pkg/net/src/root.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{.{ .name = "zigui_base", .module = base }},
-    });
-    const net_tests = b.createModule(.{
-        .root_source_file = b.path("tests/net/root.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{
-            .{ .name = "zigui_base", .module = base },
-            .{ .name = "zigui_net", .module = net },
-        },
-    });
-    const proc_tests = b.createModule(.{
-        .root_source_file = b.path("tests/proc/root.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{.{ .name = "zigui_proc", .module = proc }},
-    });
-    const sqlite_header: Translator = .init(b.dependency("translate_c", .{}), .{
-        .c_source_file = b.path("third_party/sqlite/sqlite3.h"),
-        .target = target,
-        .optimize = optimize,
-    });
-    const sqlite = b.addLibrary(.{
-        .name = "zigui_sqlite",
-        .root_module = b.createModule(.{
-            .target = target,
-            .optimize = .ReleaseFast,
-            .link_libc = true,
-        }),
-    });
-    sqlite.root_module.addCSourceFile(.{
-        .file = b.path("third_party/sqlite/sqlite3.c"),
-        .flags = &.{
-            "-DSQLITE_THREADSAFE=2",
-            "-DSQLITE_DQS=0",
-            "-DSQLITE_OMIT_LOAD_EXTENSION",
-            "-DSQLITE_DEFAULT_WAL_SYNCHRONOUS=1",
-        },
-    });
-    const db = b.addModule("zigui_db", .{
-        .root_source_file = b.path("pkg/db/src/root.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{.{ .name = "sqlite_c", .module = sqlite_header.mod }},
-    });
-    db.linkLibrary(sqlite);
-    const db_tests = b.createModule(.{
-        .root_source_file = b.path("tests/db/root.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{.{ .name = "zigui_db", .module = db }},
-    });
-    if (target.result.os.tag == .windows) {
-        const fake = b.addExecutable(.{ .name = "fake-agent", .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/proc/fake_agent.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{.{ .name = "zigui_proc", .module = proc }},
-        }) });
-        const options = b.addOptions();
-        options.addOptionPath("fake_agent", fake.getEmittedBin());
-        proc_tests.addOptions("proc_test_options", options);
-    }
-    const test_net = b.step("test-net", "Run HTTP and SSE tests");
-    for ([_]*std.Build.Step{
-        b.step("test-text", "Run text storage tests"),
-        test_net,
-        test_net,
-        b.step("test-proc", "Run process and JSONL tests"),
-        b.step("test-db", "Run SQLite tests"),
-    }, [_]*std.Build.Module{ text, net, net_tests, proc_tests, db_tests }) |step, module| {
-        const run = b.addRunArtifact(b.addTest(.{ .root_module = module }));
-        step.dependOn(&run.step);
-        all.dependOn(&run.step);
     }
 }
 

@@ -23,6 +23,7 @@ pub const Request = struct {
     /// Whole-operation budget, across redirects; null defers to the token deadline, if any.
     timeout_ms: ?u32 = null,
     cancel: *const base.CancelToken,
+    follow_redirects: bool = true,
 };
 
 /// Synchronous chunk consumer, invoked serially in the I/O task, not on the calling thread.
@@ -167,6 +168,7 @@ fn run(
         const status = response.head.status;
         switch (status) {
             .moved_permanently, .found, .see_other, .temporary_redirect, .permanent_redirect => {
+                if (!req.follow_redirects) return status;
                 if (hop == max_redirects) return error.TooManyHttpRedirects;
                 const location = response.head.location orelse
                     return error.HttpRedirectLocationMissing;

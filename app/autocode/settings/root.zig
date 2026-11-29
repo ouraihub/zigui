@@ -1,5 +1,6 @@
 //! A02 config model. Builds an immutable snapshot from defaults and explicit Autocode JSONC.
 const std = @import("std");
+const contract = @import("autocode_settings_contract");
 const json = @import("settings_json.zig");
 const themes = @import("settings_theme.zig");
 const keys = @import("settings_keymap.zig");
@@ -13,28 +14,28 @@ pub const icons = @import("autocode_icons");
 pub const language_registry = @import("language_registry.zig");
 pub const server_registry = @import("server_registry.zig");
 pub const server_settings = @import("server_settings.zig");
-pub const HighlightSpan = extensions.language.syntax.Span;
+pub const HighlightSpan = contract.HighlightSpan;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const settings_file = "settings.json";
 const max_config_bytes = 4 * 1024 * 1024;
 
 /// Host-provided light or dark appearance.
-pub const Appearance = themes.Appearance;
+pub const Appearance = contract.Appearance;
 /// Runtime theme choice; a named choice borrows the config that owns the name.
-pub const ThemeChoice = themes.ThemeChoice;
+pub const ThemeChoice = contract.ThemeChoice;
 /// Borrowed display metadata for a named theme.
-pub const ThemeInfo = themes.ThemeInfo;
+pub const ThemeInfo = contract.ThemeInfo;
 /// Built-in defaults for appearance shortcuts.
-pub const light_theme_name = themes.light_name;
-pub const dark_theme_name = themes.dark_name;
+pub const light_theme_name = contract.light_theme_name;
+pub const dark_theme_name = contract.dark_theme_name;
 /// Workbench and editor appearance. The syntax palette borrows the Config.
 pub const UiSettings = themes.UiSettings;
-pub const SyntaxPalette = themes.SyntaxPalette;
+pub const SyntaxPalette = contract.SyntaxPalette;
 /// A surviving binding with borrowed strings and action input.
-pub const Binding = keys.Binding;
+pub const Binding = contract.Binding;
 /// An action name and optional JSON input, borrowed from Config.
-pub const Action = keys.Action;
+pub const Action = contract.Action;
 
 /// One optional source per config kind. Sources need only live until `fromLayers` returns.
 pub const Layer = struct {

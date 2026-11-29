@@ -4,6 +4,7 @@ pub const HWND = *opaque {};
 pub const HINSTANCE = *opaque {};
 pub const HDC = *opaque {};
 pub const HCURSOR = *opaque {};
+pub const HMONITOR = *opaque {};
 pub const HANDLE = *anyopaque;
 pub const BOOL = i32;
 pub const WPARAM = usize;
@@ -14,6 +15,13 @@ pub const WndProc = *const fn (HWND, u32, WPARAM, LPARAM) callconv(.winapi) LRES
 
 pub const POINT = extern struct { x: i32, y: i32 };
 pub const RECT = extern struct { left: i32, top: i32, right: i32, bottom: i32 };
+
+pub const MONITORINFO = extern struct {
+    cbSize: u32 = @sizeOf(MONITORINFO),
+    rcMonitor: RECT = undefined,
+    rcWork: RECT = undefined,
+    dwFlags: u32 = undefined,
+};
 
 pub const WNDCLASSEXW = extern struct {
     cbSize: u32 = @sizeOf(WNDCLASSEXW),
@@ -104,6 +112,7 @@ pub const WM_NCHITTEST = 0x0084;
 pub const WM_KEYDOWN = 0x0100;
 pub const WM_CHAR = 0x0102;
 pub const WM_SYSKEYDOWN = 0x0104;
+pub const WM_TIMER = 0x0113;
 pub const WM_MOUSEMOVE = 0x0200;
 pub const WM_LBUTTONDOWN = 0x0201;
 pub const WM_LBUTTONUP = 0x0202;
@@ -127,6 +136,7 @@ pub const HTBOTTOMLEFT = 16;
 pub const HTBOTTOMRIGHT = 17;
 
 pub const WS_OVERLAPPEDWINDOW: u32 = 0x00CF0000;
+pub const WS_CAPTION: u32 = 0x00C00000;
 pub const CS_HREDRAW: u32 = 0x0002;
 pub const CS_VREDRAW: u32 = 0x0001;
 pub const CW_USEDEFAULT: i32 = @bitCast(@as(u32, 0x80000000));
@@ -137,11 +147,14 @@ pub const SW_RESTORE = 9;
 pub const GWLP_USERDATA = -21;
 pub const PM_REMOVE = 1;
 pub const TME_LEAVE = 2;
+pub const MONITOR_DEFAULTTONEAREST = 2;
+pub const SWP_NOMOVE = 0x0002;
 pub const SWP_NOZORDER = 0x0004;
 pub const SWP_NOACTIVATE = 0x0010;
+pub const SWP_FRAMECHANGED = 0x0020;
 pub const DIB_RGB_COLORS = 0;
 pub const SRCCOPY = 0x00CC0020;
-pub const SM_CXFRAME = 32;
+pub const SM_CYFRAME = 33;
 pub const SM_CXPADDEDBORDER = 92;
 pub const CF_UNICODETEXT = 13;
 pub const GMEM_MOVEABLE = 0x0002;
@@ -181,20 +194,28 @@ pub extern "user32" fn CreateWindowExW(
 pub extern "user32" fn DestroyWindow(HWND) callconv(.winapi) BOOL;
 pub extern "user32" fn DefWindowProcW(HWND, u32, WPARAM, LPARAM) callconv(.winapi) LRESULT;
 pub extern "user32" fn ShowWindow(HWND, i32) callconv(.winapi) BOOL;
+pub extern "user32" fn IsIconic(HWND) callconv(.winapi) BOOL;
+pub extern "user32" fn SetForegroundWindow(HWND) callconv(.winapi) BOOL;
 pub extern "user32" fn GetMessageW(*MSG, ?HWND, u32, u32) callconv(.winapi) BOOL;
 pub extern "user32" fn PeekMessageW(*MSG, ?HWND, u32, u32, u32) callconv(.winapi) BOOL;
 pub extern "user32" fn TranslateMessage(*const MSG) callconv(.winapi) BOOL;
 pub extern "user32" fn DispatchMessageW(*const MSG) callconv(.winapi) LRESULT;
 pub extern "user32" fn PostMessageW(?HWND, u32, WPARAM, LPARAM) callconv(.winapi) BOOL;
 pub extern "user32" fn SendMessageW(HWND, u32, WPARAM, LPARAM) callconv(.winapi) LRESULT;
+pub extern "user32" fn SetTimer(HWND, usize, u32, ?*const anyopaque) callconv(.winapi) usize;
+pub extern "user32" fn KillTimer(HWND, usize) callconv(.winapi) BOOL;
+pub extern "kernel32" fn GetTickCount64() callconv(.winapi) u64;
 pub extern "user32" fn PostQuitMessage(i32) callconv(.winapi) void;
 pub extern "user32" fn SetWindowLongPtrW(HWND, i32, isize) callconv(.winapi) isize;
 pub extern "user32" fn GetWindowLongPtrW(HWND, i32) callconv(.winapi) isize;
+pub extern "user32" fn GetClassNameW(HWND, [*]u16, i32) callconv(.winapi) i32;
 pub extern "user32" fn InvalidateRect(HWND, ?*const RECT, BOOL) callconv(.winapi) BOOL;
 pub extern "user32" fn BeginPaint(HWND, *PAINTSTRUCT) callconv(.winapi) ?HDC;
 pub extern "user32" fn EndPaint(HWND, *const PAINTSTRUCT) callconv(.winapi) BOOL;
 pub extern "user32" fn GetClientRect(HWND, *RECT) callconv(.winapi) BOOL;
 pub extern "user32" fn GetWindowRect(HWND, *RECT) callconv(.winapi) BOOL;
+pub extern "user32" fn MonitorFromWindow(HWND, u32) callconv(.winapi) ?HMONITOR;
+pub extern "user32" fn GetMonitorInfoW(HMONITOR, *MONITORINFO) callconv(.winapi) BOOL;
 pub extern "user32" fn SetWindowPos(HWND, ?HWND, i32, i32, i32, i32, u32) callconv(.winapi) BOOL;
 pub extern "user32" fn GetDpiForWindow(HWND) callconv(.winapi) u32;
 pub extern "user32" fn SetProcessDpiAwarenessContext(isize) callconv(.winapi) BOOL;

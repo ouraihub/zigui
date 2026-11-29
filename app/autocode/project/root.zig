@@ -3,6 +3,7 @@
 //! callers may read them concurrently after scan returns, but must not mutate or use after deinit.
 const std = @import("std");
 const builtin = @import("builtin");
+const contract = @import("autocode_project_contract");
 const text_search = @import("search.zig");
 
 const Allocator = std.mem.Allocator;
@@ -22,10 +23,10 @@ pub const Error = error{
     Canceled,
 } || Allocator.Error;
 
-pub const Kind = enum { directory, file };
-
-pub const SearchResult = text_search.SearchResult;
-pub const max_search_query = text_search.max_search_query;
+pub const Kind = contract.Kind;
+pub const Entry = contract.Entry;
+pub const SearchResult = contract.SearchResult;
+pub const max_search_query = contract.max_search_query;
 
 /// Limits a scan. `cancel` is an optional atomic flag owned by the worker; it is borrowed only
 /// for the duration of `scan` and lets superseded work stop without touching UI state.
@@ -37,17 +38,6 @@ pub const ScanOptions = struct {
     /// Total bytes of retained relative paths, not counting the entry structs.
     max_path_bytes: usize = std.math.maxInt(usize),
     cancel: ?*const std.atomic.Value(bool) = null,
-};
-
-/// A stable tree row. `id` is the normalized relative path and aliases `relative_path`.
-/// `parent` is an index in the same immutable snapshot, or null for the root row.
-pub const Entry = struct {
-    id: []const u8,
-    name: []const u8,
-    relative_path: []const u8,
-    kind: Kind,
-    parent: ?u32,
-    depth: u16,
 };
 
 /// Owned, immutable scan result. Entry slices and their backing paths remain valid until deinit.

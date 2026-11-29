@@ -6,6 +6,7 @@ const icons = settings.icons;
 const package = @import("autocode_extensions").package;
 const Entry = settings.extension_icons.Entry;
 const Workbench = @import("workbench.zig").Workbench;
+const settings_window = @import("settings_window.zig");
 const base = @import("zigui_base");
 const Io = std.Io;
 
@@ -25,7 +26,7 @@ pub fn save(app: *Workbench, name: ?[]const u8) void {
     defer app.window.waker().wake();
     const dir = if (app.extensions) |host| host.config else null;
     const next = if (dir) |valid|
-        settings.Config.saveIconTheme(app.allocator, app.io, valid, name, Workbench.systemAppearance())
+        settings.Config.saveIconTheme(app.allocator, app.io, valid, name, settings_window.systemAppearance())
     else
         error.ThemeUnavailable;
     if (next) |config| {
@@ -41,7 +42,7 @@ pub fn save(app: *Workbench, name: ?[]const u8) void {
 
 /// Applies the preview (if open), otherwise the confirmed theme, to the tree.
 pub fn sync(app: *Workbench) bool {
-    const system = Workbench.systemAppearance();
+    const system = settings_window.systemAppearance();
     const picker = &app.shell.icon_picker;
     const configured = app.config.iconTheme(system);
     picker.configured_name = if (configured) |entry| entry.theme.name else "";

@@ -273,5 +273,18 @@ fn canvasShapes(c: *Context, cv: *canvas_mod.Canvas, box: types.Rect, visible: t
             const at: types.Point = .{ .x = o.x + tx.at.x, .y = o.y + tx.at.y };
             glyphRun(c, tx.str, tx.style, at, tx.color.premul(), clip);
         },
+        .glyph => |item| {
+            const g = item.glyph;
+            const x = @round((o.x + item.at.x) * s) + @as(f32, @floatFromInt(g.x));
+            const y = @round((o.y + item.at.y) * s) + @as(f32, @floatFromInt(g.y));
+            const w: f32 = @floatFromInt(g.slot.w);
+            const h: f32 = @floatFromInt(g.slot.h);
+            push(c, clip, .{
+                .rect = .{ x, y, w, h },
+                .color = item.color.premul(),
+                .uv = .{ @floatFromInt(g.slot.x), @floatFromInt(g.slot.y), w, h },
+                .kind = .glyph,
+            });
+        },
     };
 }

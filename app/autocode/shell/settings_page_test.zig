@@ -1,0 +1,214 @@
+//! Workbench settings navigation and section integration tests.
+const ui = @import("zigui_ui");
+const std = @import("std");
+const settings = @import("autocode_settings_contract");
+const page_module = @import("settings_page.zig");
+const Page = page_module.Page;
+const ModelServices = page_module.ModelServices;
+const Section = page_module.Section;
+
+test "settings navigate between coding partners and model services and do not retain an abandoned key" {
+    const t = std.testing;
+    const View = struct {
+        fn draw(page: *Page, c: *ui.Context) void {
+            page.draw(c, .en, .configured, settings.light_theme_name);
+        }
+    };
+    var page: Page = .{ .services = ModelServices.init(t.allocator) };
+    defer page.deinit();
+    page.services.?.providers = &.{.{ .id = 1, .name = "七牛云", .lines = &.{"https://api.qnaigc.com"} }};
+    page.services.?.options = .{
+        .protocols = &.{"OpenAI Chat"},
+        .preview_url = struct {
+            fn preview(a: std.mem.Allocator, url: []const u8, _: usize) ?[]const u8 {
+                if (!std.mem.startsWith(u8, url, "https://")) return null;
+                const suffix = if (std.mem.endsWith(u8, url, "/v1")) "/models" else "/v1/models";
+                return std.mem.concat(a, u8, &.{ url, suffix }) catch null;
+            }
+        }.preview,
+    };
+    page.partners.engines = .{ .{ .path = "pi.exe" }, .{ .path = "omp.exe" }, .{} };
+    page.show(.services);
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 900, .h = 743 } });
+    defer tester.deinit();
+    tester.frame(ui.View.init(&page, View.draw));
+    try tester.expectText("OpenAI Chat · GET https://api.qnaigc.com/v1/models");
+    const name = try tester.node("七牛云");
+    const navigation = try tester.find("Settings Navigation");
+    const search = try tester.find("Search model services…");
+    const key = try tester.find("Enter API key");
+    try t.expect(navigation.x + navigation.w <= search.x);
+    try t.expect(search.x + search.w < key.x);
+    try t.expectApproxEqAbs(search.y, (try tester.find("Provider settings")).y, 12);
+    var found_name = false;
+    for (tester.ctx.nodes.items) |node| {
+        if (node.content != .text or !std.mem.eql(u8, node.content.text.str, "七牛云")) continue;
+        if (!name.rect.contains(node.rect.center())) continue;
+        try t.expectEqual(@as(usize, 1), node.content.text.lines.len);
+        try t.expect(!node.content.text.lines[0].ellipsis);
+        found_name = true;
+    }
+    try t.expect(found_name);
+    const sync = try tester.find("Sync models");
+    try t.expect((try tester.find("Settings")).contains(sync.center()));
+    try tester.click("API endpoint");
+    tester.key(.a, .{ .ctrl = true });
+    tester.typeText("https://api.qnaigc.com/alternate/v1");
+    try tester.expectText("OpenAI Chat · GET https://api.qnaigc.com/alternate/v1/models");
+    tester.key(.escape, .{});
+    try tester.expectText("OpenAI Chat · GET https://api.qnaigc.com/v1/models");
+    try t.expect(page.services.?.action == null);
+    try tester.click("Filter providers");
+    tester.key(.down, .{});
+    tester.key(.enter, .{});
+    try tester.expectText("No matching providers.");
+    try tester.click("Filter providers");
+    tester.key(.up, .{});
+    tester.key(.enter, .{});
+    try tester.click("New provider");
+    try tester.expectText("Provider name");
+    try tester.expectText("New provider endpoint");
+    tester.key(.escape, .{});
+    try t.expect(!page.services.?.form_open);
+    try tester.click("Provider menu: 七牛云");
+    try tester.click("Edit provider");
+    try t.expect(page.services.?.form_open);
+    tester.key(.escape, .{});
+    try tester.click("Endpoint settings");
+    try t.expect(page.services.?.route_settings.is_open);
+    try tester.expectText("GET https://api.qnaigc.com/v1/models");
+    try t.expect((try tester.node("Delete route…")).semantic.button.disabled);
+    tester.key(.escape, .{});
+    try t.expect(!page.services.?.route_settings.is_open);
+    try tester.click("Manage keys");
+    try tester.expectText("New API key");
+    tester.key(.escape, .{});
+    try tester.click("Enter API key");
+    tester.typeText("synthetic-secret");
+    try t.expect((try tester.node("Enter API key")).semantic.textbox.value == null);
+    try tester.click("Coding Partners");
+    try tester.click("Oh My Pi");
+    try tester.expectText("omp.exe");
+    try t.expect(!tester.has("pi.exe"));
+    try tester.click("Model Services");
+    try t.expectEqualStrings("", page.services.?.secret.value());
+    page.services.?.showDiscovery(&.{ "chat-one", "chat-two" });
+    tester.frame(ui.View.init(&page, View.draw));
+    try tester.expectText("Pick models");
+    tester.key(.escape, .{});
+    try t.expect(!page.services.?.discovery.is_open);
+
+    var narrow = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 640, .h = 743 }, .scale = 1.5 });
+    defer narrow.deinit();
+    narrow.frame(ui.View.init(&page, View.draw));
+    const narrow_search = try narrow.find("Search model services…");
+    const narrow_key = try narrow.find("Enter API key");
+    try t.expect(narrow_key.y > narrow_search.y + narrow_search.h);
+    try t.expectApproxEqAbs(narrow_search.x, narrow_key.x, 28);
+    try t.expect(narrow_key.w > 0);
+    const add_model = try narrow.find("Add model");
+    try t.expect(add_model.x + add_model.w < narrow.ctx.size.w);
+}
+
+test "settings tree uses reference order and keyboard reveal in a short Chinese window" {
+    const t = std.testing;
+    const View = struct {
+        fn draw(page: *Page, c: *ui.Context) void {
+            page.drawWindow(c, .zh_cn, .configured, settings.light_theme_name);
+        }
+    };
+    var page: Page = .{};
+    defer page.deinit();
+    page.show(.appearance);
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 660, .h = 320 } });
+    defer tester.deinit();
+    tester.frame(ui.View.init(&page, View.draw));
+
+    const roots = [_][]const u8{
+        "常规",
+        "外观",
+        "键位映射",
+        "编辑器",
+        "语言和工具",
+        "搜索和文件",
+        "窗口和布局",
+        "面板",
+        "调试器",
+        "终端",
+        "版本控制",
+        "智能体对话",
+        "编码搭档",
+        "模型服务",
+        "网络",
+        "开发者",
+    };
+    var last_y: f32 = 0;
+    for (roots) |label| {
+        const rect = try tester.find(label);
+        try t.expectEqual(true, rect.y > last_y);
+        last_y = rect.y;
+    }
+
+    const switch_focus: ui.input.Mods = .{ .ctrl = true, .shift = true };
+    tester.key(.e, switch_focus);
+    try t.expectEqual((try tester.node("外观")).id, tester.ctx.focus);
+    tester.key(.end, .{});
+    try t.expectEqual(Section.developer, page.section);
+    try expectVisibleNavRow(&tester, "开发者");
+    tester.key(.right, .{});
+    try tester.expectText("性能检测");
+    tester.key(.right, .{});
+    try t.expectEqual(@as(?usize, 0), page.topic_index);
+    try t.expectEqual((try tester.node("性能检测")).id, tester.ctx.focus);
+    try expectVisibleNavRow(&tester, "性能检测");
+    tester.key(.e, switch_focus);
+    try t.expectEqual(false, tester.ctx.focus == (try tester.node("性能检测")).id);
+    try tester.expectText("此版本没有可在此处编辑的设置。");
+    tester.key(.e, switch_focus);
+    try t.expectEqual((try tester.node("性能检测")).id, tester.ctx.focus);
+    tester.key(.left, .{});
+    tester.key(.left, .{});
+    try t.expectEqual(false, tester.has("性能检测"));
+    try t.expectEqual((try tester.node("开发者")).id, tester.ctx.focus);
+    try tester.scroll("设置导航", .{ .y = -10000 });
+    try expectVisibleNavRow(&tester, "常规");
+}
+
+fn expectVisibleNavRow(tester: *ui.Tester, name: []const u8) !void {
+    const viewport = try tester.find("设置导航");
+    const row = try tester.find(name);
+    if (!viewport.contains(row.center())) {
+        std.debug.print("navigation row {s} at {d} is outside viewport {d}–{d}\n", .{ name, row.center().y, viewport.y, viewport.y + viewport.h });
+        return error.TestUnexpectedResult;
+    }
+}
+
+test "settings search finds controls in both languages without changing other branches" {
+    const t = std.testing;
+    const View = struct {
+        fn draw(page: *Page, c: *ui.Context) void {
+            page.drawWindow(c, .en, .configured, settings.light_theme_name);
+        }
+    };
+    var page: Page = .{};
+    defer page.deinit();
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 900, .h = 570 } });
+    defer tester.deinit();
+    tester.frame(ui.View.init(&page, View.draw));
+    try tester.click("Expand Editor");
+    try tester.expectText("Auto Save");
+    tester.key(.f, .{ .ctrl = true });
+    tester.typeText("界面密度");
+    try t.expect(!tester.has("Auto Save"));
+    tester.key(.enter, .{});
+    try t.expectEqual(Section.appearance, page.section);
+    try t.expect(page.topic_index != null);
+    try tester.expectText("UI density");
+    try t.expect(!tester.has("Display language"));
+    try tester.click("Clear settings search");
+    try tester.expectText("Auto Save");
+    tester.typeText("__missing_setting__");
+    try tester.expectText("No matching settings.");
+    try t.expect(!tester.has("Model Services"));
+    try t.expectEqual(Section.appearance, page.section);
+}

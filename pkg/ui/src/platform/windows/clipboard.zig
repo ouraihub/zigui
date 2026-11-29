@@ -35,10 +35,16 @@ pub const SystemClipboard = struct {
         var arena = std.heap.ArenaAllocator.init(s.gpa);
         defer arena.deinit();
         const u = utf16.convert(arena.allocator(), str) catch return false;
+        defer std.crypto.secureZero(u16, u.units);
         const units = wideLen(u.units);
         const h = w.GlobalAlloc(w.GMEM_MOVEABLE, units * @sizeOf(u16)) orelse return false;
         var transferred = false;
         defer if (!transferred) {
+            if (w.GlobalLock(h)) |storage| {
+                const bytes: [*]u16 = @ptrCast(@alignCast(storage));
+                std.crypto.secureZero(u16, bytes[0..units]);
+                _ = w.GlobalUnlock(h);
+            }
             _ = w.GlobalFree(h);
         };
         const dst: [*]u16 = @ptrCast(@alignCast(w.GlobalLock(h) orelse return false));

@@ -5,7 +5,7 @@ const shell_module = @import("root.zig");
 const Shell = shell_module.Shell;
 const t = std.testing;
 
-const entries = [_]@import("autocode_project").Entry{
+const entries = [_]@import("autocode_project_contract").Entry{
     .{ .id = "", .name = "", .relative_path = "", .kind = .directory, .parent = null, .depth = 0 },
     .{
         .id = "src",

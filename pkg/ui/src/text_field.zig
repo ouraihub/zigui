@@ -18,8 +18,11 @@ pub const Options = struct {
     placeholder: ?[]const u8 = null,
     /// Use the parent surface and omit the resting outline; focus remains visible.
     inset: bool = false,
+    background: ?types.Color = null,
     /// Report unmodified vertical arrows in a single-line field, e.g. for a picker.
     report_navigation: bool = false,
+    /// Keep the value visible while a pending host operation prevents editing.
+    read_only: bool = false,
 };
 
 pub const Response = struct {
@@ -61,9 +64,9 @@ pub fn textField(c: *Context, label: []const u8, value: *editor.EditBuffer, opts
     c.key(opts.key orelse label);
     const field = widgets.div(c).wFull().h(height + 2 * pad).p(pad).clip()
         .rounded(c.theme.radius);
-    if (!opts.inset) _ = field.bg(c.theme.surface);
+    if (!opts.inset) _ = field.bg(opts.background orelse c.theme.surface);
     defer field.end();
-    const hit = field.interact(.{ .name = label, .cursor = .text });
+    const hit = field.interact(.{ .name = label, .cursor = if (opts.read_only) .arrow else .text, .focusable = !opts.read_only });
     const s = c.useState(State, hit.id);
     const before = value.revision;
     if (s.revision != before) {
@@ -75,7 +78,7 @@ pub fn textField(c: *Context, label: []const u8, value: *editor.EditBuffer, opts
     const rect = c.rectOf(hit.id) orelse types.Rect{ .w = c.size.w };
     const width = @max(0, rect.w - 2 * pad);
     if (c.accessible_edit) |request| {
-        if (request.id == hit.id and !opts.password) {
+        if (request.id == hit.id and !opts.password and !opts.read_only) {
             c.accessible_edit = null;
             const result: editor.Error!void = if (normalize(c, request.text, multiline)) |src|
                 replace(value, s, .{ .start = 0, .end = value.text().len }, src)
@@ -88,7 +91,7 @@ pub fn textField(c: *Context, label: []const u8, value: *editor.EditBuffer, opts
             };
         }
     }
-    if (hit.focused) {
+    if (hit.focused and !opts.read_only) {
         if (marked == null and s.revision == before and
             (c.active == hit.id or c.released_active == hit.id))
         {
@@ -112,6 +115,7 @@ pub fn textField(c: *Context, label: []const u8, value: *editor.EditBuffer, opts
     c.node(field.index).semantic = .{ .textbox = .{
         .value = if (opts.password) null else copyValue(c, value.text()),
         .multiline = multiline,
+        .read_only = opts.read_only,
     } };
     if (value.text().len == 0 and marked == null) if (opts.placeholder) |hint| {
         const overlay = widgets.div(c).absolute(0, 0).w(width).h(height);
@@ -125,11 +129,11 @@ pub fn textField(c: *Context, label: []const u8, value: *editor.EditBuffer, opts
         .preedit = marked,
         .password = opts.password,
         .multiline = multiline,
-        .focused = hit.focused,
+        .focused = hit.focused and !opts.read_only,
         .viewport = .{ .w = width, .h = height },
     }, &s.scroll);
     // Password fields take committed Unicode only and never render raw preedit.
-    if (hit.focused and !opts.password) c.reportCaret(field.index, .{
+    if (hit.focused and !opts.password and !opts.read_only) c.reportCaret(field.index, .{
         .x = pad + layout.x,
         .y = pad + layout.y,
         .w = m.stroke,

@@ -1,0 +1,152 @@
+//! Exercises the real job/pipe/controller lifecycle against a deterministic protocol peer.
+const std = @import("std");
+const testing = std.testing;
+const events = @import("autocode_agent_events");
+const Turn = @import("turn.zig").Turn;
+const io = testing.io;
+const gpa = testing.allocator;
+
+const Wake = struct {
+    event: std.Io.Event = .unset,
+    fn wake(ptr: *anyopaque) void {
+        const self: *Wake = @ptrCast(@alignCast(ptr));
+        self.event.set(io);
+    }
+};
+
+test "Pi OMP and DSH stream Markdown and round-trip a denied request over real pipes" {
+    for ([_]events.Backend{ .pi, .omp, .dsh }) |backend| try runPeer(backend, false);
+}
+
+test "stopping a blocked permission expires the request and reaps the process" {
+    try runPeer(.omp, true);
+}
+
+test "managed launch files select the route protocol without embedding credentials" {
+    const provider = @import("autocode_provider");
+    const managed = @import("managed.zig");
+    var temp = testing.tmpDir(.{});
+    defer temp.cleanup();
+    const key = "synthetic-launch-key";
+    const sealed = try provider.seal(gpa, key);
+    defer gpa.free(sealed);
+    var parent: std.process.Environ.Map = .init(gpa);
+    defer parent.deinit();
+    try parent.put("OPENAI_API_KEY", "unrelated");
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    for ([_]events.Backend{ .pi, .omp, .dsh }) |backend| {
+        for ([_]struct { protocol: @import("autocode_model_services_contract").Protocol, wire: []const u8, url: []const u8 }{
+            .{ .protocol = .openai_chat, .wire = "openai-completions", .url = "http://127.0.0.1:8080/v1" },
+            .{ .protocol = .openai_responses, .wire = "openai-responses", .url = "http://127.0.0.1:8080/v1" },
+            .{ .protocol = .anthropic_messages, .wire = "anthropic-messages", .url = "http://127.0.0.1:8080" },
+        }) |item| {
+            var projection = try managed.Launch.init(arena.allocator(), io, &parent, backend, .{
+                .dir = temp.dir,
+                .id = 7,
+                .name = "Test provider",
+                .url = "http://localhost:8080/v1",
+                .model = "chat/test",
+                .key = sealed,
+                .protocol = item.protocol,
+            });
+            const filename = projection.filename;
+            {
+                defer projection.deinit(io);
+                const bytes = try temp.dir.readFileAlloc(io, filename, gpa, .limited(4096));
+                defer gpa.free(bytes);
+                const expected_api = try std.fmt.allocPrint(arena.allocator(), "\"api\":\"{s}\"", .{item.wire});
+                const expected_url = try std.fmt.allocPrint(arena.allocator(), "\"{s}\"", .{item.url});
+                try testing.expect(std.mem.find(u8, bytes, expected_api) != null);
+                try testing.expect(std.mem.find(u8, bytes, expected_url) != null);
+                try testing.expect(std.mem.find(u8, bytes, key) == null);
+                try testing.expectEqualStrings(key, projection.env.get("AUTOCODE_MANAGED_API_KEY").?);
+                try testing.expect(projection.env.get("OPENAI_API_KEY") == null);
+            }
+            try testing.expectError(error.FileNotFound, temp.dir.statFile(io, filename, .{}));
+        }
+    }
+}
+
+test "isolated manager process stages an install that can be located and removed" {
+    const packages = @import("zigui_package_install");
+    var temp = testing.tmpDir(.{});
+    defer temp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const exe = try std.Io.Dir.cwd().realPathFileAlloc(io, @import("agent_test_options").peer, a);
+    var env = std.process.Environ.Map.init(a);
+    defer env.deinit();
+    const spec: packages.Spec = .{ .id = "fixture", .package = "@example/install-fixture", .version = "1.2.3", .bin = "fixture" };
+    try packages.managed.install(a, io, temp.dir, spec, .npm, .{ .exe = exe }, &env);
+    const installed = (try packages.managed.locate(a, io, temp.dir, spec)) orelse return error.PackageNotPublished;
+    try testing.expectEqualStrings("entry.js", std.fs.path.basename(installed));
+    const plan = try packages.managed.prepare(a, io, temp.dir, spec);
+    try packages.managed.remove(a, io, temp.dir, spec, plan);
+    try testing.expect((try packages.managed.locate(a, io, temp.dir, spec)) == null);
+}
+
+fn runPeer(backend: events.Backend, stop: bool) !void {
+    var temp = testing.tmpDir(.{});
+    defer temp.cleanup();
+    const exe = try std.Io.Dir.cwd().realPathFileAlloc(io, @import("agent_test_options").peer, gpa);
+    defer gpa.free(exe);
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    const name: []const u8 = switch (backend) {
+        .pi => "PI_EXECUTABLE",
+        .omp => "OMP_EXECUTABLE",
+        .dsh => "DSH_EXECUTABLE",
+    };
+    try env.put(name, exe);
+    var cwd_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const cwd = cwd_buf[0..try temp.dir.realPath(io, &cwd_buf)];
+    var wake: Wake = .{};
+    const worker = try Turn.start(gpa, io, .{ .ptr = &wake, .wakeFn = Wake.wake }, &env, backend, cwd, "中文 🚀");
+    defer worker.deinit();
+    const deadline: std.Io.Timeout = .{ .deadline = .fromNow(io, .{ .clock = .awake, .raw = .fromSeconds(10) }) };
+    var collected: std.Io.Writer.Allocating = .init(gpa);
+    defer collected.deinit();
+    var tool_id: ?u64 = null;
+    var tool_finished = false;
+    var permission: ?u64 = null;
+    while (true) {
+        try wake.event.waitTimeout(io, deadline);
+        wake.event.reset();
+        var queue: [Turn.capacity]events.Event = undefined;
+        const batch = worker.take(&queue);
+        defer for (queue[0..batch.len]) |event| Turn.release(gpa, event);
+        for (queue[0..batch.len]) |event| switch (event) {
+            .text_delta => |delta| try collected.writer.writeAll(delta),
+            .tool_started => |tool| {
+                try testing.expectEqualStrings("Read notes", tool.label);
+                tool_id = tool.id;
+            },
+            .tool_finished => |tool| {
+                try testing.expectEqual(tool_id.?, tool.id);
+                try testing.expect(!tool.failed);
+                tool_finished = true;
+            },
+            .permission_requested => |item| {
+                try testing.expect(std.mem.indexOf(u8, item.summary, "Read notes") != null);
+                try testing.expect(!worker.reply(item.id + 1, .allow_once));
+                permission = item.id;
+                if (stop) {
+                    worker.stop();
+                    try testing.expect(!worker.reply(item.id, .allow_once));
+                } else {
+                    try testing.expect(worker.reply(item.id, .deny));
+                }
+            },
+            else => {},
+        };
+        if (batch.result) |terminal| {
+            try testing.expect(permission != null);
+            try testing.expectEqual(if (stop) events.Outcome.canceled else .completed, terminal.outcome);
+            try testing.expectEqualStrings(if (stop) "# Summary\n\n" else "# Summary\n\nDenied.", collected.written());
+            try testing.expectEqual(!stop, tool_finished);
+            return;
+        }
+    }
+}

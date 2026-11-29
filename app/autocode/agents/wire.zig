@@ -1,0 +1,124 @@
+//! Common JSONL I/O. Adapters own protocol ordering; the worker owns borrowed pipes.
+const std = @import("std");
+const proc = @import("zigui_proc");
+const events = @import("autocode_agent_events");
+const Allocator = std.mem.Allocator;
+pub const Outcome = events.Outcome;
+pub const Value = std.json.Value;
+pub const line_limit = 1024 * 1024;
+
+pub const Link = struct {
+    gpa: Allocator,
+    reader: *proc.JsonlReader,
+    writer: *std.Io.Writer,
+    sink: Sink,
+    tools: *Tools,
+
+    pub const Sink = struct {
+        ptr: *anyopaque,
+        emit: *const fn (*anyopaque, events.Event) anyerror!void,
+        permission: *const fn (*anyopaque, []const u8, ?u32) anyerror!bool,
+    };
+
+    pub fn send(link: Link, value: anytype) !void {
+        try proc.writeJsonl(link.writer, value);
+        try link.writer.flush();
+    }
+
+    pub fn emit(link: Link, value: events.Event) !void {
+        try link.sink.emit(link.sink.ptr, value);
+    }
+
+    pub fn permission(link: Link, summary: []const u8) !bool {
+        return link.permissionTimeout(summary, null);
+    }
+
+    pub fn permissionTimeout(link: Link, summary: []const u8, millis: ?u32) !bool {
+        return link.sink.permission(link.sink.ptr, summary, millis);
+    }
+
+    pub fn next(link: Link) !std.json.Parsed(Value) {
+        while (try link.reader.next()) |frame| {
+            if (std.mem.trim(u8, frame, " \t\r").len == 0) continue;
+            return link.parse(frame);
+        }
+        return error.UnexpectedEof;
+    }
+
+    pub fn parse(link: Link, bytes: []const u8) !std.json.Parsed(Value) {
+        // Adapters may retain this parsed frame while the reader reuses its backing buffer.
+        return std.json.parseFromSlice(Value, link.gpa, bytes, .{ .allocate = .alloc_always });
+    }
+
+    pub fn tool(link: Link, frame: Value, started: bool) !void {
+        const id = text(frame, "toolCallId") orelse return error.Protocol;
+        try link.toolEvent(id, if (started) text(frame, "toolName") orelse "Tool" else null, yes(get(frame, "isError")));
+    }
+
+    pub fn toolEvent(link: Link, id: []const u8, label: ?[]const u8, failed: bool) !void {
+        if (id.len == 0 or id.len > 512) return error.Protocol;
+        const existing = link.tools.active.get(id);
+        if (label) |name| {
+            if (existing != null) return;
+            if (link.tools.active.count() >= 512 or link.tools.last_id == 4096) return error.LimitExceeded;
+            const owned = try link.gpa.dupe(u8, id);
+            errdefer link.gpa.free(owned);
+            link.tools.last_id += 1;
+            try link.tools.active.put(link.gpa, owned, link.tools.last_id);
+            errdefer _ = link.tools.active.remove(owned);
+            const trimmed = boundedText(std.mem.trim(u8, name, " \t\r\n"), 512);
+            try link.emit(.{ .tool_started = .{ .id = link.tools.last_id, .label = if (trimmed.len == 0) "Tool" else trimmed } });
+        } else if (existing) |number| {
+            const removed = link.tools.active.fetchRemove(id).?;
+            defer link.gpa.free(removed.key);
+            try link.emit(.{ .tool_finished = .{ .id = number, .failed = failed } });
+        }
+    }
+};
+
+pub const Tools = struct {
+    active: std.StringHashMapUnmanaged(u64) = .empty,
+    last_id: u64 = 0,
+
+    pub fn deinit(tools: *Tools, gpa: Allocator) void {
+        var keys = tools.active.keyIterator();
+        while (keys.next()) |key| gpa.free(key.*);
+        tools.active.deinit(gpa);
+    }
+};
+
+pub fn get(value: Value, key: []const u8) Value {
+    return if (value == .object) value.object.get(key) orelse .null else .null;
+}
+
+pub fn str(value: Value) ?[]const u8 {
+    return if (value == .string) value.string else null;
+}
+
+pub fn text(value: Value, key: []const u8) ?[]const u8 {
+    return str(get(value, key));
+}
+
+pub fn eq(value: Value, expected: []const u8) bool {
+    return std.mem.eql(u8, str(value) orelse return false, expected);
+}
+
+pub fn yes(value: Value) bool {
+    return value == .bool and value.bool;
+}
+
+pub fn uint(value: Value) ?u64 {
+    if (value != .integer or value.integer < 0) return null;
+    return @intCast(value.integer);
+}
+
+pub fn boundedText(value: []const u8, limit: usize) []const u8 {
+    var end = @min(value.len, limit);
+    while (end < value.len and value[end] & 0xc0 == 0x80) end -= 1;
+    return value[0..end];
+}
+
+pub fn dialogSummary(gpa: Allocator, title: []const u8, message: []const u8) ![]u8 {
+    const heading = if (title.len == 0) "Tool" else title;
+    return std.mem.concat(gpa, u8, &.{ boundedText(heading, 512), if (message.len == 0) "" else "\n", boundedText(message, 1536) });
+}

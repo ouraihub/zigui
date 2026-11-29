@@ -27,6 +27,28 @@
 2. **组件随真实调用沉淀。** 图标按钮、标签、分隔条等只消费主题、稳定键和应用传入的可访问名称，返回交互结果；放 `pkg/ui/`，不依赖 Autocode。区域色从 `settings` 投影到工作台，复用通用主题，不让基础库持有产品配色、文案或布局默认值。
 3. **A04 Markdown。** 纯解析放 `pkg/markdown/`，导出构建模块 `zigui_markdown`，不依赖 UI。它负责块及行内结构、源范围和追加边界；应用负责渲染、选择文件及处理链接意图。保留普通文件只读预览；解析本地文档不执行 HTML、不自动获取外部资源。A04 验收仍按任务列表，包括围栏代码、表格、链接和流式追加，不因首个消费者是文件预览而降低标准。
 4. **会话和终端各自拥有状态。** 当前会话页只保留本次运行中的草稿和消息；`conversation.zig` 与文件预览共用 Markdown 块渲染。`terminal_pane.zig` 报告启动、输入和隐藏意图；宿主显式启动本地 ConPTY，并把有界文本快照交给视图。完整终端阶段再把伪终端归到 `proc`，把 VT 网格和滚动缓冲归到 `term`。
+5. **Pi / OMP / DSH。** 对照 Rust `agent_panel.rs::render_toolbar`：在左侧对话栏点 `＋`，选择引擎创建独立会话并聚焦输入；旧版输入框下拉已移除。打开项目时用项目目录，未打开时用当前用户目录。
+   `app/autocode/agents/` 分别实现 Pi `--mode rpc`、OMP `--mode rpc-ui --approval-mode always-ask`、DSH `--profile acp`。
+   优先使用绝对 `.exe` 路径 `PI_EXECUTABLE`／`OMP_EXECUTABLE`／`DSH_EXECUTABLE`，其次使用 Autocode 托管安装，最后查找绝对 PATH 项中的原生 EXE 或识别的包入口；不执行 `.cmd`。
+   复用本机 CLI 模型配置与工具策略；子进程不是沙箱。工具卡不执行工具，授权只回复当前请求，不保存为永久允许。
+   每次发送启动独立轮次，当前不向该引擎发送前序对话；停止或关闭窗口会回收整个进程树，重试重发上一条提示词。
+   已支持二选一授权；自由输入、多选问题、原生续聊／重启恢复和会话内模型切换仍未接入。
+6. **设置窗口。** 独立原生窗口共用设置侧栏。模型服务支持三种线路协议及服务商级 DPAPI 多密钥；编码搭档使用首条线路及其协议、首个聊天模型，并在已启用的密钥之间轮询。统一网关及未接通的设置分类不放占位操作。
+
+编码搭档支持安装和卸载 Pi、Oh My Pi、DeepSeek Harness。安装需要 PATH 上已有 Node.js/npm 或 Bun；引擎按锁定版本安装到 `agent_engines`，不安装运行时。托管卸载只移除该引擎；系统卸载仅在 npm、Bun 或 pnpm 能唯一证明归属时允许，并在确认后复核。有对话正在运行时拒绝操作。两类卸载都保留会话、模型服务、密钥和运行时。
+
+其他应用可依赖 `zigui_package_install`。宿主提供可信运行时、已打开的私有目录及包清单，使用 `managed` 安装、查找和移除，或使用 `global` 准备并复核已确认的卸载计划。确认 UI 独立由 `zigui_package_install_view` 提供。Windows x64 验证入口为 `zig build test-package-install`。
+
+### 模型服务交互对照清单（Zig Desk）
+
+| 入口 | 源码对照 | 当前边界与验收重点 |
+|---|---|---|
+| 新增／编辑线路 | `models/{view,route_dialog,editor}.zig` | 三种协议可选并按线路保存，预览、检测和同步使用同一套 URL 规则；Anthropic 使用原生鉴权头和分页。旧线路默认 OpenAI Chat，保留行内改址及最后一条线路保护。为兼容旧地址，OpenAI Chat 对没有 `/v1` 后缀的地址仍补 `/v1/models`。 |
+| 新增／编辑服务商 | `models/{provider_dialog,provider_avatar}.zig` | 参考版有内置／自定义头像、创建时可选密钥、端点与预设；Autocode 当前是名称与地址表单。头像、创建时凭据编辑、协议与预设不能用空按钮模拟。 |
+| 密钥管理／检测 | `models/{key_dialog,key_preview,detection_view}.zig`、zig-kit `ai/model_discovery.zig` | 参考版为线路级侧滑面板、行内编辑、限时显隐、按 HTTP 401／403／429 换钥；Autocode 为服务商级管理弹窗，检测逐把检查、同步使用首把启用密钥。调整之前须明确作用域、明文生命周期及取消边界。 |
+| 模型列表／挑选／设置 | `models/{model_list,sync_dialog,sync_rows,model_dialog,model_dialog_parts}.zig` | 已区分即时挑选与独立设置表单；能力筛选使用显式配置。参考目录默认能力、模型限额／价格与请求参数未对齐，不当成已实现。 |
+
+对照验收覆盖每个入口的打开、默认焦点、编辑、取消、保存失败、删除确认和退出后的列表状态。截图使用隔离数据，统一逻辑尺寸、DPI 与主题；业务语义不同处单独记录，不把同名按钮视为完成。
 
 ## 4. 交付与复用验收
 

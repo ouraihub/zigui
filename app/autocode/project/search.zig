@@ -1,9 +1,9 @@
 //! Literal per-line search using only the checked project's scan and preview reads.
 const std = @import("std");
 const project = @import("root.zig");
+const contract = @import("autocode_project_contract");
+const SearchResult = contract.SearchResult;
 
-/// Maximum query length in bytes.
-pub const max_search_query = 256;
 const max_excerpt = 320;
 const max_hits = 200;
 const max_files = 2048;
@@ -11,27 +11,8 @@ const max_file_bytes = 256 * 1024;
 const max_total_bytes = 16 * 1024 * 1024;
 const Cancel = ?*const std.atomic.Value(bool);
 
-/// Owns the hit slice and all paths and excerpts; move it by value and deinit once.
-pub const SearchResult = struct {
-    pub const Hit = struct {
-        path: []const u8,
-        line: usize,
-        excerpt: []const u8,
-    };
-
-    arena: std.heap.ArenaAllocator,
-    hits: []const Hit = &.{},
-    /// Some text may not have been searched or some matching lines were omitted.
-    limited: bool = false,
-
-    pub fn deinit(self: *SearchResult) void {
-        self.arena.deinit();
-        self.* = undefined;
-    }
-};
-
 pub fn validateQuery(query: []const u8) project.Error!void {
-    if (query.len > max_search_query) return error.TooLarge;
+    if (query.len > contract.max_search_query) return error.TooLarge;
     if (!std.unicode.utf8ValidateSlice(query) or std.mem.indexOfScalar(u8, query, 0) != null)
         return error.InvalidUtf8;
 }
@@ -128,7 +109,7 @@ fn findLine(line: []const u8, query: []const u8, cancel: Cancel) project.Error!?
 
 fn excerpt(line: []const u8, offset: usize) []const u8 {
     if (line.len <= max_excerpt) return line;
-    var start = @min(offset -| ((max_excerpt - max_search_query) / 2), line.len - max_excerpt);
+    var start = @min(offset -| ((max_excerpt - contract.max_search_query) / 2), line.len - max_excerpt);
     while (line[start] & 0xc0 == 0x80) start += 1;
     var end = @min(start + max_excerpt, line.len);
     while (end < line.len and line[end] & 0xc0 == 0x80) end -= 1;
@@ -204,7 +185,7 @@ test "workspace search caps hits, preserves UTF-8 excerpts, and honors cancellat
     const canceled: std.atomic.Value(bool) = .init(true);
     try t.expectError(error.Canceled, model.search("needle", &canceled));
     try t.expectError(error.InvalidUtf8, model.search("\xff", null));
-    const too_long: [max_search_query + 1]u8 = @splat('x');
+    const too_long: [contract.max_search_query + 1]u8 = @splat('x');
     try t.expectError(error.TooLarge, model.search(&too_long, null));
 }
 

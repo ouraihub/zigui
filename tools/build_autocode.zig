@@ -1,0 +1,298 @@
+//! Register the Autocode workbench, tests, and Windows distribution.
+const std = @import("std");
+
+pub fn addWorkbench(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    ui: *std.Build.Module,
+    base: *std.Build.Module,
+    svg: *std.Build.Module,
+    proc: *std.Build.Module,
+    net: *std.Build.Module,
+    model_services_view: *std.Build.Module,
+    package_install: *std.Build.Module,
+    package_install_view: *std.Build.Module,
+    markdown: *std.Build.Module,
+    toml: *std.Build.Module,
+    all: *std.Build.Step,
+) void {
+    const agent_events = b.createModule(.{
+        .root_source_file = b.path("app/autocode/agents/events.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const transcript = b.createModule(.{
+        .root_source_file = b.path("app/autocode/agents/session.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "zigui_markdown", .module = markdown },
+            .{ .name = "autocode_agent_events", .module = agent_events },
+        },
+    });
+    const provider = b.createModule(.{
+        .root_source_file = b.path("app/autocode/provider/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{ .{ .name = "zigui_base", .module = base }, .{ .name = "zigui_net", .module = net } },
+    });
+    if (target.result.os.tag == .windows) {
+        provider.linkSystemLibrary("crypt32", .{});
+        provider.linkSystemLibrary("winhttp", .{});
+    }
+    const locale = b.createModule(.{
+        .root_source_file = b.path("app/autocode/i18n/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const project_contract = b.createModule(.{
+        .root_source_file = b.path("app/autocode/contracts/project.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const project = b.createModule(.{
+        .root_source_file = b.path("app/autocode/project/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{ .{ .name = "zigui_base", .module = base }, .{ .name = "autocode_project_contract", .module = project_contract } },
+    });
+    const syntax = @import("build_syntax.zig").createModule(b, target, optimize);
+    const highlight_span = b.createModule(.{
+        .root_source_file = b.path("app/autocode/syntax/span.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    syntax.addImport("autocode_highlight_span", highlight_span);
+    const settings_contract = b.createModule(.{
+        .root_source_file = b.path("app/autocode/contracts/settings.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{ .{ .name = "zigui_ui", .module = ui }, .{ .name = "autocode_highlight_span", .module = highlight_span } },
+    });
+    const extensions = b.createModule(.{
+        .root_source_file = b.path("app/autocode/extensions/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "zigui_toml", .module = toml },
+            .{ .name = "autocode_syntax", .module = syntax },
+        },
+    });
+    const icons = b.createModule(.{
+        .root_source_file = b.path("app/autocode/icons/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const settings = b.createModule(.{
+        .root_source_file = b.path("app/autocode/settings/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "zigui_ui", .module = ui },
+            .{ .name = "zigui_svg", .module = svg },
+            .{ .name = "autocode_extensions", .module = extensions },
+            .{ .name = "autocode_icons", .module = icons },
+            .{ .name = "autocode_settings_contract", .module = settings_contract },
+        },
+    });
+    const language_contract = b.createModule(.{
+        .root_source_file = b.path("app/autocode/contracts/language_service.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const shell = b.createModule(.{
+        .root_source_file = b.path("app/autocode/shell/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "zigui_ui", .module = ui },
+            .{ .name = "autocode_i18n", .module = locale },
+            .{ .name = "autocode_project_contract", .module = project_contract },
+            .{ .name = "zigui_markdown", .module = markdown },
+            .{ .name = "autocode_settings_contract", .module = settings_contract },
+            .{ .name = "autocode_agent_events", .module = agent_events },
+            .{ .name = "autocode_transcript", .module = transcript },
+            .{ .name = "autocode_language_contract", .module = language_contract },
+            .{ .name = "zigui_model_services_view", .module = model_services_view },
+            .{ .name = "zigui_package_install_view", .module = package_install_view },
+        },
+    });
+    const test_workbench = b.step(
+        "test-workbench",
+        "Run workspace, project, settings and extension tests",
+    );
+    const shell_tests = b.addRunArtifact(b.addTest(.{ .root_module = shell }));
+    test_workbench.dependOn(&shell_tests.step);
+    all.dependOn(&shell_tests.step);
+    for ([_]*std.Build.Module{ project, settings, extensions, icons, syntax, transcript }) |module| {
+        const tests = b.addRunArtifact(b.addTest(.{ .root_module = module }));
+        test_workbench.dependOn(&tests.step);
+        all.dependOn(&tests.step);
+    }
+    b.step("test-autocode-shell", "Test the shell without backend implementations").dependOn(&shell_tests.step);
+    if (target.result.os.tag != .windows) return;
+    const provider_tests = b.addRunArtifact(b.addTest(.{ .root_module = provider }));
+    b.step("test-model-services", "Run model service configuration and discovery tests").dependOn(&provider_tests.step);
+    all.dependOn(&provider_tests.step);
+    const model_services_contract = b.createModule(.{
+        .root_source_file = b.path("app/autocode/contracts/model_services.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const model_services = b.createModule(.{
+        .root_source_file = b.path("app/autocode/features/model_services/service.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "autocode_model_services_contract", .module = model_services_contract },
+            .{ .name = "autocode_provider", .module = provider },
+            .{ .name = "zigui_base", .module = base },
+        },
+    });
+    const model_services_tests = b.addRunArtifact(b.addTest(.{ .root_module = model_services }));
+    b.step("test-autocode-backend", "Run model-service use cases without a UI").dependOn(&model_services_tests.step);
+    test_workbench.dependOn(&model_services_tests.step);
+    all.dependOn(&model_services_tests.step);
+    const peer = b.addExecutable(.{ .name = "backend-peer", .root_module = b.createModule(.{
+        .root_source_file = b.path("tests/proc/backend_peer.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "zigui_proc", .module = proc }},
+    }) });
+    const agent_tests = b.createModule(.{
+        .root_source_file = b.path("app/autocode/agents/peer_test.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "zigui_base", .module = base },
+            .{ .name = "zigui_proc", .module = proc },
+            .{ .name = "autocode_agent_events", .module = agent_events },
+            .{ .name = "autocode_provider", .module = provider },
+            .{ .name = "autocode_model_services_contract", .module = model_services_contract },
+            .{ .name = "zigui_package_install", .module = package_install },
+        },
+    });
+    const agent_test_options = b.addOptions();
+    agent_test_options.addOptionPath("peer", peer.getEmittedBin());
+    agent_tests.addOptions("agent_test_options", agent_test_options);
+    const run_agent_tests = b.addRunArtifact(b.addTest(.{ .root_module = agent_tests }));
+    b.step("test-agent-backends", "Exercise Pi, OMP and DSH over Windows pipes").dependOn(&run_agent_tests.step);
+    test_workbench.dependOn(&run_agent_tests.step);
+    all.dependOn(&run_agent_tests.step);
+    const terminal_test = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("app/autocode/platform/windows/terminal.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "zigui_base", .module = base }},
+    }) }));
+    test_workbench.dependOn(&terminal_test.step);
+    all.dependOn(&terminal_test.step);
+    const host_test = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("app/autocode/extension_host.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "autocode_extensions", .module = extensions },
+            .{ .name = "autocode_settings", .module = settings },
+            .{ .name = "autocode_shell", .module = shell },
+            .{ .name = "autocode_i18n", .module = locale },
+        },
+    }) }));
+    test_workbench.dependOn(&host_test.step);
+    all.dependOn(&host_test.step);
+    const lsp_test = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("app/autocode/lsp/tests.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "zigui_proc", .module = proc },
+            .{ .name = "zigui_base", .module = base },
+            .{ .name = "autocode_language_contract", .module = language_contract },
+            .{ .name = "autocode_settings", .module = settings },
+        },
+    }) }));
+    test_workbench.dependOn(&lsp_test.step);
+    all.dependOn(&lsp_test.step);
+    const exe = b.addExecutable(.{ .name = "autocode", .root_module = b.createModule(.{
+        .root_source_file = b.path("app/autocode/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "zigui_ui", .module = ui },
+            .{ .name = "zigui_base", .module = base },
+            .{ .name = "autocode_i18n", .module = locale },
+            .{ .name = "autocode_project", .module = project },
+            .{ .name = "autocode_shell", .module = shell },
+            .{ .name = "autocode_settings", .module = settings },
+            .{ .name = "autocode_extensions", .module = extensions },
+            .{ .name = "zigui_markdown", .module = markdown },
+            .{ .name = "zigui_proc", .module = proc },
+            .{ .name = "autocode_agent_events", .module = agent_events },
+            .{ .name = "autocode_provider", .module = provider },
+            .{ .name = "zigui_model_services_view", .module = model_services_view },
+            .{ .name = "autocode_model_services_contract", .module = model_services_contract },
+            .{ .name = "autocode_model_services", .module = model_services },
+            .{ .name = "zigui_package_install", .module = package_install },
+            .{ .name = "autocode_language_contract", .module = language_contract },
+        },
+    }) });
+    const location_test = b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module }));
+    test_workbench.dependOn(&location_test.step);
+    b.step("test-autocode-integration", "Run desktop composition and adapter tests").dependOn(&location_test.step);
+    exe.subsystem = .windows;
+    b.installArtifact(exe);
+    b.installDirectory(.{
+        .source_dir = b.path("examples/extensions/catppuccin"),
+        .install_dir = .bin,
+        .install_subdir = "catalog/catppuccin",
+        .include_extensions = &.{ "extension.toml", "LICENSE", ".json" },
+    });
+    b.installDirectory(.{
+        .source_dir = b.path("examples/extensions/zig"),
+        .install_dir = .bin,
+        .install_subdir = "catalog/zig",
+        .include_extensions = &.{ ".toml", ".scm", "LICENSE" },
+    });
+    b.installDirectory(.{
+        .source_dir = b.path("examples/extensions/catppuccin-icons"),
+        .install_dir = .bin,
+        .install_subdir = "catalog/catppuccin-icons",
+        .include_extensions = &.{ "extension.toml", "LICENSE", ".json", ".svg" },
+    });
+    b.installDirectory(.{
+        .source_dir = b.path("examples/extensions/symbols"),
+        .install_dir = .bin,
+        .install_subdir = "defaults/symbols",
+        .include_extensions = &.{ "extension.toml", "LICENSE", ".json", ".svg" },
+    });
+    b.installFile("third_party/tree-sitter/LICENSE", "licenses/tree-sitter.txt");
+    b.installFile("third_party/tree-sitter-zig/LICENSE", "licenses/tree-sitter-zig.txt");
+    b.installFile("third_party/pcre2/UPSTREAM-LICENSE", "licenses/pcre2.txt");
+    for ([_][]const u8{ "NOTICE.txt", "UPSTREAM-LICENSES.txt" }) |name| {
+        b.installFile(
+            b.fmt("app/autocode/shell/activity_icons/{s}", .{name}),
+            b.fmt("licenses/activity-icons/{s}", .{name}),
+        );
+    }
+    b.installFile("pkg/components/model_services_view/LICENSE-LUCIDE", "licenses/model-services-lucide.txt");
+    const run = b.addRunArtifact(exe);
+    run.setCwd(b.path("."));
+    run.addPassthruArgs();
+    b.step("workbench", "Open the Autocode workspace").dependOn(&run.step);
+
+    const extension_cli = b.addExecutable(.{
+        .name = "autocode-extensions",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("app/autocode/extension_cli.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "autocode_settings", .module = settings },
+                .{ .name = "autocode_extensions", .module = extensions },
+            },
+        }),
+    });
+    extension_cli.subsystem = .console;
+    b.installArtifact(extension_cli);
+}

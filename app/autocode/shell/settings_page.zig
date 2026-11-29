@@ -1,9 +1,13 @@
 //! Workbench preferences. The host applies changes after the frame, without writing files.
 const ui = @import("zigui_ui");
 const i18n = @import("autocode_i18n");
-const std = @import("std");
-const settings = @import("autocode_settings");
+const settings = @import("autocode_settings_contract");
+const nav = @import("settings_nav.zig");
+const content_view = @import("settings_content.zig");
 const ThemeChoice = settings.ThemeChoice;
+pub const ModelServices = @import("zigui_model_services_view").Page;
+pub const CodingPartners = @import("coding_partners.zig").Page;
+pub const Section = nav.Section;
 
 /// Session-only spacing preference; it does not change editor text size.
 pub const Density = enum { standard, compact };
@@ -22,12 +26,80 @@ const select_width = 200;
 /// Retains page visibility and the workbench's current density; no config or I/O ownership.
 pub const Page = struct {
     open: bool = false,
+    section: Section = .appearance,
+    topic_index: ?usize = null,
+    pending_section: ?Section = null,
+    pending_topic: ?usize = null,
+    pending_focus_content: bool = false,
+    services: ?ModelServices = null,
+    partners: CodingPartners = .{},
+    focus_content: bool = false,
+    nav_query: ?ui.EditBuffer = null,
+    navigation: nav.State = .{},
+    all_categories: bool = false,
+    detached: bool = false,
+    /// The native host renders this page in its own window, never in the workbench frame.
+    native: bool = false,
     density: Density = .standard,
     requested: ?Change = null,
     /// Installed icon theme metadata and the confirmed choice, borrowed from config.
     icon_themes: []const settings.ThemeInfo = &.{},
     icon_theme: ?[]const u8 = null,
     icon_save_failed: bool = false,
+    /// Same immutable binding snapshot shown by the workbench's read-only keymap viewer.
+    keymap_bindings: []const settings.Binding = &.{},
+
+    pub fn deinit(self: *Page) void {
+        if (self.services) |*services| services.deinit();
+        self.partners.deinit();
+        if (self.nav_query) |*query| query.deinit();
+    }
+
+    pub fn show(self: *Page, section: Section) void {
+        self.navigate(.{ .section = section }, true);
+    }
+
+    /// A section switch must not discard a pending inline endpoint write. The host calls this
+    /// after handling the write; on failure, the service page stays up with the editable draft.
+    pub fn finishServiceCommit(self: *Page, success: bool) void {
+        const section = self.pending_section orelse return;
+        self.pending_section = null;
+        if (success) {
+            self.applySelection(.{ .section = section, .topic_index = self.pending_topic }, self.pending_focus_content);
+        } else {
+            self.focus_content = true;
+            self.navigation.reveal = true;
+        }
+        self.pending_topic = null;
+        self.pending_focus_content = false;
+    }
+
+    fn navigate(self: *Page, entry: nav.Entry, focus_content: bool) void {
+        if (self.pending_section != null) return;
+        if (self.section == .services and entry.section != .services and self.open) {
+            if (self.services) |*services| {
+                if ((services.action != null and services.action.? == .edit_line) or services.commitInline()) {
+                    self.pending_section = entry.section;
+                    self.pending_topic = entry.topic_index;
+                    self.pending_focus_content = focus_content;
+                    return;
+                }
+            }
+        }
+        self.applySelection(entry, focus_content);
+    }
+
+    fn applySelection(self: *Page, entry: nav.Entry, focus_content: bool) void {
+        if (self.section == .services and entry.section != .services) {
+            if (self.services) |*services| services.hide();
+        }
+        self.open = true;
+        self.section = entry.section;
+        self.topic_index = entry.topic_index;
+        self.focus_content = focus_content;
+        self.navigation.reveal = focus_content;
+        if (entry.topic_index != null) self.navigation.expanded.insert(entry.section);
+    }
 
     /// Renders the current session values and queues at most one change per input event.
     pub fn draw(
@@ -37,21 +109,27 @@ pub const Page = struct {
         theme: ThemeChoice,
         theme_name: []const u8,
     ) void {
+        if (self.detached or self.native) return;
         const m = c.theme.controls;
         const line = c.text.lineHeight(.{ .size = c.theme.font_size });
         const row_h = line + 2 * m.button_pad_y;
-        const dialog = ui.dialog(c, "workbench-settings", &self.open, .{
-            .w = 440,
-            .h = 4 * row_h + 3 * line + 7 * m.gap,
-        }) orelse return;
+        const compact = self.section == .appearance and !self.all_categories and c.size.w < 700;
+        const size: ui.Size = if (compact)
+            .{ .w = 520, .h = 6 * row_h + 4 * line + 10 * m.gap }
+        else
+            .{ .w = @max(0, c.size.w - 24), .h = @max(0, c.size.h - 60) };
+        const dialog = ui.dialog(c, "workbench-settings", &self.open, size) orelse {
+            if (self.services) |*services| services.hide();
+            self.pending_section = null;
+            self.all_categories = false;
+            return;
+        };
         defer dialog.end();
-        const title = locale.text(.settings_title);
-        dialog.setName(title);
-        _ = dialog.panel.scrollY();
+        dialog.setName(locale.text(.settings_title));
         {
             const bar = ui.div(c).row().wFull().gap(m.gap).itemsCenter().shrink(0);
             defer bar.end();
-            heading(c, title);
+            content_view.heading(c, locale.text(.settings_title));
             ui.spacer(c);
             if (ui.button(c, locale.text(.settings_close), .{
                 .key = "close",
@@ -62,88 +140,108 @@ pub const Page = struct {
                 return;
             }
         }
-        ui.text(c, locale.text(.theme_session_only), .{ .color = c.theme.muted, .wrap = true });
-        const themes = [_][]const u8{
-            locale.text(.theme_configured),
-            locale.text(.theme_light),
-            locale.text(.theme_dark),
-        };
-        const theme_index: ?usize = switch (theme) {
-            .configured => 0,
-            .named => |name| if (std.mem.eql(u8, name, settings.light_theme_name))
-                1
-            else if (std.mem.eql(u8, name, settings.dark_theme_name))
-                2
-            else
-                null,
-        };
-        const theme_select = field(c, "theme", locale.text(.settings_theme), theme_name, &themes, theme_index, theme_name);
-        if (theme_select.picked) |index| self.requested = .{ .theme = switch (index) {
-            0 => .configured,
-            1 => .{ .named = settings.light_theme_name },
-            else => .{ .named = settings.dark_theme_name },
-        } };
-        const densities = [_][]const u8{
-            locale.text(.settings_density_default),
-            locale.text(.settings_density_compact),
-        };
-        const density_index: usize = if (self.density == .standard) 0 else 1;
-        if (field(c, "density", locale.text(.settings_density), null, &densities, density_index, "").picked) |index| {
-            self.requested = .{ .density = if (index == 0) .standard else .compact };
-        }
-        {
-            const names = c.alloc().alloc([]const u8, self.icon_themes.len + 1) catch
-                @panic("icon settings: out of memory");
-            names[0] = locale.text(.settings_icons_builtin);
-            var current: usize = 0;
-            for (self.icon_themes, names[1..], 1..) |theme_entry, *slot, index| {
-                slot.* = theme_entry.name;
-                if (std.mem.eql(u8, theme_entry.name, self.icon_theme orelse "")) current = index;
+        const panel_h = @min(size.h, c.size.h);
+        const tree_h = @max(0, panel_h - 3 * m.gap - row_h);
+        const tree_w = @max(0, @min(size.w, c.size.w) - 2 * m.gap);
+        self.drawContent(c, locale, theme, theme_name, dialog.panel.id(), if (compact) null else .{ .w = tree_w, .h = tree_h });
+    }
+
+    pub fn drawWindow(self: *Page, c: *ui.Context, locale: i18n.Locale, theme: ThemeChoice, theme_name: []const u8) void {
+        const title_h = 26;
+        ui.titleBarSized(c, "", title_h);
+        ui.divider(c);
+        self.drawContent(c, locale, theme, theme_name, null, .{ .w = c.size.w, .h = @max(0, c.size.h - title_h - c.theme.controls.stroke) });
+    }
+
+    fn drawContent(self: *Page, c: *ui.Context, locale: i18n.Locale, theme: ThemeChoice, theme_name: []const u8, fallback: ?ui.Id, tree_size: ?ui.Size) void {
+        const m = c.theme.controls;
+        c.key(if (tree_size != null) "settings-with-tree" else "settings-compact");
+        const content = ui.div(c).wFull().h(0).grow(1);
+        defer content.end();
+        var sidebar: nav.Result = .{};
+        const nav_width = if (tree_size) |size| @min(226, size.w * 0.44) else 0;
+        if (tree_size) |size| {
+            _ = content.row();
+            if (self.nav_query == null) self.nav_query = .init(c.gpa);
+            sidebar = self.navigation.draw(c, locale, .{ .section = self.section, .topic_index = self.topic_index }, &self.nav_query.?, nav_width, size.h);
+            if (sidebar.selection) |selection| {
+                self.all_categories = true;
+                self.navigate(selection.entry, selection.focus_content);
             }
-            const result = field(c, "icons", locale.text(.settings_icons), null, names, current, "");
-            if (result.picked) |index| self.requested = .{ .icon_theme = if (index == 0)
-                null
-            else
-                names[index] };
-            if (self.icon_save_failed)
-                ui.text(c, locale.text(.theme_save_failed), .{ .color = c.theme.muted });
+            ui.div(c).w(m.stroke).hFull().shrink(0).bg(c.theme.border).end();
+        } else {
+            _ = content.gap(m.gap);
+            self.drawCompactNav(c, locale);
         }
-        const locales = [_][]const u8{ "English", "简体中文" };
-        const locale_index: usize = if (locale == .en) 0 else 1;
-        if (field(c, "locale", locale.text(.settings_language), null, &locales, locale_index, "").picked) |index| {
-            self.requested = .{ .locale = if (index == 0) .en else .zh_cn };
+
+        const entry: nav.Entry = .{ .section = self.section, .topic_index = self.topic_index };
+        c.keyInt(entry.identity());
+        const page = ui.div(c).gap(m.gap).grow(1).clip();
+        defer page.end();
+        if (tree_size != null) {
+            _ = page.w(0).hFull().bg(c.theme.content_background orelse c.theme.background);
+        } else _ = page.wFull().h(0);
+        const controls_width = if (tree_size) |size| size.w - nav_width - m.stroke - 4 * m.gap else @min(520, c.size.w) - 2 * m.gap;
+        const dropdown_width = @min(select_width, @max(0, 0.67 * controls_width));
+        const focus = if (tree_size == null and entry.section == .appearance)
+            content_view.drawAppearance(self, c, locale, theme, theme_name, page, null, dropdown_width)
+        else switch (entry.content()) {
+            .appearance, .language, .theme => content_view.drawAppearance(self, c, locale, theme, theme_name, page, entry, dropdown_width),
+            .partners => self.partners.draw(c, locale),
+            .services => if (self.services) |*services| services.draw(c, if (locale == .zh_cn) .zh_cn else .en, if (tree_size) |size| @max(0, size.w - nav_width - m.stroke) else @max(0, controls_width)) else drawUnavailable(c, locale, page, entry),
+            .keymap => content_view.drawKeymap(self.keymap_bindings, c, locale, page, entry),
+            .agent_chat => self.drawAgentSettings(c, locale, page, entry),
+            .unavailable => drawUnavailable(c, locale, page, entry),
+        };
+        // A content action can request another page; that page's controls are built next pass.
+        if (entry.section != self.section or entry.topic_index != self.topic_index) return;
+        if (sidebar.toggle_focus or self.focus_content or (c.focus == 0 and !sidebar.focused) or !c.hasNode(c.focus)) {
+            self.focus_content = false;
+            c.setFocus(focus orelse (if (fallback) |id| c.preferredFocusWithin(id) else sidebar.focus) orelse 0);
         }
-        if (c.focus == 0) c.setFocus(theme_select.id);
+    }
+
+    fn drawCompactNav(self: *Page, c: *ui.Context, locale: i18n.Locale) void {
+        const m = c.theme.controls;
+        const row_h = c.text.lineHeight(.{ .size = c.theme.font_size }) + 2 * m.button_pad_y;
+        const row = ui.div(c).row().wFull().h(row_h).gap(m.inset).shrink(0).scrollX();
+        defer row.end();
+        if (ui.button(c, content_view.localized(locale, "All settings", "全部设置"), .{ .key = "all-settings", .variant = .ghost }).clicked) {
+            self.all_categories = true;
+            self.focus_content = true;
+        }
+        for ([_]Section{ .appearance, .partners, .services }) |section| {
+            const entry: nav.Entry = .{ .section = section };
+            if (ui.button(c, entry.label(locale), .{ .key = @tagName(section), .variant = .ghost, .selected = self.section == section }).clicked)
+                self.show(section);
+        }
+    }
+
+    fn drawAgentSettings(self: *Page, c: *ui.Context, locale: i18n.Locale, page: ui.Div, entry: nav.Entry) ui.Id {
+        const model_services = self.services != null;
+        const header = content_view.pageHeader(c, locale, page, entry);
+        const message = if (model_services) content_view.localized(locale, "Choose the default engine and model source for new chats in Coding Partners. Manage providers, endpoints, and keys in Model Services.", "在编码搭档中选择新对话的默认引擎与模型来源。在模型服务中管理服务商、线路和密钥。") else content_view.localized(locale, "Choose the default engine for new chats in Coding Partners. Model services are unavailable in this session.", "在编码搭档中选择新对话的默认引擎。此会话无法使用模型服务。");
+        ui.text(c, message, .{ .wrap = true, .color = c.theme.muted });
+        const actions = ui.div(c).wFull().itemsStart().gap(c.theme.controls.gap).shrink(0);
+        defer actions.end();
+        if (ui.button(c, content_view.localized(locale, "Open Coding Partners", "打开编码搭档"), .{ .key = "open-partners", .truncate = true }).clicked)
+            self.show(.partners);
+        if (model_services and ui.button(c, content_view.localized(locale, "Open Model Services", "打开模型服务"), .{ .key = "open-services", .truncate = true }).clicked)
+            self.show(.services);
+        return c.preferredFocusWithin(actions.id()) orelse header;
     }
 };
 
-/// A labelled row: name and optional detail on the left, a dropdown on the right.
-fn field(
-    c: *ui.Context,
-    key: []const u8,
-    name: []const u8,
-    detail: ?[]const u8,
-    choices: []const []const u8,
-    selected: ?usize,
-    placeholder: []const u8,
-) ui.SelectResponse {
-    const m = c.theme.controls;
-    c.key(key);
-    const row = ui.div(c).row().wFull().gap(m.gap).itemsCenter().shrink(0);
-    defer row.end();
-    {
-        const label = ui.div(c).column().grow(1).shrink(1).clip();
-        defer label.end();
-        heading(c, name);
-        if (detail) |text| ui.text(c, text, .{ .color = c.theme.muted, .truncate = true });
-    }
-    return ui.select(c, name, choices, selected, .{
-        .key = key,
-        .width = select_width,
-        .placeholder = placeholder,
-    });
+fn drawUnavailable(c: *ui.Context, locale: i18n.Locale, page: ui.Div, entry: nav.Entry) ui.Id {
+    const header = content_view.pageHeader(c, locale, page, entry);
+    const message = if (entry.section == .services)
+        content_view.localized(locale, "Model services are unavailable in this session.", "此会话无法使用模型服务。")
+    else
+        content_view.localized(locale, "No editable settings are available here in this build.", "此版本没有可在此处编辑的设置。");
+    ui.text(c, message, .{ .wrap = true, .color = c.theme.muted });
+    return header;
 }
 
-fn heading(c: *ui.Context, label: []const u8) void {
-    ui.text(c, label, .{ .weight = .semibold, .truncate = true });
+test {
+    _ = @import("settings_page_test.zig");
 }

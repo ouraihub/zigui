@@ -92,6 +92,10 @@ fn within(root: []const u8, file: []const u8) ?[]const u8 {
 
 /// Joins workers before freeing borrowed paths. Leaves the conversation and terminal intact.
 pub fn close(app: *Workbench) void {
+    if (app.shell.conversation) |chat| {
+        app.agent.stop(chat);
+        chat.projectChanged();
+    }
     const workspace = &app.shell.workspace;
     app.language.reset(&workspace.lsp, app.allocator);
     if (app.worker) |worker| {
@@ -171,7 +175,7 @@ test "file selection reuses a project; switching and canceling do not mix previe
         .ptr = &app,
         .before = Workbench.beforeFrame,
         .after = Workbench.afterFrame,
-        .settings_changed = Workbench.settingsChanged,
+        .settings_changed = @import("settings_window.zig").settingsChanged,
     };
     defer window.deinit();
     defer app.deinit();

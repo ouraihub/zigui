@@ -27,6 +27,7 @@ pub const Shape = union(enum) {
     rect: struct { r: types.Rect, color: Color, radius: f32 },
     ring: struct { center: Point, r: f32, width: f32, color: Color },
     text: struct { at: Point, str: []const u8, style: text_mod.TextStyle, color: Color },
+    glyph: struct { glyph: text_mod.Glyph, at: Point, color: Color },
 };
 
 pub const Canvas = struct {
@@ -91,6 +92,25 @@ pub const Canvas = struct {
         color: Color,
     ) void {
         cv.add(.{ .text = .{ .at = at, .str = str, .style = style, .color = color } });
+    }
+
+    /// Paint a printable ASCII secret without retaining its text in a node or shaping it as a run.
+    pub fn secretAscii(cv: *Canvas, bytes: []const u8, max_width: f32, style: text_mod.TextStyle, color: Color) void {
+        const c = cv.c;
+        var x: f32 = 0;
+        for (0..bytes.len) |i| {
+            if (x >= max_width) break;
+            const ch = bytes[i..][0..1];
+            const glyphs = c.text.shapeLine(c.alloc(), ch, style, c.scale) catch |err| switch (err) {
+                error.AtlasFull => {
+                    c.changed = true;
+                    return;
+                },
+                error.OutOfMemory => context.oom(),
+            };
+            for (glyphs) |g| cv.add(.{ .glyph = .{ .glyph = g, .at = .{ .x = x, .y = 0 }, .color = color } });
+            x += c.text.width(ch, style);
+        }
     }
 
     pub fn textWidth(cv: *Canvas, str: []const u8, style: text_mod.TextStyle) f32 {

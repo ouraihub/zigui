@@ -9,6 +9,8 @@ const w = @import("win32.zig");
 const translate = @import("translate.zig");
 const frameless = @import("frameless.zig");
 const window_class = @import("window_class.zig");
+const placement_mod = @import("window_placement.zig");
+const rendering = @import("window_render.zig");
 const Ime = @import("ime.zig").Ime;
 const ime_api = @import("ime_api.zig");
 const Ticker = @import("ticker.zig").Ticker;
@@ -18,7 +20,6 @@ const context = @import("../../context.zig");
 const text_mod = @import("../../text.zig");
 const types = @import("../../types.zig");
 const input = @import("../../input.zig");
-const raster = @import("../../raster.zig");
 const Pixmap = @import("../../png.zig").Pixmap;
 const Theme = @import("../../theme.zig").Theme;
 const d3d = @import("d3d11.zig");
@@ -32,9 +33,12 @@ pub const Options = struct {
     visible: bool = true,
     theme: Theme = .light,
     log: base.Logger = .disabled,
-    /// No system title bar: the view draws its own (`ui.titleBar`) and declares where it
-    /// drags; the system still snaps, maximizes and resizes from the edges.
+    /// The view draws its own title bar (`ui.titleBar`) and declares where it drags.
+    /// Windows keeps the native side and bottom frame for decoration and resizing.
     frameless: bool = false,
+    owner: ?*Window = null,
+    /// At creation, center on the owner's window and fit its monitor's work area.
+    center_on_owner: bool = false,
     /// Needed for animation frames; null leaves `ctx.animate` without effect.
     io: ?std.Io = null,
     /// Null selects CPU/GDI; `.auto` tries hardware and then WARP.
@@ -48,11 +52,14 @@ pub const FrameHooks = struct {
     before: *const fn (*anyopaque) void,
     after: *const fn (*anyopaque) void,
     settings_changed: ?*const fn (*anyopaque) void = null,
+    /// Releases host-owned wake sources before the native window is destroyed.
+    before_destroy: ?*const fn (*anyopaque) void = null,
 };
 
 pub const Error = error{ WindowCreateFailed, OutOfMemory };
 
 const wm_wake = w.WM_APP + 1;
+const frame_timer = 1;
 
 pub const Window = struct {
     gpa: Allocator,
@@ -114,16 +121,26 @@ pub const Window = struct {
         errdefer self.ctx.deinit();
         var title_buf: [256]u16 = undefined;
         const title = window_class.utf16z(&title_buf, opts.title);
+        const style = if (opts.frameless) w.WS_OVERLAPPEDWINDOW & ~w.WS_CAPTION else w.WS_OVERLAPPEDWINDOW;
+        const owner_hwnd = if (opts.owner) |owner| owner.hwnd else null;
+        const placement = if (opts.center_on_owner)
+            placement_mod.OwnedPlacement.forOwner(owner_hwnd)
+        else
+            null;
+        const seed = if (placement) |p| p.seed() else w.POINT{
+            .x = w.CW_USEDEFAULT,
+            .y = w.CW_USEDEFAULT,
+        };
         const hwnd = w.CreateWindowExW(
             0,
             window_class.name,
             title,
-            w.WS_OVERLAPPEDWINDOW,
-            w.CW_USEDEFAULT,
-            w.CW_USEDEFAULT,
+            style,
+            seed.x,
+            seed.y,
             100,
             100,
-            null,
+            owner_hwnd,
             null,
             inst,
             self,
@@ -136,21 +153,8 @@ pub const Window = struct {
         self.clip.owner = hwnd;
         self.ctx.clipboard = self.clip.clipboard();
         self.applyDpi(w.GetDpiForWindow(hwnd));
-        // Size the client area to the requested points at this monitor's DPI.
-        const dpi = w.GetDpiForWindow(hwnd);
-        var r: w.RECT = .{
-            .left = 0,
-            .top = 0,
-            .right = @intFromFloat(@round(opts.size.w * self.ctx.scale)),
-            .bottom = @intFromFloat(@round(opts.size.h * self.ctx.scale)),
-        };
-        if (!opts.frameless) {
-            _ = w.AdjustWindowRectExForDpi(&r, w.WS_OVERLAPPEDWINDOW, 0, 0, dpi);
-        }
-        // SWP_NOMOVE; SWP_FRAMECHANGED makes a frameless window recompute its client area.
-        const flags = w.SWP_NOZORDER | w.SWP_NOACTIVATE | 0x0002 | 0x0020;
-        _ = w.SetWindowPos(hwnd, null, 0, 0, r.right - r.left, r.bottom - r.top, flags);
-        if (self.gpu_driver != null) _ = self.openGpu();
+        placement_mod.apply(hwnd, style, opts.frameless, opts.size, placement);
+        if (self.gpu_driver != null) _ = rendering.openGpu(self);
         if (opts.io) |io| {
             self.ticker = @as(Ticker, undefined);
             self.ticker.?.start(io, self.waker()) catch {
@@ -159,7 +163,7 @@ pub const Window = struct {
             };
         }
         if (opts.visible) _ = w.ShowWindow(hwnd, w.SW_SHOW);
-        self.log.info("ui.window.created", .{ .dpi = dpi, .frameless = opts.frameless });
+        self.log.info("ui.window.created", .{ .dpi = w.GetDpiForWindow(hwnd), .frameless = opts.frameless });
     }
 
     /// Destroys the window on its creating thread.
@@ -169,6 +173,13 @@ pub const Window = struct {
         self.ctx.deinit();
         self.ime.deinit(self.gpa);
         self.* = undefined;
+    }
+
+    /// Raises an existing window without recreating its view state.
+    pub fn activate(self: *Window) void {
+        if (self.closed) return;
+        _ = w.ShowWindow(self.hwnd, if (w.IsIconic(self.hwnd) != 0) w.SW_RESTORE else w.SW_SHOW);
+        _ = w.SetForegroundWindow(self.hwnd);
     }
 
     /// Requests a frame from any thread. Stop callers before destroying the window.
@@ -186,7 +197,8 @@ pub const Window = struct {
     pub fn run(self: *Window) void {
         var msg: w.MSG = undefined;
         while (!self.closed and w.GetMessageW(&msg, null, 0, 0) > 0) {
-            self.ime.dispatch(self.hwnd, &msg);
+            const target = messageWindow(&msg) orelse self;
+            target.ime.dispatch(target.hwnd, &msg);
         }
     }
 
@@ -194,7 +206,8 @@ pub const Window = struct {
     pub fn pump(self: *Window) void {
         var msg: w.MSG = undefined;
         while (!self.closed and w.PeekMessageW(&msg, null, 0, 0, w.PM_REMOVE) != 0) {
-            self.ime.dispatch(self.hwnd, &msg);
+            const target = messageWindow(&msg) orelse self;
+            target.ime.dispatch(target.hwnd, &msg);
         }
     }
 
@@ -220,12 +233,21 @@ pub const Window = struct {
         self.wake_pending.store(false, .release);
         self.building = true;
         if (self.frame_hooks) |hooks| hooks.before(hooks.ptr);
+        self.ctx.time_ms = w.GetTickCount64();
+        self.ctx.window_active = w.GetFocus() == self.hwnd;
         self.ctx.runFrame(self.view);
+        if (self.ctx.frame_after_ms) |delay| {
+            if (w.SetTimer(self.hwnd, frame_timer, delay, null) == 0) {
+                // Do not present time-limited content if its expiry frame cannot be armed.
+                self.ctx.window_active = false;
+                self.ctx.runFrame(self.view);
+            }
+        } else _ = w.KillTimer(self.hwnd, frame_timer);
         self.building = false;
         if (self.closed) return;
         self.frames += 1;
         self.ime.afterFrame(self.hwnd, &self.ctx);
-        if (self.gpu == null) self.renderCpu();
+        if (self.gpu == null) rendering.renderCpu(self);
         _ = w.InvalidateRect(self.hwnd, null, 0);
         if (self.ctx.animating) if (self.ticker) |*t| {
             const output = if (self.gpu) |*gpu| gpu.output() else null;
@@ -247,82 +269,6 @@ pub const Window = struct {
         }
     }
 
-    fn openGpu(self: *Window) bool {
-        const driver = self.gpu_driver orelse return false;
-        var rc: w.RECT = undefined;
-        if (w.GetClientRect(self.hwnd, &rc) == 0) return false;
-        const pw: u32 = @intCast(@max(0, rc.right - rc.left));
-        const ph: u32 = @intCast(@max(0, rc.bottom - rc.top));
-        self.gpu = d3d.Renderer.initForWindow(driver, self.hwnd, pw, ph) catch |err| {
-            self.log.warn("ui.window.gpu_unavailable", .{
-                .code = base.Code.unavailable,
-                .device_lost = err == error.DeviceLost,
-            });
-            return false;
-        };
-        self.log.info("ui.window.gpu_ready", .{ .driver = self.gpu.?.activeDriver() });
-        if (self.pixmap) |*pm| pm.deinit(self.gpa);
-        self.pixmap = null;
-        return true;
-    }
-
-    fn dropGpu(self: *Window) void {
-        if (self.gpu) |*gpu| gpu.deinit();
-        self.gpu = null;
-    }
-
-    fn renderGpu(self: *Window) bool {
-        var rc: w.RECT = undefined;
-        if (w.GetClientRect(self.hwnd, &rc) == 0) return false;
-        const pw: u32 = @intCast(@max(0, rc.right - rc.left));
-        const ph: u32 = @intCast(@max(0, rc.bottom - rc.top));
-        const c = &self.ctx;
-        const clear = c.theme.background.premul();
-        var retried = false;
-        while (self.gpu) |*gpu| {
-            gpu.present(pw, ph, c.text.atlas(), c.instances.items, c.images.items, clear) catch |err| {
-                self.dropGpu();
-                if (err == error.DeviceLost and !retried) {
-                    retried = true;
-                    if (self.openGpu()) continue;
-                }
-                self.log.warn("ui.window.gpu_fallback", .{
-                    .code = base.Code.unavailable,
-                    .device_lost = err == error.DeviceLost,
-                });
-                self.renderCpu();
-                return false;
-            };
-            return true;
-        }
-        return false;
-    }
-
-    fn renderCpu(self: *Window) void {
-        self.renderPixmap() catch {
-            self.log.err("ui.window.render_failed", .{ .code = base.Code.out_of_memory });
-        };
-    }
-
-    fn renderPixmap(self: *Window) Allocator.Error!void {
-        var rc: w.RECT = undefined;
-        if (w.GetClientRect(self.hwnd, &rc) == 0) return;
-        const pw: u32 = @intCast(@max(1, rc.right - rc.left));
-        const ph: u32 = @intCast(@max(1, rc.bottom - rc.top));
-        if (self.pixmap) |p| if (p.w != pw or p.h != ph) {
-            self.pixmap.?.deinit(self.gpa);
-            self.pixmap = null;
-        };
-        if (self.pixmap == null) self.pixmap = try Pixmap.init(self.gpa, pw, ph);
-        const pm = &self.pixmap.?;
-        pm.fill(raster.blend(0, self.ctx.theme.background.premul(), 1));
-        raster.draw(.{
-            .pixmap = pm,
-            .atlas = self.ctx.text.atlas(),
-            .images = self.ctx.images.items,
-        }, self.ctx.instances.items);
-    }
-
     fn applyDpi(self: *Window, dpi: u32) void {
         const s: f32 = @as(f32, @floatFromInt(dpi)) / 96;
         self.ctx.scale = s;
@@ -338,22 +284,19 @@ pub const Window = struct {
         };
     }
 
-    fn present(self: *Window) void {
-        var ps: w.PAINTSTRUCT = undefined;
-        const dc = w.BeginPaint(self.hwnd, &ps) orelse return;
-        defer _ = w.EndPaint(self.hwnd, &ps);
-        if (self.gpu != null and self.renderGpu()) return;
-        if (self.pixmap) |*pm| @import("gdi_present.zig").blit(dc, pm);
-    }
-
     fn handle(self: *Window, msg: u32, wp: w.WPARAM, lp: w.LPARAM) ?w.LRESULT {
         if (uia.handle(self, msg, wp, lp)) |result| return result;
         if (self.ime.handle(self.hwnd, &self.ctx, msg, wp, lp)) |reply| {
-            if (reply.redraw) self.frame();
+            if (reply.redraw or (msg == w.WM_KILLFOCUS and self.ctx.frame_after_ms != null)) self.frame();
             return reply.result;
         }
         switch (msg) {
             wm_wake => self.frame(),
+            w.WM_TIMER => {
+                if (wp != frame_timer) return null;
+                _ = w.KillTimer(self.hwnd, frame_timer);
+                self.frame();
+            },
             0x001a, 0x031a => { // WM_SETTINGCHANGE, WM_THEMECHANGED
                 if (self.frame_hooks) |hooks| if (hooks.settings_changed) |notify| {
                     notify(hooks.ptr);
@@ -363,22 +306,19 @@ pub const Window = struct {
             },
             w.WM_NCCALCSIZE => {
                 if (!self.frameless or wp == 0) return null;
-                // The client area takes the whole window. Maximized, Windows places the
-                // window past the monitor by its frame width: inset by that much.
-                if (w.IsZoomed(self.hwnd) != 0) {
-                    const p: *w.NCCALCSIZE_PARAMS = @ptrFromInt(@as(usize, @bitCast(lp)));
-                    const dpi = w.GetDpiForWindow(self.hwnd);
-                    const f = w.GetSystemMetricsForDpi(w.SM_CXFRAME, dpi) +
-                        w.GetSystemMetricsForDpi(w.SM_CXPADDEDBORDER, dpi);
-                    p.rgrc[0].left += f;
-                    p.rgrc[0].top += f;
-                    p.rgrc[0].right -= f;
-                    p.rgrc[0].bottom -= f;
-                }
-                return 0;
+                // Match GPUI on Windows: let the OS size the frame, then extend only
+                // the top of the client area for the custom title bar.
+                const p: *w.NCCALCSIZE_PARAMS = @ptrFromInt(@as(usize, @bitCast(lp)));
+                const top = p.rgrc[0].top;
+                const result = w.DefWindowProcW(self.hwnd, msg, wp, lp);
+                p.rgrc[0].top = top;
+                if (w.IsZoomed(self.hwnd) != 0) p.rgrc[0].top += captionResizeHeight(self.hwnd);
+                return result;
             },
             w.WM_NCHITTEST => {
                 if (!self.frameless) return null;
+                const native = w.DefWindowProcW(self.hwnd, msg, wp, lp);
+                if (native != w.HTCLIENT) return native;
                 var pt = w.pointOf(lp);
                 _ = w.ScreenToClient(self.hwnd, &pt);
                 const s = self.ctx.scale;
@@ -386,9 +326,9 @@ pub const Window = struct {
                     .x = @as(f32, @floatFromInt(pt.x)) / s,
                     .y = @as(f32, @floatFromInt(pt.y)) / s,
                 };
-                const max = w.IsZoomed(self.hwnd) != 0;
+                const top_resize: f32 = if (w.IsZoomed(self.hwnd) != 0) 0 else @as(f32, @floatFromInt(captionResizeHeight(self.hwnd))) / s;
                 const c = &self.ctx;
-                return frameless.hitTest(p, c.size, max, c.regions.items, c.hits.items);
+                return frameless.hitTest(p, top_resize, c.regions.items, c.hits.items);
             },
             w.WM_SETCURSOR => {
                 // Only over the client area: borders keep the system's resize arrows.
@@ -425,14 +365,15 @@ pub const Window = struct {
                 self.frame();
                 self.log.info("ui.window.dpi_changed", .{ .dpi = w.hiword(wp) });
             },
-            w.WM_PAINT => self.present(),
+            w.WM_PAINT => rendering.present(self),
             w.WM_ERASEBKGND => return 1,
             w.WM_DESTROY => {
+                if (self.frame_hooks) |hooks| if (hooks.before_destroy) |notify| notify(hooks.ptr);
                 self.closed = true;
                 uia.detach(self);
                 if (self.ticker) |*ticker| ticker.deinit();
                 self.ticker = null;
-                self.dropGpu();
+                rendering.dropGpu(self);
                 return 0;
             },
             w.WM_LBUTTONDOWN => {
@@ -493,6 +434,11 @@ pub const Window = struct {
     }
 };
 
+fn captionResizeHeight(hwnd: w.HWND) i32 {
+    const dpi = w.GetDpiForWindow(hwnd);
+    return w.GetSystemMetricsForDpi(w.SM_CYFRAME, dpi) + w.GetSystemMetricsForDpi(w.SM_CXPADDEDBORDER, dpi);
+}
+
 fn currentMods() input.Mods {
     const down = struct {
         fn f(vk: i32) bool {
@@ -518,6 +464,15 @@ fn wndProc(hwnd: w.HWND, msg: u32, wp: w.WPARAM, lp: w.LPARAM) callconv(.winapi)
         if (self.ready) if (self.handle(msg, wp, lp)) |r| return r;
     }
     return w.DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+fn messageWindow(msg: *const w.MSG) ?*Window {
+    const hwnd = msg.hwnd orelse return null;
+    // User data from system dialogs or another window class is not a Window pointer.
+    var name: [32]u16 = undefined;
+    const len = w.GetClassNameW(hwnd, &name, name.len);
+    if (len <= 0 or !std.mem.eql(u16, name[0..@intCast(len)], window_class.name[0..window_class.name.len])) return null;
+    return windowOf(hwnd);
 }
 
 fn windowOf(hwnd: w.HWND) ?*Window {

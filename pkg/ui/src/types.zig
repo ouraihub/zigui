@@ -162,6 +162,8 @@ pub const Style = struct {
     layer: Layer = .main,
     /// Children laid out at their full size and moved by the box's scroll offset.
     scroll: Scroll = .none,
+    follow_scroll_end_y: bool = false,
+    reveal_scroll_end_y: bool = false,
 };
 
 test "rect intersect and contains" {

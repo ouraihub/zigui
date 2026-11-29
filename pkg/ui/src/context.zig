@@ -139,6 +139,9 @@ pub const Context = struct {
     /// The window's size, logical points.
     size: types.Size,
     input: Input = .{},
+    /// Host-provided monotonic milliseconds and native keyboard activation.
+    time_ms: u64 = 0,
+    window_active: bool = true,
 
     nodes: std.ArrayList(Node) = .empty,
     stack: std.ArrayList(u32) = .empty,
@@ -185,6 +188,8 @@ pub const Context = struct {
     action: ?intent.Action = null,
     /// Something is moving: run another frame at the next vblank.
     animating: bool = false,
+    /// Request a one-shot frame after this delay, in milliseconds.
+    frame_after_ms: ?u32 = null,
     /// The system clipboard (or a memory one under Tester); null where there is none.
     clipboard: ?intent.Clipboard = null,
     /// Internal: the focused field's caret, relative to its node until layout completes.
@@ -321,6 +326,12 @@ pub const Context = struct {
     pub fn scrollOffset(c: *Context, id: Id) types.Point {
         const s = c.state.get(ScrollState, id) orelse return .{};
         return s.offset;
+    }
+
+    /// Distance from the end of a vertical viewport, including input this frame.
+    pub fn scrollRemainingY(c: *const Context, id: Id) f32 {
+        const s = c.state.get(ScrollState, id) orelse return 0;
+        return @max(0, s.max.y - s.offset.y);
     }
 
     /// Widget state of type `T` kept for box `id` while the box keeps appearing.

@@ -1,6 +1,6 @@
 const std = @import("std");
 const Controller = @import("controller.zig").Controller;
-const View = @import("autocode_shell").Workspace.LanguageService;
+const View = @import("autocode_language_contract").State;
 const settings = @import("autocode_settings");
 
 test {

@@ -65,7 +65,7 @@ const Operation = union(enum) {
     toggle_state: *i32,
     set_value: []const u8,
     value: *api.Bstr,
-    read_only,
+    read_only: *i32,
 };
 const Request = struct {
     provider: *Provider,
@@ -334,6 +334,7 @@ fn execute(r: *Request, window: *Window) Hr {
         },
         .set_value => |text| {
             if (pattern != .value) return api.unsupported;
+            if (n.semantic.textbox.read_only) return api.unsupported;
             var edit: context.AccessibleEdit = .{ .id = n.id, .text = text };
             c.accessible_edit = &edit;
             window.frame();
@@ -347,7 +348,10 @@ fn execute(r: *Request, window: *Window) Hr {
             if (pattern != .value) return api.unsupported;
             return tree.string(n.semantic.textbox.value.?, out);
         },
-        .read_only => if (pattern != .value) return api.unsupported,
+        .read_only => |out| {
+            if (pattern != .value) return api.unsupported;
+            out.* = @intFromBool(n.semantic.textbox.read_only);
+        },
     }
     return api.ok;
 }

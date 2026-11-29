@@ -17,7 +17,10 @@ const wm_nchittest = 0x0084;
 extern "user32" fn SendMessageW(*anyopaque, u32, usize, isize) callconv(.winapi) isize;
 extern "user32" fn GetDpiForWindow(*anyopaque) callconv(.winapi) u32;
 const Point = extern struct { x: i32, y: i32 };
+const Rect = extern struct { left: i32, top: i32, right: i32, bottom: i32 };
 extern "user32" fn ClientToScreen(*anyopaque, *Point) callconv(.winapi) i32;
+extern "user32" fn GetClientRect(*anyopaque, *Rect) callconv(.winapi) i32;
+extern "user32" fn GetWindowRect(*anyopaque, *Rect) callconv(.winapi) i32;
 
 const Counter = struct {
     n: u32 = 0,
@@ -114,7 +117,7 @@ test "a thousand wakes from eight threads make one frame" {
     try testing.expectEqual(before + 2, win.frames);
 }
 
-test "frameless caption drags while its close button remains clickable" {
+test "custom caption retains the native side and bottom frame and its close button works" {
     var fake = try ui.FakeText.init(testing.allocator);
     defer fake.deinit();
     const View = struct {
@@ -138,7 +141,20 @@ test "frameless caption drags while its close button remains clickable" {
     try testing.expectApproxEqAbs(@as(f32, 320), win.ctx.size.w, 1);
     try testing.expectApproxEqAbs(@as(f32, 120), win.ctx.size.h, 1);
     try testing.expectEqual(@as(isize, 2), try nonClientHit(&win, .{ .x = 24, .y = 16 }));
-    try testing.expectEqual(@as(isize, 13), try nonClientHit(&win, .{ .x = 2, .y = 2 }));
+    try testing.expectEqual(@as(isize, 12), try nonClientHit(&win, .{ .x = 24, .y = 2 }));
+    var outer: Rect = undefined;
+    var client: Rect = undefined;
+    var origin: Point = .{ .x = 0, .y = 0 };
+    try testing.expect(GetWindowRect(win.hwnd, &outer) != 0);
+    try testing.expect(GetClientRect(win.hwnd, &client) != 0);
+    try testing.expect(ClientToScreen(win.hwnd, &origin) != 0);
+    try testing.expectEqual(outer.top, origin.y);
+    try testing.expect(outer.left < origin.x);
+    try testing.expect(outer.right > origin.x + client.right);
+    try testing.expect(outer.bottom > origin.y + client.bottom);
+    try testing.expectEqual(@as(isize, 10), screenHit(&win, .{ .x = origin.x - 1, .y = origin.y + @divTrunc(client.bottom, 2) }));
+    try testing.expectEqual(@as(isize, 11), screenHit(&win, .{ .x = origin.x + client.right, .y = origin.y + @divTrunc(client.bottom, 2) }));
+    try testing.expectEqual(@as(isize, 15), screenHit(&win, .{ .x = origin.x + @divTrunc(client.right, 2), .y = origin.y + client.bottom }));
     const p = try at(&win, "Close");
     const bits: usize = @bitCast(p);
     const scale = win.ctx.scale;
@@ -194,6 +210,10 @@ fn nonClientHit(win: *Window, p: ui.Point) !isize {
         .y = @intFromFloat(@round(p.y * win.ctx.scale)),
     };
     try testing.expect(ClientToScreen(win.hwnd, &pt) != 0);
+    return screenHit(win, pt);
+}
+
+fn screenHit(win: *Window, pt: Point) isize {
     const bits_x: u16 = @bitCast(@as(i16, @intCast(pt.x)));
     const bits_y: u16 = @bitCast(@as(i16, @intCast(pt.y)));
     const packed_pt: isize = @bitCast(@as(usize, bits_x) | @as(usize, bits_y) << 16);
@@ -237,8 +257,12 @@ test "hidden WARP window presents before and after a client resize" {
     _ = SendMessageW(win.hwnd, test_api.wm_paint, 0, 0);
     const gpu = if (win.gpu) |*g| g else return error.WarpPresentFailed;
     try testing.expect(win.pixmap == null);
-    try testing.expectEqual(@as(u32, 384), gpu.swap.?.width);
-    try testing.expectEqual(@as(u32, 256), gpu.swap.?.height);
+    var client: Rect = undefined;
+    try testing.expect(GetClientRect(win.hwnd, &client) != 0);
+    const width: u32 = @intCast(client.right);
+    const height: u32 = @intCast(client.bottom);
+    try testing.expectEqual(width, gpu.swap.?.width);
+    try testing.expectEqual(height, gpu.swap.?.height);
 
     // An offscreen-only renderer cannot present. Exercise a real rendering error without
     // resetting the machine's graphics driver. The current frame must survive on the CPU.
@@ -249,8 +273,8 @@ test "hidden WARP window presents before and after a client resize" {
     _ = SendMessageW(win.hwnd, test_api.wm_paint, 0, 0);
     try testing.expect(win.gpu == null);
     const cpu = if (win.pixmap) |*pm| pm else return error.CpuFallbackMissing;
-    try testing.expectEqual(@as(u32, 384), cpu.w);
-    try testing.expectEqual(@as(u32, 256), cpu.h);
+    try testing.expectEqual(width, cpu.w);
+    try testing.expectEqual(height, cpu.h);
     const bg = ui.raster.blend(0, win.ctx.theme.background.premul(), 1);
     for (cpu.data) |pixel| {
         if (pixel != bg) break;
@@ -268,7 +292,6 @@ test "IME composition isolates keys, accepts direct commits and follows the focu
     const wm_ime_request = 0x0288;
     const request_candidate = 2;
     const candidate_exclude = 0x0080;
-    const Rect = extern struct { left: i32, top: i32, right: i32, bottom: i32 };
     const Candidate = extern struct { index: u32, style: u32, pos: Point, area: Rect };
     const Field = struct {
         keys: usize = 0,
