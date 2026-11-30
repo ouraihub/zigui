@@ -1,4 +1,4 @@
-//! UI-thread policy for the selected read-only document. The session owns protocol I/O.
+//! UI-thread policy for the selected document. The session owns protocol I/O.
 const std = @import("std");
 const base = @import("zigui_base");
 const settings = @import("autocode_settings");
@@ -88,6 +88,8 @@ pub const Controller = struct {
     plan: ?Plan = null,
     session: ?*lsp.Session = null,
     diagnostics: ?lsp.Update.Diagnostics = null,
+    assistance: ?lsp.Update.Assistance = null,
+    background: [4]?lsp.Update.Assistance = @splat(null),
     unnecessary: [@import("protocol.zig").max_diagnostics]View.Range = undefined,
     diagnostic_lines: [@import("protocol.zig").max_diagnostics]View.Diagnostic = undefined,
     offered: ?*const settings.server_registry.Definition = null,
@@ -116,6 +118,11 @@ pub const Controller = struct {
         self.synced = null;
         view.details = "";
         self.clearDiagnostics(view);
+        self.clearEditorResults(view);
+        view.assist_request = null;
+        view.apply_action = null;
+        view.document_requests = @splat(null);
+        view.format_request = null;
         if (self.preparation) |p| {
             p.worker.join();
             p.arena.deinit();
@@ -132,9 +139,30 @@ pub const Controller = struct {
         self.diagnostics = null;
     }
 
+    fn clearEditorResults(self: *Controller, view: *View) void {
+        self.clearAssistance(view);
+        for (&self.background) |*slot| {
+            if (slot.*) |*event| event.arena.deinit();
+            slot.* = null;
+        }
+        view.document_results = @splat(null);
+        view.format_result = null;
+    }
+
+    fn clearAssistance(self: *Controller, view: *View) void {
+        view.assist_result = null;
+        if (self.assistance) |*event| event.arena.deinit();
+        self.assistance = null;
+    }
+
     pub fn deselect(self: *Controller, view: *View) void {
         self.clearDiagnostics(view);
+        self.clearEditorResults(view);
         view.definition = null;
+        view.assist_request = null;
+        view.apply_action = null;
+        view.document_requests = @splat(null);
+        view.format_request = null;
         view.notice = null;
         view.target = null;
         view.reveal = null;
@@ -152,6 +180,7 @@ pub const Controller = struct {
         path: ?[]const u8,
         text: ?[]const u8,
         generation: u64,
+        revision: ?u64 = null,
     };
 
     pub fn beforeFrame(self: *Controller, view: *View, ctx: Context, storage: []u8) ?Navigation {
@@ -182,6 +211,7 @@ pub const Controller = struct {
         const session = self.session orelse return null;
         if (self.synced != ctx.generation) {
             self.clearDiagnostics(view);
+            self.clearEditorResults(view);
             view.notice = null;
             view.target = null;
             view.reveal = null;
@@ -227,6 +257,22 @@ pub const Controller = struct {
             view.unnecessary = self.unnecessary[0..count];
             view.diagnostic_lines = self.diagnostic_lines[0..event.items.len];
         };
+        if (update.assistance) |event| if (event.generation == self.synced and
+            event.result.request.revision == ctx.revision)
+        {
+            self.clearAssistance(view);
+            self.assistance = event;
+            update.assistance = null;
+            view.assist_result = event.result;
+        };
+        for (&update.background, &self.background, 0..) |*incoming, *slot, index| {
+            const event = incoming.* orelse continue;
+            if (event.generation != self.synced or event.result.request.revision != ctx.revision) continue;
+            if (slot.*) |*previous| previous.arena.deinit();
+            slot.* = event;
+            incoming.* = null;
+            if (index < view.document_results.len) view.document_results[index] = event.result else view.format_result = event.result;
+        }
         const event = update.definition orelse return null;
         if (event.generation != self.synced) return null;
         const location = event.location orelse {
@@ -279,6 +325,34 @@ pub const Controller = struct {
                 },
             }
         }
+        const foreground = view.assist_request;
+        const format = view.format_request;
+        const document = view.document_requests;
+        view.assist_request = null;
+        view.format_request = null;
+        view.document_requests = @splat(null);
+        if (self.session) |session| if (ctx.revision != null and ctx.text != null and view.status == .ready) {
+            if (self.synced != ctx.generation) {
+                const server = ctx.server orelse return;
+                self.clearDiagnostics(view);
+                self.clearEditorResults(view);
+                self.send(ctx, server) catch {
+                    for ([_]?View.AssistRequest{ foreground, format } ++ document) |item| {
+                        if (item) |request| if (ctx.revision == request.revision) self.assistFailed(view, request);
+                    }
+                    ctx.waker.wake();
+                    return;
+                };
+            }
+            for ([_]?View.AssistRequest{ foreground, format } ++ document) |item| {
+                const request = item orelse continue;
+                if (ctx.revision != request.revision) continue;
+                session.assist(ctx.generation, request) catch {
+                    self.assistFailed(view, request);
+                    ctx.waker.wake();
+                };
+            }
+        };
         const point = view.definition orelse return;
         view.definition = null;
         const session = self.session orelse return;
@@ -288,6 +362,18 @@ pub const Controller = struct {
             view.notice = .failed;
         };
         ctx.waker.wake();
+    }
+
+    fn assistFailed(self: *Controller, view: *View, request: View.AssistRequest) void {
+        const result: View.AssistResult = .{ .request = request };
+        if (View.documentIndex(request.kind)) |index| {
+            view.document_results[index] = result;
+        } else if (request.kind == .format) {
+            view.format_result = result;
+        } else {
+            self.clearAssistance(view);
+            view.assist_result = result;
+        }
     }
 
     fn begin(self: *Controller, view: *View, ctx: Context, runtime: Runtime, server: settings.server_registry.Resolved) !void {

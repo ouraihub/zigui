@@ -19,6 +19,10 @@ pub const LineEnding = data.LineEnding;
 pub const ShowWhitespace = data.ShowWhitespace;
 pub const IndentGuideColoring = data.IndentGuideColoring;
 pub const IndentGuideBackground = data.IndentGuideBackground;
+pub const WordsCompletion = data.WordsCompletion;
+pub const FormatOnSave = data.FormatOnSave;
+pub const CodeLens = data.CodeLens;
+pub const DocumentColors = data.DocumentColors;
 
 pub const Title = struct { en: []const u8, zh: []const u8 };
 pub const Choice = struct { json: []const u8, title: Title };
@@ -51,17 +55,22 @@ pub fn field(id: Id) *const Field {
 /// Settings with a native runtime in this build. The page shows the others as not yet
 /// supported (still editable in settings.json) instead of implying they take effect.
 pub const available: std.EnumSet(Id) = .initMany(&.{
-    .tab_size,                 .hard_tabs,                          .auto_indent,                         .auto_indent_on_paste,
-    .soft_wrap,                .preferred_line_length,              .show_wrap_guides,                    .autosave,
-    .autosave_delay,           .remove_trailing_whitespace_on_save, .ensure_final_newline_on_save,        .line_ending,
-    .use_autoclose,            .use_auto_surround,                  .always_treat_brackets_as_autoclosed, .extend_comment_on_newline,
-    .middle_click_paste,       .gutter_line_numbers,                .relative_line_numbers,               .gutter_min_line_number_digits,
-    .scrollbar_show,           .scrollbar_axes_horizontal,          .scrollbar_axes_vertical,             .scrollbar_cursors,
-    .scrollbar_selected_text,  .scrollbar_diagnostics,              .scroll_beyond_last_line,             .vertical_scroll_margin,
-    .horizontal_scroll_margin, .scroll_sensitivity,                 .fast_scroll_sensitivity,             .autoscroll_on_clicks,
-    .mouse_wheel_zoom,         .indent_guides_enabled,              .indent_guides_line_width,            .indent_guides_active_line_width,
-    .indent_guides_coloring,   .indent_guides_background_coloring,  .show_whitespaces,                    .colorize_brackets,
-    .markdown_limit_width,     .markdown_max_width,
+    .tab_size,                         .hard_tabs,                          .auto_indent,                         .auto_indent_on_paste,
+    .soft_wrap,                        .preferred_line_length,              .show_wrap_guides,                    .autosave,
+    .autosave_delay,                   .remove_trailing_whitespace_on_save, .ensure_final_newline_on_save,        .line_ending,
+    .use_autoclose,                    .use_auto_surround,                  .always_treat_brackets_as_autoclosed, .extend_comment_on_newline,
+    .middle_click_paste,               .gutter_line_numbers,                .relative_line_numbers,               .gutter_min_line_number_digits,
+    .scrollbar_show,                   .scrollbar_axes_horizontal,          .scrollbar_axes_vertical,             .scrollbar_cursors,
+    .scrollbar_selected_text,          .scrollbar_diagnostics,              .scroll_beyond_last_line,             .vertical_scroll_margin,
+    .horizontal_scroll_margin,         .scroll_sensitivity,                 .fast_scroll_sensitivity,             .autoscroll_on_clicks,
+    .mouse_wheel_zoom,                 .indent_guides_enabled,              .indent_guides_line_width,            .indent_guides_active_line_width,
+    .indent_guides_coloring,           .indent_guides_background_coloring,  .show_whitespaces,                    .colorize_brackets,
+    .markdown_limit_width,             .markdown_max_width,                 .hover_popover_enabled,               .hover_popover_delay,
+    .hover_popover_sticky,             .hover_popover_hiding_delay,         .auto_signature_help,                 .show_signature_help_after_edits,
+    .show_completions_on_input,        .completions_words,                  .completions_words_min_length,        .show_completion_documentation,
+    .format_on_save,                   .toolbar_code_actions,               .inlay_hints_enabled,                 .inlay_hints_show_type_hints,
+    .inlay_hints_show_parameter_hints, .inlay_hints_show_other_hints,       .inlay_hints_show_background,         .inlay_hints_edit_debounce_ms,
+    .inlay_hints_scroll_debounce_ms,   .lsp_document_colors,                .code_lens,
 });
 
 /// A null value clears the setting at its scope so it inherits again.

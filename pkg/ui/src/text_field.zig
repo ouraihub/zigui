@@ -78,6 +78,8 @@ pub const Response = struct {
     selection: ?editor.Range = null,
     /// Completion gets its keys before the editor or window handles them.
     completion: ?CompletionKey = null,
+    /// Byte offset under the pointer, excluding the gutter and unoccupied text area.
+    hover_offset: ?usize = null,
     composing: bool = false,
     revision: u64 = 0,
     changed: bool = false,
@@ -170,7 +172,7 @@ pub fn textField(c: *Context, label: []const u8, value: *editor.EditBuffer, opts
     if (c.accessible_edit) |request| {
         if (request.id == hit.id and !opts.password and !opts.read_only) {
             c.accessible_edit = null;
-            const result: editor.Error!void = if (normalize(c, request.text, multiline)) |src|
+            const result: editor.Error!void = if (clipboard.normalize(c, request.text, multiline)) |src|
                 s.cursors.replace(value, &.{.{ .start = 0, .end = value.text().len }}, src, multiline)
             else |err|
                 err;
@@ -289,7 +291,11 @@ pub fn textField(c: *Context, label: []const u8, value: *editor.EditBuffer, opts
         .motion = &s.motion,
         .reset_blink = reset or c.input.pressed or c.input.text().len != 0,
         .manual_scroll = display_opts.scroll != null,
-        .ornaments = if (multiline) opts.decorations else .{},
+        .ornaments = if (multiline) blk: {
+            var ornaments = opts.decorations;
+            if (reply.changed or reply.composing) ornaments.annotations = &.{};
+            break :blk ornaments;
+        } else .{},
     };
     const layout = if (display_opts.scroll == null and gutter == 0)
         visual.draw(c, metrics, map, display, paint, &s.scroll)
@@ -303,6 +309,8 @@ pub fn textField(c: *Context, label: []const u8, value: *editor.EditBuffer, opts
         if (display_opts.scroll) |prefs| s.bars.draw(c, size, prefs, &s.scroll, hit.hovered, map, display, secondary);
         break :blk pos;
     };
+    if (multiline and hit.hovered and !reply.composing)
+        reply.hover_offset = visual.pointerOffset(metrics, map, .{ .x = c.input.pointer.x - rect.x - pad - gutter, .y = c.input.pointer.y - rect.y - pad }, size, s.scroll);
     if (c.pointer_hidden_owner == hit.id and (appearance.hide_mouse == .never or !hit.focused)) c.pointer_hidden_owner = 0;
     // Password fields take committed Unicode only and never render raw preedit.
     if (focused and !opts.password and !opts.read_only) c.reportCaret(field.index, .{
@@ -349,7 +357,7 @@ fn edit(
     const ime_commit = c.input.ime_commit != null;
     if (c.input.text().len > 0 and (!reply.composing or ime_commit)) {
         if (appearance.hide_mouse != .never and !c.input.pointer_down) c.pointer_hidden_owner = reply.id;
-        const src = try normalize(c, c.input.text(), multiline);
+        const src = try clipboard.normalize(c, c.input.text(), multiline);
         if (src.len != 0) {
             const paired = multiline and !ime_commit and src.len == 1 and
                 (opts.auto_close_brackets or opts.auto_surround or opts.always_treat_brackets_as_autoclosed) and
@@ -481,19 +489,7 @@ fn replaceSelections(value: *editor.EditBuffer, cursors: *Cursors, text: []const
 fn pasteClipboard(c: *Context, value: *editor.EditBuffer, cursors: *Cursors, indent: ?Options.Indent, multiline: bool) editor.Error!void {
     const clip = c.clipboard orelse return;
     const raw = clip.read(c.alloc()) orelse return;
-    const src = try normalize(c, raw, multiline);
+    const src = try clipboard.normalize(c, raw, multiline);
     if (src.len == 0) return;
     if (indent) |prefs| try indentation.apply(c.alloc(), value, cursors, prefs, .{ .paste = src }) else try replaceSelections(value, cursors, src, multiline);
-}
-
-fn normalize(c: *Context, text: []const u8, multi: bool) error{OutOfMemory}![]const u8 {
-    if (std.mem.indexOfAny(u8, text, if (multi) "\r" else "\r\n") == null) return text;
-    const out = try c.alloc().alloc(u8, text.len);
-    var len: usize = 0;
-    for (text, 0..) |ch, i| {
-        if (ch == '\r' and i + 1 < text.len and text[i + 1] == '\n') continue;
-        out[len] = if (ch == '\r' or ch == '\n') (if (multi) '\n' else ' ') else ch;
-        len += 1;
-    }
-    return out[0..len];
 }

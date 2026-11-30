@@ -10,9 +10,32 @@ pub const Item = struct {
     /// Stable identity, independent of the display name and result order.
     key: []const u8,
     label: []const u8,
+    insert: []const u8 = "",
+    detail: []const u8 = "",
+    documentation: []const u8 = "",
+    kind: ?u8 = null,
 };
 
-pub const State = struct { selected: ?u64 = null };
+pub const State = struct {
+    selected: ?u64 = null,
+    anchor_rect: ?types.Rect = null,
+};
+
+/// Draw suggestions against an explicit caret rectangle.
+pub fn drawAt(
+    c: *Context,
+    key: []const u8,
+    name: []const u8,
+    empty: []const u8,
+    anchor: types.Id,
+    rect: types.Rect,
+    field: field_mod.Response,
+    items: []const Item,
+    state: *State,
+) ?usize {
+    state.anchor_rect = rect;
+    return draw(c, key, name, empty, anchor, field, items, state);
+}
 
 /// Draws suggestions and returns the accepted index. Strings are borrowed only for
 /// the frame. Pass a fresh state for a new query; the owner handles dismissal.
@@ -27,22 +50,33 @@ pub fn draw(
     state: *State,
 ) ?usize {
     if (field.selection == null or field.composing or !c.window_active) return null;
-    const rect = c.rectOf(anchor) orelse {
+    const field_rect = c.rectOf(anchor) orelse {
         c.changed = true;
         return null;
     };
-    c.completion_anchor = .{ .id = anchor, .rect = rect };
+    const caret = state.anchor_rect;
+    state.anchor_rect = null;
+    const rect = caret orelse field_rect;
+    c.completion_anchor = .{ .id = anchor, .rect = field_rect };
     const m = c.theme.controls;
     const row_h = @max(24, c.text.lineHeight(.{ .size = c.theme.font_size }) + 2 * m.inset);
-    const height = @min(
-        row_h * @as(f32, @floatFromInt(@min(8, @max(1, items.len)))),
-        rect.y - 2 * m.inset - 2 * m.gap,
-    );
-    const width = @min(rect.w, c.size.w);
+    const gap = 2 * m.inset + 2 * m.gap;
+    const above = rect.y - gap;
+    const below = c.size.h - (rect.y + rect.h) - gap;
+    const wanted = row_h * @as(f32, @floatFromInt(@min(8, @max(1, items.len))));
+    const put_above = caret == null or above >= wanted or above >= below;
+    const has_docs = for (items) |item| {
+        if (item.documentation.len != 0) break true;
+    } else false;
+    const doc_h = if (caret != null and has_docs) row_h * 2 else 0;
+    const available = if (put_above) above else below;
+    const docs = if (available >= row_h + doc_h) doc_h else 0;
+    const height = @min(wanted, available - docs);
+    const width = @min(if (caret == null) rect.w else 380, c.size.w);
     if (height <= 0 or width <= 0) return null;
-    const box_height = height + 2 * m.gap;
+    const box_height = height + docs + 2 * m.gap;
     const x = std.math.clamp(rect.x, 0, c.size.w - width);
-    const y = rect.y - box_height - 2 * m.inset;
+    const y = if (put_above) rect.y - box_height - 2 * m.inset else rect.y + rect.h + 2 * m.inset;
     c.key(key);
     const card = @import("popups.zig").windowBox(c, .{ .x = x, .y = y }, .{ .w = width, .h = box_height });
     defer card.end();
@@ -54,7 +88,6 @@ pub fn draw(
         widgets.text(c, empty, .{ .color = c.theme.muted, .truncate = true });
         return null;
     }
-
     var current: usize = 0;
     if (state.selected) |previous| for (items, 0..) |item, i| {
         if (identity(item) == previous) {
@@ -71,6 +104,11 @@ pub fn draw(
     const next = identity(items[current]);
     const reveal = if (next != state.selected) current else null;
     state.selected = next;
+    if (docs > 0) {
+        const help = widgets.div(c).wFull().h(docs).clip();
+        defer help.end();
+        widgets.text(c, items[current].documentation, .{ .color = c.theme.muted, .wrap = true });
+    }
     const list = list_mod.virtualListReveal(c, "suggestion-list", items.len, row_h, height, reveal);
     defer list.end();
     for (items[list.first..list.stop], list.first..) |item, i| {
@@ -80,7 +118,10 @@ pub fn draw(
         const hit = row.interact(.{ .name = item.label, .focusable = false, .preserve_focus = true });
         c.node(row.index).semantic = .{ .button = .{ .selected = i == current } };
         if (i == current or hit.hovered) _ = row.bg(c.theme.surface_hover);
+        const line = widgets.div(c).row().wFull().itemsCenter().gap(m.gap);
+        defer line.end();
         widgets.text(c, item.label, .{ .truncate = true });
+        if (item.detail.len != 0) widgets.text(c, item.detail, .{ .color = c.theme.muted, .truncate = true });
         if (hit.clicked) return i;
     }
     return null;

@@ -75,6 +75,7 @@ pub const Workbench = struct {
     partners: partner_settings.Settings = .{},
     agent_home: ?[]const u8 = null,
     document_generation: base.Generation = .{},
+    language_edit: ?struct { generation: usize, revision: u64 } = null,
     definition_target: ?lsp.Position = null,
     preview_position: ?@import("autocode_shell").PreviewPosition = null,
 
@@ -236,6 +237,7 @@ pub const Workbench = struct {
             return;
         }
         if (prompting) return;
+        @import("workspace_code_actions.zig").apply(self);
         editor.afterFrame(self);
         if (locations.handle(self)) return;
         if (self.shell.conversation) |chat| {
@@ -287,6 +289,15 @@ pub const Workbench = struct {
     fn languageContext(self: *Workbench) lsp.Controller.Context {
         const space = &self.shell.workspace;
         const private = if (self.selected) |path| editor.protected(self, path) else false;
+        const draft = if (!private and !space.edit_private and !space.edit_read_only) space.edit else null;
+        const stamp: @TypeOf(self.language_edit) = if (draft) |edit|
+            .{ .generation = space.edit_generation, .revision = edit.revision }
+        else
+            null;
+        if (!std.meta.eql(self.language_edit, stamp)) {
+            self.language_edit = stamp;
+            _ = self.document_generation.next();
+        }
         return .{
             .gpa = self.allocator,
             .io = self.io,
@@ -296,8 +307,12 @@ pub const Workbench = struct {
             .allowed = trust.executionAllowed(self) and !private,
             .server = if (!private) if (space.language_name) |name| self.config.languageServer(name) else null else null,
             .path = if (private) null else self.selected,
-            .text = if (!private and space.preview == .lines) withoutBom(self.bytes.?) else null,
+            .text = if (draft) |edit| edit.text() else if (!private and space.preview == .lines)
+                if (self.bytes) |bytes| withoutBom(bytes) else null
+            else
+                null,
             .generation = self.document_generation.value,
+            .revision = if (draft) |edit| edit.revision else null,
         };
     }
 

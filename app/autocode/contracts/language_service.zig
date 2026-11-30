@@ -1,14 +1,55 @@
 //! Language-service status and requests exchanged between the controller and UI.
 pub const State = struct {
     /// Zero-based position; `character` counts UTF-16 code units.
-    pub const Position = struct { line: u32, character: u32 };
+    pub const Position = struct { line: u32 = 0, character: u32 = 0 };
     pub const Range = struct { start: Position, end: Position };
     pub const Notice = enum { unavailable, no_definition, outside, failed, changed };
     pub const Diagnostic = struct { line: u32, severity: enum { unknown, hint, information, warning, @"error" } };
+    pub const AssistKind = enum { hover, signature, completion, hints, lenses, colors, format, actions };
+    pub const AssistRequest = struct {
+        kind: AssistKind,
+        position: Position,
+        revision: u64,
+        token: u64,
+        end: ?Position = null,
+        tab_size: u8 = 4,
+        insert_spaces: bool = true,
+    };
+    pub const Annotation = struct {
+        range: Range,
+        text: []const u8 = "",
+        hint: enum { other, type, parameter } = .other,
+        color: ?[4]f32 = null,
+    };
+    pub const TextEdit = struct { range: Range, text: []const u8 };
+    pub const CodeAction = struct { title: []const u8, uri: []const u8, edits: []const TextEdit };
+    pub const Completion = struct {
+        label: []const u8,
+        insert: []const u8,
+        detail: []const u8 = "",
+        documentation: []const u8 = "",
+        kind: ?u8 = null,
+    };
+    pub const AssistResult = struct {
+        request: AssistRequest,
+        text: []const u8 = "",
+        items: []const Completion = &.{},
+        annotations: []const Annotation = &.{},
+        edits: ?[]const TextEdit = null,
+        actions: []const CodeAction = &.{},
+    };
 
     status: enum { hidden, idle, preparing, approval, starting, ready, denied, failed } = .hidden,
     intent: ?enum { prepare, approve, decline, stop } = null,
     definition: ?Position = null,
+    assist_request: ?AssistRequest = null,
+    /// Borrowed until the next host hook; use only for the matching request and revision.
+    assist_result: ?AssistResult = null,
+    apply_action: ?struct { request: AssistRequest, index: usize } = null,
+    document_requests: [3]?AssistRequest = @splat(null),
+    document_results: [3]?AssistResult = @splat(null),
+    format_request: ?AssistRequest = null,
+    format_result: ?AssistResult = null,
     notice: ?Notice = null,
     details: []const u8 = "",
     diagnostics: []const u8 = "",
@@ -17,4 +58,17 @@ pub const State = struct {
     diagnostic_lines: []const Diagnostic = &.{},
     target: ?Position = null,
     reveal: ?usize = null,
+
+    pub fn documentIndex(kind: AssistKind) ?usize {
+        return switch (kind) {
+            .hints => 0,
+            .lenses => 1,
+            .colors => 2,
+            else => null,
+        };
+    }
+
+    pub fn backgroundIndex(kind: AssistKind) ?usize {
+        return if (kind == .format) 3 else documentIndex(kind);
+    }
 };

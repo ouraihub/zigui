@@ -10,6 +10,7 @@ const recovery = @import("workspace_recovery.zig");
 const trust = @import("workspace_trust.zig");
 const Allocator = std.mem.Allocator;
 const save_format = @import("workspace_save_format.zig");
+const workspace_format = @import("workspace_format.zig");
 const bom_bytes = "\xef\xbb\xbf";
 
 const Buffer = struct {
@@ -66,6 +67,8 @@ pub const State = struct {
     last_selected: ?[]u8 = null,
     focused_generation: ?usize = null,
     window_active: bool = false,
+    pending_format: ?struct { generation: usize, revision: u64, started_at: u64, token: u64, autosave: bool } = null,
+    format_token: u64 = 0,
 
     pub fn deinit(self: *State, gpa: Allocator) void {
         for (self.buffers.items) |*buffer| buffer.deinit(gpa);
@@ -279,6 +282,10 @@ pub fn beforeFrame(app: *Workbench) void {
             space.autosave_wait = @min(space.autosave_wait orelse remaining, remaining);
         }
     }
+    if (app.editor.pending_format) |pending| {
+        const delay: u32 = @intCast(@max(16, 2000 -| (app.window.ctx.time_ms -| pending.started_at)));
+        space.autosave_wait = @min(space.autosave_wait orelse delay, delay);
+    }
 }
 
 pub fn afterFrame(app: *Workbench) void {
@@ -290,6 +297,7 @@ pub fn afterFrame(app: *Workbench) void {
     if (state.recovery_attempted and !state.recovery_loaded and app.shell.path_notice == null)
         report(app, .draft_recovery_failed);
     collectChanges(app);
+    processPendingFormat(app);
     const space = &app.shell.workspace;
     if (space.edit_action) |action| {
         space.edit_action = null;
@@ -299,6 +307,7 @@ pub fn afterFrame(app: *Workbench) void {
         app.window.waker().wake();
     }
     autosave(app);
+
     if (space.draft_request) |path| {
         space.draft_request = null;
         // A save or discard in this build may have removed the clicked row.
@@ -318,6 +327,91 @@ pub fn afterFrame(app: *Workbench) void {
     } else |_| report(app, .draft_recovery_failed);
     projectView(app);
     remember(app);
+}
+
+fn beginFormatSave(app: *Workbench, buffer: *Buffer, is_autosave: bool) bool {
+    if (!recovery.samePath(buffer.path, app.selected orelse "") or private(app.config.general, buffer.path)) return false;
+    const lang = if (app.config.languages.match(buffer.path)) |entry| entry.definition.name else null;
+    const mode = app.config.editor.choice(settings.editor.FormatOnSave, .format_on_save, lang);
+    switch (mode) {
+        .off, .modifications => return false,
+        .on, .modifications_if_available => {},
+    }
+    // Git range discovery is intentionally unavailable here. The fallback mode formats
+    // the whole document; strict modifications mode skips before reaching this function.
+    if (app.shell.workspace.lsp.status != .ready) return false;
+    if (app.shell.workspace.edit_composing) return false;
+    if (app.editor.pending_format) |*pending| {
+        if (pending.generation == buffer.generation and pending.revision == buffer.value.revision) {
+            pending.autosave = pending.autosave and is_autosave;
+            return true;
+        }
+    }
+    app.editor.format_token +%= 1;
+    app.shell.workspace.lsp.format_result = null;
+    app.editor.pending_format = .{
+        .generation = buffer.generation,
+        .revision = buffer.value.revision,
+        .started_at = app.window.ctx.time_ms,
+        .token = app.editor.format_token,
+        .autosave = is_autosave,
+    };
+    app.shell.workspace.lsp.format_request = .{
+        .kind = .format,
+        .position = .{},
+        .revision = buffer.value.revision,
+        .token = app.editor.format_token,
+        .tab_size = @intFromFloat(app.config.editor.number(.tab_size, lang)),
+        .insert_spaces = !app.config.editor.flag(.hard_tabs, lang),
+    };
+    app.window.waker().wake();
+    return true;
+}
+
+fn processPendingFormat(app: *Workbench) void {
+    const pending = app.editor.pending_format orelse return;
+    const index = for (app.editor.buffers.items, 0..) |*buffer, i| {
+        if (buffer.generation == pending.generation) break i;
+    } else {
+        app.editor.pending_format = null;
+        return;
+    };
+    const buffer = &app.editor.buffers.items[index];
+    const space = &app.shell.workspace;
+    if (buffer.value.revision != pending.revision or !buffer.dirty or
+        !recovery.samePath(buffer.path, app.selected orelse "") or protected(app, buffer.path) or space.masked or
+        space.edit_composing or !trust.executionAllowed(app))
+    {
+        app.editor.pending_format = null;
+        return;
+    }
+    const result = app.shell.workspace.lsp.format_result;
+    const matching = if (result) |reply| reply.request.kind == .format and
+        reply.request.revision == pending.revision and reply.request.token == pending.token else false;
+    const timed_out = app.window.ctx.time_ms -| pending.started_at >= 2000;
+    if (!matching and !timed_out) return;
+    app.editor.pending_format = null;
+    defer app.window.waker().wake();
+    app.shell.workspace.lsp.format_result = null;
+    if (!trust.validateExecutionRoot(app)) return;
+    const root = app.workspace_path orelse return;
+    const formatted: ?[]u8 = if (matching) if (result.?.edits) |edits|
+        workspace_format.apply(app.allocator, buffer.value.text(), edits) catch {
+            if (pending.autosave) buffer.autosave_failed = true;
+            if (recovery.samePath(buffer.path, app.selected orelse "")) app.shell.workspace.edit_note = .invalid_edit;
+            return;
+        }
+    else
+        null else null;
+    defer if (formatted) |bytes| app.allocator.free(bytes);
+    saveBuffer(app, root, buffer, pending.autosave, formatted) catch |err| {
+        if (pending.autosave) {
+            buffer.autosave_failed = true;
+        }
+        if (recovery.samePath(buffer.path, app.selected orelse "")) saveError(&app.shell.workspace, err);
+        return;
+    };
+    if (!pending.autosave) app.editor.remove(app.allocator, index);
 }
 
 fn collectChanges(app: *Workbench) void {
@@ -366,7 +460,8 @@ fn perform(app: *Workbench, action: Workspace.EditAction) !void {
             const buffer = &state.buffers.items[i];
             if (!buffer.dirty) return;
             if (protected(app, path)) return error.RestrictedWorkspace;
-            try saveBuffer(app, root, buffer, false);
+            if (beginFormatSave(app, buffer, false)) return;
+            try saveBuffer(app, root, buffer, false, null);
             state.remove(app.allocator, i);
         },
         .discard => {
@@ -392,10 +487,10 @@ fn saveError(space: *Workspace, err: anyerror) void {
     };
 }
 
-fn saveBuffer(app: *Workbench, root: []const u8, buffer: *Buffer, keep_open: bool) !void {
+fn saveBuffer(app: *Workbench, root: []const u8, buffer: *Buffer, keep_open: bool, formatted: ?[]const u8) !void {
     const gpa = app.allocator;
     const lang = if (app.config.languages.match(buffer.path)) |entry| entry.definition.name else null;
-    const bytes = try save_format.encode(gpa, buffer.value.text(), buffer.bom, buffer.crlf, buffer.existing_eol, &app.config.editor, lang);
+    const bytes = try save_format.encode(gpa, formatted orelse buffer.value.text(), buffer.bom, buffer.crlf, buffer.existing_eol, &app.config.editor, lang);
     defer gpa.free(bytes);
     const version = try files.save(gpa, app.io, root, buffer.path, buffer.base, buffer.identity, bytes);
     app.editor.journal_dirty = app.editor.journal_dirty or buffer.published;
@@ -444,7 +539,8 @@ fn autosave(app: *Workbench) void {
         };
         if (!due or (space.edit_composing and space.edit_generation == buffer.generation)) continue;
         if (!trust.validateExecutionRoot(app)) return;
-        saveBuffer(app, root, buffer, true) catch |err| {
+        if (beginFormatSave(app, buffer, true)) continue;
+        saveBuffer(app, root, buffer, true, null) catch |err| {
             buffer.autosave_failed = true;
             if (recovery.samePath(buffer.path, app.selected orelse "")) saveError(space, err);
         };
@@ -636,6 +732,7 @@ fn resetProject(app: *Workbench) void {
     state.journal_dirty = false;
     state.focused_generation = null;
     state.window_active = false;
+    state.pending_format = null;
 }
 
 /// Workbench teardown leaves the session metadata intact but releases the lease.
@@ -893,6 +990,36 @@ test "workspace drafts survive switching and crash recovery; private drafts veto
     const window_disk = try files.read(gpa, io, root, "first.txt");
     defer gpa.free(window_disk.bytes);
     try t.expectEqualStrings("window\r\n", window_disk.bytes);
+
+    cfg.editor.global[@backingInt(E.Id.format_on_save)] = .{ .choice = @backingInt(E.FormatOnSave.on) };
+    app.shell.workspace.lsp.status = .ready;
+    const draft = &app.editor.buffers.items[0];
+    try draft.value.setText("before formatter\n");
+    collectChanges(&app);
+    try t.expect(beginFormatSave(&app, draft, true));
+    const stale = app.shell.workspace.lsp.format_request.?;
+    try draft.value.setText("newer draft\n");
+    collectChanges(&app);
+    processPendingFormat(&app);
+    try t.expect(app.editor.pending_format == null and draft.dirty);
+    try t.expect(beginFormatSave(&app, draft, true));
+    const current = app.shell.workspace.lsp.format_request.?;
+    const edits = [_]@import("autocode_language_contract").State.TextEdit{.{
+        .range = .{ .start = .{}, .end = .{ .line = 1 } },
+        .text = "formatted\n",
+    }};
+    var wrong_token = current;
+    wrong_token.token = stale.token;
+    app.shell.workspace.lsp.format_result = .{ .request = wrong_token, .edits = &edits };
+    processPendingFormat(&app);
+    try t.expect(app.editor.pending_format != null and draft.dirty);
+    window.ctx.time_ms += 2000;
+    processPendingFormat(&app);
+    try t.expect(app.editor.pending_format == null and !draft.dirty);
+    const timed_out_disk = try files.read(gpa, io, root, "first.txt");
+    defer gpa.free(timed_out_disk.bytes);
+    try t.expectEqualStrings("newer draft\r\n", timed_out_disk.bytes);
+    app.shell.workspace.lsp.status = .idle;
     window.ctx.window_active = true;
     try app.editor.buffers.items[0].value.setText("do not overwrite");
     afterFrame(&app);

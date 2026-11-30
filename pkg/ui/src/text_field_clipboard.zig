@@ -24,3 +24,15 @@ pub fn copy(c: *Context, cursors: *Cursors, text: []const u8) editor.Error!bool 
     for (selections[0..n], pieces[0..n]) |r, *piece| piece.* = text[r.start..r.end];
     return clip.write(if (n == 1) pieces[0] else try std.mem.join(c.alloc(), "\n", pieces[0..n]));
 }
+
+pub fn normalize(c: *Context, text: []const u8, multi: bool) error{OutOfMemory}![]const u8 {
+    if (std.mem.indexOfAny(u8, text, if (multi) "\r" else "\r\n") == null) return text;
+    const out = try c.alloc().alloc(u8, text.len);
+    var len: usize = 0;
+    for (text, 0..) |ch, i| {
+        if (ch == '\r' and i + 1 < text.len and text[i + 1] == '\n') continue;
+        out[len] = if (ch == '\r' or ch == '\n') (if (multi) '\n' else ' ') else ch;
+        len += 1;
+    }
+    return out[0..len];
+}

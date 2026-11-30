@@ -348,9 +348,11 @@ pub const Workspace = struct {
                     scroll.bars = .always;
                 scroll.vertical_name = translated(lang, "编辑器垂直滚动条", "Vertical scrollbar");
                 scroll.horizontal_name = translated(lang, "编辑器水平滚动条", "Horizontal scrollbar");
-                if (!self.edit_dirty and self.preview == .lines)
+                if (self.lsp.status == .ready)
                     scroll.markers = @import("editor_options.zig").diagnostics(c, &self.editor_settings, self.lsp.diagnostic_lines);
             }
+            if (!self.edit_read_only and !self.edit_private)
+                @import("editor_annotations.zig").options(c, field.id(), edit, &self.editor_settings, self.language_name, &self.lsp, &field_options);
             const reply = ui.textField(c, translated(lang, "文档编辑器", "Document editor"), edit, field_options);
             self.edit_field_id = reply.id;
             self.edit_composing = reply.composing;
@@ -366,6 +368,27 @@ pub const Workspace = struct {
                 c.changed = true;
             }
             if (reply.changed and self.edit_note == .invalid_edit and reply.failure == null) self.edit_note = null;
+            if (!self.edit_read_only) {
+                var local_service: LanguageService = .{};
+                const service = if (self.edit_private) &local_service else &self.lsp;
+                const assist = @import("editor_assistance.zig");
+                const completion = @import("editor_completion.zig");
+                const actions = @import("editor_actions.zig");
+                c.key("editor-assistance-state");
+                const overlays = ui.div(c);
+                defer overlays.end();
+                const overlay_state = c.useState(struct { hover: assist.State = .{}, suggestions: completion.State = .{}, actions: actions.State = .{} }, overlays.id());
+                const hover = &overlay_state.hover;
+                const suggestions = &overlay_state.suggestions;
+                completion.draw(suggestions, c, lang, reply, edit, &self.editor_settings, self.language_name, service);
+                if (!self.edit_private) {
+                    hover.draw(c, lang, reply, edit, &self.editor_settings, service, if (suggestions.accepted) suggestions.active_caret else null);
+                    if (self.editor_settings.flag(.toolbar_code_actions, null))
+                        overlay_state.actions.draw(c, lang, reply, edit, service);
+                    if (self.editor_settings.choice(settings.editor.CodeLens, .code_lens, null) == .menu)
+                        @import("editor_annotations.zig").lensMenu(c, "CodeLens", field.id(), edit.revision, service);
+                }
+            }
             return;
         }
         switch (self.preview) {

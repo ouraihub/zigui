@@ -138,6 +138,21 @@ pub const Lines = struct {
 
 pub const Caret = struct { at: usize, upstream: bool = false };
 
+/// Hit-test only visible text, not the trailing area of the editor row.
+pub fn pointerOffset(m: Metrics, lines: Lines, pointer: types.Point, viewport: types.Size, scroll: types.Point) ?usize {
+    const bounds: types.Rect = .{ .w = viewport.w, .h = viewport.h };
+    if (!bounds.contains(pointer)) return null;
+    const row: usize = @intFromFloat(@floor((pointer.y + scroll.y) / m.lineHeight()));
+    if (row >= lines.rows.len) return null;
+    const r = lines.range(row);
+    const text = lines.text[r.start..r.end];
+    const x = pointer.x + scroll.x;
+    if (x >= m.width(text, false)) return null;
+    const at = m.offsetAt(text, x, false);
+    if (at != 0 and x < m.width(text[0..at], false)) return r.start + grapheme.floor(text, at - 1);
+    return r.start + at;
+}
+
 pub const View = struct {
     value: []const u8,
     caret: Caret,
@@ -319,6 +334,14 @@ pub fn draw(c: *context.Context, m: Metrics, lines: Lines, d: Display, p: Paint,
             .range = r,
             .logical_start = false,
         }, p.ornaments, d, p.secondary, p.focused);
+        if (d.mark == null) decorations.paintAnnotations(cv, m, line, .{
+            .x = x,
+            .y = top,
+            .width = viewport.w,
+            .height = h,
+            .range = r,
+            .logical_start = false,
+        }, p.ornaments);
         if (d.mark) |mark| if (mark.start < r.end and mark.end > r.start) {
             const left = m.width(str[r.start..@max(r.start, mark.start)], false);
             const right = m.width(str[r.start..@min(r.end, mark.end)], false);

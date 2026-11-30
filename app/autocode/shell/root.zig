@@ -476,6 +476,9 @@ test {
     _ = @import("file_icons_test.zig");
     _ = @import("navigation_test.zig");
     _ = @import("root_test.zig");
+    _ = @import("editor_assistance.zig");
+    _ = @import("editor_completion.zig");
+    _ = @import("editor_annotations.zig");
     _ = WorkspaceSecurity;
 }
 

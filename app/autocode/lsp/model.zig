@@ -1,6 +1,8 @@
 //! Owned launch and document snapshots, and results transferred to the workbench.
 const std = @import("std");
 const protocol = @import("protocol.zig");
+const assistance = @import("assistance.zig");
+const State = @import("autocode_language_contract").State;
 const Allocator = std.mem.Allocator;
 const Arena = std.heap.ArenaAllocator;
 
@@ -123,6 +125,8 @@ pub const Update = struct {
     failure: ?anyerror = null,
     diagnostics: ?Diagnostics = null,
     definition: ?Definition = null,
+    assistance: ?Assistance = null,
+    background: [4]?Assistance = @splat(null),
 
     pub const Diagnostics = struct {
         generation: u64,
@@ -134,10 +138,17 @@ pub const Update = struct {
         location: ?protocol.Location,
         arena: Arena,
     };
+    pub const Assistance = struct {
+        generation: u64,
+        result: State.AssistResult,
+        arena: Arena,
+    };
 
     pub fn deinit(self: *Update) void {
         if (self.diagnostics) |*event| event.arena.deinit();
         if (self.definition) |*event| event.arena.deinit();
+        if (self.assistance) |*event| event.arena.deinit();
+        for (&self.background) |*event| if (event.*) |*value| value.arena.deinit();
         self.* = .{};
     }
 };
@@ -155,7 +166,7 @@ pub const WireDocument = struct {
     }
 };
 
-fn sameDocumentUri(a: []const u8, b: []const u8) bool {
+pub fn sameDocumentUri(a: []const u8, b: []const u8) bool {
     if (std.mem.eql(u8, a, b)) return true;
     // ZLS lowercases the Windows drive letter when publishing diagnostics.
     // Keep the rest exact: Windows directories can be case-sensitive.
@@ -211,4 +222,11 @@ pub fn copyDefinition(gpa: Allocator, generation: u64, result: protocol.Value) !
     var loc = protocol.location(result);
     if (loc) |*target| target.uri = try arena.allocator().dupe(u8, target.uri);
     return .{ .generation = generation, .location = loc, .arena = arena };
+}
+
+pub fn copyAssistance(gpa: Allocator, generation: u64, request: State.AssistRequest, result: protocol.Value) !Update.Assistance {
+    var arena = Arena.init(gpa);
+    errdefer arena.deinit();
+    const parsed = try assistance.decode(arena.allocator(), request, result);
+    return .{ .generation = generation, .result = parsed, .arena = arena };
 }

@@ -19,7 +19,7 @@ pub const max_diagnostics = 128;
 pub const max_configuration_items = 32;
 pub const initialize_id = 1;
 pub const shutdown_id = 2;
-pub const first_definition_id = 3;
+pub const first_request_id = 3;
 
 pub fn get(value: Value, key: []const u8) ?Value {
     return if (value == .object) value.object.get(key) else null;
@@ -35,27 +35,32 @@ pub fn integer(value: ?Value) ?i64 {
     return if (v == .integer) v.integer else null;
 }
 
-fn position(value: Value) ?Position {
+pub fn position(value: Value) ?Position {
     return .{
         .line = std.math.cast(u32, integer(get(value, "line")) orelse return null) orelse return null,
         .character = std.math.cast(u32, integer(get(value, "character")) orelse return null) orelse return null,
     };
 }
 
-fn range(value: Value) ?Range {
+pub fn range(value: Value) ?Range {
     const start = position(get(value, "start") orelse return null) orelse return null;
     const end = position(get(value, "end") orelse return null) orelse return null;
     if (end.line < start.line or (end.line == start.line and end.character < start.character)) return null;
     return .{ .start = start, .end = end };
 }
 
-pub fn diagnostic(value: Value) ?Diagnostic {
-    const message = string(get(value, "message")) orelse return null;
-    // Don't retain an entire server frame for a single message, or cut a UTF-8 sequence.
-    var end = @min(message.len, 4096);
-    if (end < message.len) while (end != 0 and message[end] & 0xc0 == 0x80) {
+/// The JSON scanner has already validated UTF-8; don't cut a codepoint.
+pub fn textPrefix(text: []const u8, limit: usize) []const u8 {
+    var end = @min(text.len, limit);
+    if (end < text.len) while (end != 0 and text[end] & 0xc0 == 0x80) {
         end -= 1;
     };
+    return text[0..end];
+}
+
+pub fn diagnostic(value: Value) ?Diagnostic {
+    const message = string(get(value, "message")) orelse return null;
+    // Don't retain an entire server frame for a single message.
     const unnecessary = tagged: {
         const tags = get(value, "tags") orelse break :tagged false;
         if (tags != .array) break :tagged false;
@@ -71,7 +76,7 @@ pub fn diagnostic(value: Value) ?Diagnostic {
             4 => .hint,
             else => .unknown,
         },
-        .message = message[0..end],
+        .message = textPrefix(message, 4096),
         .unnecessary = unnecessary,
     };
 }
@@ -151,6 +156,7 @@ pub fn notify(writer: *std.Io.Writer, scratch: []u8, method: []const u8, params:
 }
 
 pub fn initialize(writer: *std.Io.Writer, scratch: []u8, root_uri: []const u8, options: ?Value) !void {
+    const text_formats = [_][]const u8{ "plaintext", "markdown" };
     try request(writer, scratch, initialize_id, "initialize", .{
         .processId = null,
         .rootUri = root_uri,
@@ -161,6 +167,9 @@ pub fn initialize(writer: *std.Io.Writer, scratch: []u8, root_uri: []const u8, o
             .textDocument = .{
                 .publishDiagnostics = .{ .versionSupport = true, .tagSupport = .{ .valueSet = [_]u8{1} } },
                 .definition = .{ .linkSupport = true },
+                .hover = .{ .contentFormat = text_formats },
+                .signatureHelp = .{ .signatureInformation = .{ .documentationFormat = text_formats } },
+                .completion = .{ .completionItem = .{ .snippetSupport = false, .documentationFormat = text_formats } },
             },
         },
     });

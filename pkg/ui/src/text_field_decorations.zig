@@ -5,10 +5,19 @@ const Canvas = @import("canvas.zig").Canvas;
 const types = @import("types.zig");
 
 pub const Options = struct {
+    pub const Annotation = @import("text_field_decorations.zig").Annotation;
     indent: ?Indent = null,
     whitespace: enum { selection, none, all, boundary, trailing } = .none,
     brackets: bool = false,
     tab_size: u8 = 4,
+    annotations: []const @This().Annotation = &.{},
+    inlay_background: bool = false,
+    document_colors: enum { none, inlay, border, background } = .none,
+};
+pub const Annotation = struct {
+    range: @import("edit_buffer.zig").Range,
+    text: []const u8 = "",
+    color: ?[4]f32 = null,
 };
 
 pub const Indent = struct {
@@ -143,3 +152,39 @@ pub const Brackets = struct {
         if (start < line.len) cv.text(.{ .x = x + m.width(line[0..start], false), .y = y }, line[start..], m.style, cv.c.theme.text);
     }
 };
+pub fn annotationColor(value: [4]f32) types.Color {
+    return .{ .r = value[0], .g = value[1], .b = value[2], .a = value[3] };
+}
+
+pub fn paintAnnotations(cv: *Canvas, m: visual.Metrics, line: []const u8, row: Row, opts: Options) void {
+    if (opts.annotations.len == 0) return;
+    const stroke = cv.c.theme.controls.stroke;
+    var label_x: ?f32 = null;
+    for (opts.annotations) |ann| {
+        if (ann.color) |value| {
+            if (ann.range.end <= row.range.start or ann.range.start >= row.range.end) continue;
+            const color = annotationColor(value);
+            const left = m.width(line[0 .. @max(ann.range.start, row.range.start) - row.range.start], false) - row.x;
+            const right = m.width(line[0 .. @min(ann.range.end, row.range.end) - row.range.start], false) - row.x;
+            switch (opts.document_colors) {
+                .none => {},
+                .inlay => if (ann.range.end <= row.range.end) cv.rect(.{ .x = left, .y = row.y + row.height - 3, .w = @min(8, right - left), .h = 3 }, color, 1),
+                .background => cv.rect(.{ .x = left, .y = row.y, .w = right - left, .h = row.height }, color.withAlpha(@min(0.20, color.a)), 0),
+                .border => {
+                    cv.rect(.{ .x = left, .y = row.y, .w = right - left, .h = stroke }, color, 0);
+                    cv.rect(.{ .x = left, .y = row.y + row.height - stroke, .w = right - left, .h = stroke }, color, 0);
+                    cv.rect(.{ .x = left, .y = row.y, .w = stroke, .h = row.height }, color, 0);
+                    cv.rect(.{ .x = right - stroke, .y = row.y, .w = stroke, .h = row.height }, color, 0);
+                },
+            }
+            continue;
+        }
+        if (ann.text.len == 0 or ann.range.start < row.range.start or ann.range.start > row.range.end) continue;
+        // ponytail: append labels to the row until the field supports virtual inline runs.
+        const x = label_x orelse m.width(line, false) - row.x + 6;
+        const width = m.width(ann.text, false) + 4;
+        if (opts.inlay_background) cv.rect(.{ .x = x, .y = row.y + 1, .w = width, .h = @max(0, row.height - 2) }, cv.c.theme.surface_pressed, 2);
+        cv.text(.{ .x = x + 2, .y = row.y }, ann.text, m.style, cv.c.theme.muted);
+        label_x = x + width + 4;
+    }
+}

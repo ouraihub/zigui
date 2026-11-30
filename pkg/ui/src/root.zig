@@ -92,6 +92,7 @@ pub const EditRange = @import("edit_buffer.zig").Range;
 pub const replaceCompletion = @import("text_field.zig").replaceCompletion;
 pub const contrast = @import("contrast.zig");
 pub const completionPopup = @import("completion_popup.zig").draw;
+pub const completionPopupAt = @import("completion_popup.zig").drawAt;
 pub const CompletionItem = @import("completion_popup.zig").Item;
 pub const CompletionState = @import("completion_popup.zig").State;
 pub const scrollArea = @import("containers.zig").scrollArea;
@@ -102,6 +103,8 @@ pub const menuAboveEnd = @import("popups.zig").menuAboveEnd;
 pub const menuBelow = @import("popups.zig").menuBelow;
 pub const dialog = @import("popups.zig").dialog;
 pub const tooltip = @import("popups.zig").tooltip;
+/// Opens a window-relative overlay; close the returned layout with `end`.
+pub const windowOverlay = @import("popups.zig").windowBox;
 pub const Toast = @import("popups.zig").Toast;
 pub const Canvas = canvas_mod.Canvas;
 pub const Stroke = canvas_mod.Stroke;
