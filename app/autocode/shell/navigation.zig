@@ -22,6 +22,7 @@ pub const Picker = struct {
     query: ?ui.EditBuffer = null,
     selected: usize = 0,
     submit_search: bool = false,
+    last_hit_click: ?usize = null,
     reveal_pending: bool = true,
     picked_hit: ?Hit = null,
     search_revision: ?u64 = null,
@@ -38,6 +39,7 @@ pub const Picker = struct {
         if (self.search == .result) self.search.result.deinit();
         self.search = .idle;
         self.selected = 0;
+        self.last_hit_click = null;
         self.reveal_pending = true;
     }
 
@@ -110,11 +112,18 @@ pub const Picker = struct {
             return null;
         }
         self.selected = @min(self.selected, results.len - 1);
-        if (field.navigation) |direction| self.selected = switch (direction) {
-            .up => (self.selected + results.len - 1) % results.len,
-            .down => (self.selected + 1) % results.len,
-        };
+        if (field.navigation) |direction| {
+            self.last_hit_click = null;
+            self.selected = switch (direction) {
+                .up => (self.selected + results.len - 1) % results.len,
+                .down => (self.selected + 1) % results.len,
+            };
+        }
         if (field.submitted and !self.submit_search) {
+            dialog.dismiss();
+            return results[self.selected];
+        }
+        if (self.mode == .project and ui.button(c, if (locale == .zh_cn) "打开所选结果" else "Open selected result", .{ .key = "open-search-result" }).clicked) {
             dialog.dismiss();
             return results[self.selected];
         }
@@ -122,7 +131,7 @@ pub const Picker = struct {
         const m = c.theme.controls;
         const base_row_h = @max(24, c.theme.font_size * 1.5) + 2 * m.inset;
         const row_h = if (self.mode == .project) projectRowHeight(space, base_row_h) else base_row_h;
-        const reserve = if (self.mode == .project) 120 else @as(f32, 58);
+        const reserve = if (self.mode == .project) 153 else @as(f32, 58);
         const reveal = if (self.reveal_pending or field.changed or field.navigation != null)
             self.selected
         else
@@ -132,6 +141,13 @@ pub const Picker = struct {
         defer list.end();
         for (results[list.first..list.stop], list.first..) |item, index| {
             if (row(c, locale, space, item, row_h, self.selected == index)) {
+                if (item == .hit) {
+                    const same_row = self.last_hit_click == index;
+                    self.last_hit_click = index;
+                    self.selected = index;
+                    const editor = @import("autocode_settings_contract").editor;
+                    if (!same_row or !c.input.double_click or space.editor_settings.choice(editor.DoubleClick, .double_click_in_multibuffer, null) == .select) continue;
+                }
                 dialog.dismiss();
                 return item;
             }
@@ -260,7 +276,7 @@ fn row(
     const box = ui.div(c).row().wFull().h(height).shrink(0).gap(m.gap)
         .itemsCenter().px(m.gap).rounded(c.theme.radius).clip();
     defer box.end();
-    const response = box.interact(.{ .name = label, .focusable = false });
+    const response = box.interact(.{ .name = label, .focusable = false, .preserve_focus = item == .hit });
     c.node(box.index).semantic = .{ .button = .{ .selected = selected } };
     if (selected or response.hovered) _ = box.bg(c.theme.surface_hover);
     switch (item) {

@@ -8,7 +8,7 @@ var registered = false;
 pub fn register(inst: ?w.HINSTANCE, proc: w.WndProc) error{WindowCreateFailed}!void {
     if (registered) return;
     const wc: w.WNDCLASSEXW = .{
-        .style = w.CS_HREDRAW | w.CS_VREDRAW,
+        .style = w.CS_HREDRAW | w.CS_VREDRAW | w.CS_DBLCLKS,
         .lpfnWndProc = proc,
         .hInstance = inst,
         // Optional executable resource. Windows derives the small icon from the same group.

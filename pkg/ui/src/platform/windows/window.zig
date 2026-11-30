@@ -388,7 +388,7 @@ pub const Window = struct {
                 rendering.dropGpu(self);
                 return 0;
             },
-            w.WM_LBUTTONDOWN, w.WM_RBUTTONDOWN, w.WM_MBUTTONDOWN => {
+            w.WM_LBUTTONDOWN, w.WM_LBUTTONDBLCLK, w.WM_RBUTTONDOWN, w.WM_MBUTTONDOWN => {
                 self.showPointer();
                 _ = w.SetCapture(self.hwnd);
                 return self.inputMessage(msg, wp, lp);

@@ -201,3 +201,42 @@ test "malformed file positions cannot open an otherwise matching file" {
     try t.expectEqual(@as(usize, 41), app.preview_position.?.line);
     try t.expectEqual(@as(usize, 0), app.preview_position.?.column);
 }
+
+test "search excerpt double-click selects or opens according to preferences" {
+    const E = @import("autocode_settings_contract").editor;
+    const Result = @import("autocode_project_contract").SearchResult;
+    var app: Shell = .{ .locale = .en };
+    defer app.deinit(t.allocator);
+    app.workspace.status = .ready;
+    app.navigation.openFor(.project);
+    app.navigation.query = .init(t.allocator);
+    try app.navigation.query.?.setText("needle");
+    app.navigation.search_revision = app.navigation.query.?.revision;
+    const hits: []const Result.Hit = &.{ .{ .path = "a.zig", .line = 0, .excerpt = "needle one" }, .{ .path = "b.zig", .line = 4, .excerpt = "needle two" } };
+    app.navigation.search = .{ .result = .{ .arena = .init(t.allocator), .hits = hits } };
+    app.workspace.editor_settings.global[@backingInt(E.Id.excerpt_context_lines)] = .{ .number = 0 };
+    app.workspace.editor_settings.global[@backingInt(E.Id.expand_excerpt_lines)] = .{ .number = 0 };
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 900, .h = 650 } });
+    defer tester.deinit();
+    const view = ui.View.init(&app, Shell.view);
+    tester.frame(view);
+    const p = (try tester.find("b.zig:5")).center();
+    try tester.click("b.zig:5");
+    for ([_]E.DoubleClick{ .select, .open }) |mode| {
+        app.workspace.editor_settings.global[@backingInt(E.Id.double_click_in_multibuffer)] = .{ .choice = @backingInt(mode) };
+        tester.ctx.input.pointer = p;
+        tester.ctx.input.pointer_down = true;
+        tester.ctx.input.pressed = true;
+        tester.frame(view);
+        tester.ctx.input.pointer_down = false;
+        tester.ctx.input.released = true;
+        tester.ctx.input.double_click = true;
+        tester.frame(view);
+        if (mode == .select) {
+            try t.expectEqual(@as(usize, 1), app.navigation.selected);
+            try t.expect(app.navigation.open and app.navigation.picked_hit == null);
+        }
+    }
+    try t.expect(!app.navigation.open);
+    try t.expectEqualStrings("b.zig", app.navigation.picked_hit.?.path);
+}

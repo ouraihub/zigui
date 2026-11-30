@@ -13,6 +13,7 @@ pub const Translator = struct {
     pending_high: ?u16 = null,
     /// Workbench shortcuts use keydown; terminal Meta continues to use translated text.
     alt_keydown: bool = false,
+    double_press: bool = false,
 
     /// Updates `in` for `msg`; true when it was an input message the frame should see.
     pub fn apply(
@@ -26,6 +27,7 @@ pub const Translator = struct {
         switch (msg) {
             w.WM_MOUSEMOVE,
             w.WM_LBUTTONDOWN,
+            w.WM_LBUTTONDBLCLK,
             w.WM_LBUTTONUP,
             w.WM_RBUTTONDOWN,
             w.WM_RBUTTONUP,
@@ -35,13 +37,16 @@ pub const Translator = struct {
                 in.pointer = t.toPoints(w.pointOf(lp));
                 in.pointer_mods = mods;
                 switch (msg) {
-                    w.WM_LBUTTONDOWN => {
+                    w.WM_LBUTTONDOWN, w.WM_LBUTTONDBLCLK => {
+                        t.double_press = msg == w.WM_LBUTTONDBLCLK;
                         in.pointer_down = true;
                         in.pressed = true;
                     },
                     w.WM_LBUTTONUP => {
                         in.pointer_down = false;
                         in.released = true;
+                        in.double_click = t.double_press;
+                        t.double_press = false;
                         in.ctrl_down = mods.ctrl and !mods.alt_gr;
                     },
                     w.WM_RBUTTONDOWN, w.WM_MBUTTONDOWN => {
@@ -61,6 +66,7 @@ pub const Translator = struct {
             w.WM_CAPTURECHANGED => {
                 // Capture taken away mid-press (a dialog, Alt+Tab): no click comes of it.
                 in.pointer_down = false;
+                t.double_press = false;
                 in.secondary_down = .{};
             },
             w.WM_MOUSEWHEEL, w.WM_MOUSEHWHEEL => {
@@ -295,4 +301,17 @@ test "right and middle buttons do not synthesize primary clicks" {
     try testing.expect(translator.apply(&in, w.WM_RBUTTONUP, 0, lparamOf(5, 4), .{}));
     try testing.expect(in.secondary_down.middle and !in.secondary_down.right and !in.released);
     try testing.expectEqual(input.SecondaryButton.right, in.secondary_released.?);
+}
+
+test "double click follows the captured second release" {
+    var translator: Translator = .{};
+    var in: input.Input = .{};
+    const p = lparamOf(3, 4);
+    try testing.expect(translator.apply(&in, w.WM_LBUTTONDBLCLK, 0, p, .{}));
+    try testing.expect(in.pressed and !in.double_click);
+    in.clearEvents();
+    try testing.expect(translator.apply(&in, w.WM_LBUTTONUP, 0, p, .{}));
+    try testing.expect(in.released and in.double_click);
+    in.clearEvents();
+    try testing.expect(!in.double_click);
 }

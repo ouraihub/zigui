@@ -97,6 +97,8 @@ pub const Input = struct {
     /// The primary button went down / up since the last frame.
     pressed: bool = false,
     released: bool = false,
+    /// The native click-count signal belongs to this primary release only.
+    double_click: bool = false,
     /// Control was held on the primary button's release event.
     ctrl_down: bool = false,
     /// Wheel movement since the last frame, logical points; positive y scrolls down.
@@ -143,6 +145,7 @@ pub const Input = struct {
     pub fn clearEvents(in: *Input) void {
         in.pressed = false;
         in.released = false;
+        in.double_click = false;
         in.ctrl_down = false;
         in.secondary_pressed = null;
         in.secondary_released = null;

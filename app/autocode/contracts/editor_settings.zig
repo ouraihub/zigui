@@ -31,6 +31,7 @@ pub const FormatOnSave = data.FormatOnSave;
 pub const CodeLens = data.CodeLens;
 pub const DocumentColors = data.DocumentColors;
 pub const ImageUnit = data.ImageUnit;
+pub const DoubleClick = data.DoubleClick;
 
 pub const Title = struct { en: []const u8, zh: []const u8 };
 pub const Choice = struct { json: []const u8, title: Title };
@@ -85,7 +86,7 @@ pub const available: std.EnumSet(Id) = .initMany(&.{
     .toolbar_selections_menu,          .diff_view_style,                    .minimum_split_diff_width,            .word_diff_enabled,
     .image_viewer_unit,                .open_markdown_in_preview,           .excerpt_context_lines,               .expand_excerpt_lines,
     .completion_menu_scrollbar,        .completion_detail_alignment,        .completion_menu_item_kind,           .wrap_guides,
-    .whitespace_map_space,             .whitespace_map_tab,
+    .whitespace_map_space,             .whitespace_map_tab,                 .double_click_in_multibuffer,
 });
 
 /// A null value clears the setting at its scope so it inherits again.
