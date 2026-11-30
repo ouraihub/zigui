@@ -32,6 +32,7 @@ pub fn draw(
     prefs: *const E.Settings,
     lang: ?[]const u8,
     lsp: *Language,
+    system_auto_hide_scrollbars: bool,
 ) void {
     self.accepted = false;
     if (field.failure != null or field.composing or !c.window_active or field.revision != buffer.revision or
@@ -109,6 +110,14 @@ pub fn draw(
     }
     if (count == 0) return;
     const rect = caretRect(c, field) orelse return;
+    self.popup.scrollbar = switch (prefs.choice(E.ShowScrollbar, .completion_menu_scrollbar, null)) {
+        .always => .always,
+        .never => .never,
+        .auto => .hover,
+        .system => if (system_auto_hide_scrollbars) .hover else .always,
+    };
+    self.popup.detail_right = prefs.choice(E.DetailAlignment, .completion_detail_alignment, null) == .right;
+    self.popup.show_kind = prefs.choice(E.ItemKind, .completion_menu_item_kind, null) == .symbol;
     const picked = ui.completionPopupAt(c, "editor-completions", title(locale), "", field.id, rect, field, items[0..count], &self.popup) orelse return;
     if (picked >= count) return;
     const item = items[picked];

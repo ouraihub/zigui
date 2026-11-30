@@ -8,6 +8,8 @@ pub const Options = struct {
     pub const Annotation = @import("text_field_decorations.zig").Annotation;
     indent: ?Indent = null,
     whitespace: enum { selection, none, all, boundary, trailing } = .none,
+    space_marker: ?[]const u8 = null,
+    tab_marker: ?[]const u8 = null,
     brackets: bool = false,
     tab_size: u8 = 4,
     annotations: []const @This().Annotation = &.{},
@@ -93,6 +95,10 @@ pub fn spaces(cv: *Canvas, m: visual.Metrics, line: []const u8, row: Row, opts: 
         const left = m.width(line[0..i], false) - row.x;
         const right = m.width(line[0 .. i + 1], false) - row.x;
         const mid = row.y + row.height / 2;
+        if (if (ch == ' ') opts.space_marker else opts.tab_marker) |marker| {
+            cv.text(.{ .x = (left + right - m.width(marker, false)) / 2, .y = mid - m.text.lineHeight(m.style) / 2 }, marker, m.style, cv.c.theme.muted);
+            continue;
+        }
         if (ch == ' ') {
             cv.circle(.{ .x = (left + right) / 2, .y = mid }, 1, cv.c.theme.muted);
         } else if (right - left > 5) {

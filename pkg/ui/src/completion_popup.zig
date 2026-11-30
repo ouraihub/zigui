@@ -19,6 +19,9 @@ pub const Item = struct {
 pub const State = struct {
     selected: ?u64 = null,
     anchor_rect: ?types.Rect = null,
+    scrollbar: enum { always, hover, never } = .always,
+    detail_right: bool = false,
+    show_kind: bool = false,
 };
 
 /// Draw suggestions against an explicit caret rectangle.
@@ -81,7 +84,7 @@ pub fn draw(
     const card = @import("popups.zig").windowBox(c, .{ .x = x, .y = y }, .{ .w = width, .h = box_height });
     defer card.end();
     _ = card.p(m.gap).rounded(c.theme.radius).bg(c.theme.surface).border(c.theme.border, m.stroke).clip();
-    _ = card.interact(.{ .name = name, .focusable = false, .preserve_focus = true, .cursor = .arrow });
+    const card_hit = card.interact(.{ .name = name, .focusable = false, .preserve_focus = true, .cursor = .arrow });
     c.node(card.index).semantic = .group;
     c.completion_owner = field.id;
     if (items.len == 0) {
@@ -110,7 +113,11 @@ pub fn draw(
         widgets.text(c, items[current].documentation, .{ .color = c.theme.muted, .wrap = true });
     }
     const list = list_mod.virtualListReveal(c, "suggestion-list", items.len, row_h, height, reveal);
-    defer list.end();
+    defer list.endWithScrollbar(switch (state.scrollbar) {
+        .always => true,
+        .never => false,
+        .hover => card_hit.hovered,
+    });
     for (items[list.first..list.stop], list.first..) |item, i| {
         c.key(item.key);
         const row = widgets.div(c).wFull().h(row_h).shrink(0).px(m.gap).justifyCenter().rounded(c.theme.radius).clip();
@@ -120,12 +127,20 @@ pub fn draw(
         if (i == current or hit.hovered) _ = row.bg(c.theme.surface_hover);
         const line = widgets.div(c).row().wFull().itemsCenter().gap(m.gap);
         defer line.end();
+        if (state.show_kind) if (item.kind) |kind| {
+            if (kind > 0 and kind <= kind_symbols.len) widgets.text(c, kind_symbols[kind - 1], .{ .color = c.theme.accent });
+        };
         widgets.text(c, item.label, .{ .truncate = true });
-        if (item.detail.len != 0) widgets.text(c, item.detail, .{ .color = c.theme.muted, .truncate = true });
+        if (item.detail.len != 0) {
+            if (state.detail_right) widgets.spacer(c);
+            widgets.text(c, item.detail, .{ .color = c.theme.muted, .truncate = true });
+        }
         if (hit.clicked) return i;
     }
     return null;
 }
+
+const kind_symbols = [_][]const u8{ "≡", "ƒ", "ƒ", "⊕", "·", "𝑥", "◇", "◇", "▦", "·", "·", "≔", "≡", "⌘", "≡", "●", "▤", "▰", "·", "◆", "≔", "◇", "⚡", "±", "𝑇" };
 
 fn identity(item: Item) u64 {
     return std.hash.Wyhash.hash(0, item.key);

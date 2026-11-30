@@ -14,7 +14,7 @@ pub const Merge = struct {
     languages: std.ArrayList(E.Override) = .empty,
 
     pub fn apply(self: *Merge, arena: Allocator, root: Value) Error!void {
-        try read(&self.global, root, .global);
+        try read(arena, &self.global, root, .global);
         const languages = json.field(root, "languages") orelse return;
         if (languages == .null) return;
         if (languages != .object) return error.InvalidSettings;
@@ -28,7 +28,7 @@ pub const Merge = struct {
                 try self.languages.append(arena, .{ .name = try arena.dupe(u8, entry.key_ptr.*) });
                 break :blk &self.languages.items[self.languages.items.len - 1];
             };
-            try read(&slot.values, entry.value_ptr.*, .language);
+            try read(arena, &slot.values, entry.value_ptr.*, .language);
         }
     }
 
@@ -37,10 +37,10 @@ pub const Merge = struct {
     }
 };
 
-fn read(out: *[E.count]?E.Value, root: Value, scope: E.Scope) Error!void {
+fn read(arena: Allocator, out: *[E.count]?E.Value, root: Value, scope: E.Scope) Error!void {
     inline for (E.fields, 0..) |f, i| {
         if (scope == .global or f.scope == .language) {
-            if (try lookup(root, f.path)) |raw| out[i] = try decode(@fromBackingInt(i), raw);
+            if (try lookup(root, f.path)) |raw| out[i] = try decode(arena, @fromBackingInt(i), raw);
         }
     }
 }
@@ -67,11 +67,28 @@ fn lookup(root: Value, comptime path: []const u8) Error!?Value {
     return current;
 }
 
-fn decode(comptime id: E.Id, raw: Value) Error!?E.Value {
+fn decode(arena: Allocator, comptime id: E.Id, raw: Value) Error!?E.Value {
     if (raw == .null) return null;
     const f = comptime E.field(id);
     switch (f.kind) {
-        .json => return null,
+        .json => switch (id) {
+            .wrap_guides => {
+                if (raw != .array or raw.array.items.len > 32) return error.InvalidSettings;
+                var columns: [32]u16 = undefined;
+                for (columns[0..raw.array.items.len], raw.array.items) |*column, cell| {
+                    if (cell != .integer or cell.integer <= 0 or cell.integer > 4096) return error.InvalidSettings;
+                    column.* = @intCast(cell.integer);
+                }
+                return .{ .columns = try arena.dupe(u16, columns[0..raw.array.items.len]) };
+            },
+            .whitespace_map_space, .whitespace_map_tab => {
+                if (raw != .string or raw.string.len == 0 or raw.string.len > 4 or
+                    raw.string[0] <= ' ' or raw.string[0] == 0x7f or
+                    (std.unicode.utf8CountCodepoints(raw.string) catch 0) != 1) return error.InvalidSettings;
+                return .{ .glyph = raw.string };
+            },
+            else => return null,
+        },
         .toggle => return if (raw == .bool) .{ .flag = raw.bool } else error.InvalidSettings,
         .number => |n| {
             const value: f32 = switch (raw) {
@@ -122,13 +139,17 @@ test "editor settings merge global values, variant payloads and language overrid
         \\{"tab_size": 2, "autosave": {"after_delay": {"milliseconds": 500}},
         \\ "gutter": {"line_numbers": false, "git_gutter_width": {"custom": 5}},
         \\ "soft_wrap": "preferred_line_length", "scrollbar": {"show": "never"},
-        \\ "languages": {"Zig": {"tab_size": 8, "hard_tabs": true, "scrollbar": {"show": "always"}}}}
+        \\ "wrap_guides": [72], "whitespace_map": {"space":"·"},
+        \\ "languages": {"Zig": {"tab_size": 8, "hard_tabs": true, "wrap_guides": [80,120], "scrollbar": {"show": "always"}}}}
     ));
     try merge.apply(a, try json.parse(a, a, "{\"languages\":{\"Zig\":{\"hard_tabs\":false}}}"));
     const s = merge.finish();
     try t.expectEqual(@as(f32, 8), s.number(.tab_size, "Zig"));
     try t.expectEqual(@as(f32, 2), s.number(.tab_size, "Rust"));
     try t.expect(!s.flag(.hard_tabs, "Zig"));
+    try t.expectEqualSlices(u16, &.{ 80, 120 }, s.get(.wrap_guides, "Zig").?.columns);
+    try t.expectEqualSlices(u16, &.{72}, s.get(.wrap_guides, "Rust").?.columns);
+    try t.expectEqualStrings("·", s.get(.whitespace_map_space, "Zig").?.glyph);
     try t.expectEqual(E.Autosave.after_delay, s.choice(E.Autosave, .autosave, null));
     try t.expectEqual(@as(f32, 500), s.number(.autosave_delay, null));
     try t.expectEqual(@as(f32, 5), s.number(.git_gutter_custom_width, null));

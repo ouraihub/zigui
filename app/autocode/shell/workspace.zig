@@ -408,7 +408,7 @@ pub const Workspace = struct {
                 const overlay_state = c.useState(struct { hover: assist.State = .{}, suggestions: completion.State = .{}, actions: actions.State = .{} }, overlays.id());
                 const hover = &overlay_state.hover;
                 const suggestions = &overlay_state.suggestions;
-                completion.draw(suggestions, c, lang, reply, edit, &self.editor_settings, self.language_name, service);
+                completion.draw(suggestions, c, lang, reply, edit, &self.editor_settings, self.language_name, service, self.system_auto_hide_scrollbars);
                 if (!self.edit_private) {
                     hover.draw(c, lang, reply, edit, &self.editor_settings, service, if (suggestions.accepted) suggestions.active_caret else null);
                     if (self.editor_settings.flag(.toolbar_code_actions, null))

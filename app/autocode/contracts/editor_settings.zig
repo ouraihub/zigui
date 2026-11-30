@@ -25,6 +25,8 @@ pub const ShowWhitespace = data.ShowWhitespace;
 pub const IndentGuideColoring = data.IndentGuideColoring;
 pub const IndentGuideBackground = data.IndentGuideBackground;
 pub const WordsCompletion = data.WordsCompletion;
+pub const DetailAlignment = data.DetailAlignment;
+pub const ItemKind = data.ItemKind;
 pub const FormatOnSave = data.FormatOnSave;
 pub const CodeLens = data.CodeLens;
 pub const DocumentColors = data.DocumentColors;
@@ -35,7 +37,7 @@ pub const Choice = struct { json: []const u8, title: Title };
 pub const Number = struct { min: f32, max: f32, step: f32, integer: bool };
 /// `json` fields are edited in settings.json only, as in the reference.
 pub const Kind = union(enum) { toggle, choice: []const Choice, number: Number, json };
-pub const Value = union(enum) { flag: bool, choice: u8, number: f32 };
+pub const Value = union(enum) { flag: bool, choice: u8, number: f32, glyph: []const u8, columns: []const u16 };
 pub const Scope = enum { global, language };
 /// Shown only while the parent choice field has this value (variant payloads).
 pub const When = struct { id: Id, choice: u8 };
@@ -82,6 +84,8 @@ pub const available: std.EnumSet(Id) = .initMany(&.{
     .minimap_current_line_highlight,   .minimap_max_width_columns,          .toolbar_breadcrumbs,                 .toolbar_quick_actions,
     .toolbar_selections_menu,          .diff_view_style,                    .minimum_split_diff_width,            .word_diff_enabled,
     .image_viewer_unit,                .open_markdown_in_preview,           .excerpt_context_lines,               .expand_excerpt_lines,
+    .completion_menu_scrollbar,        .completion_detail_alignment,        .completion_menu_item_kind,           .wrap_guides,
+    .whitespace_map_space,             .whitespace_map_tab,
 });
 
 /// A null value clears the setting at its scope so it inherits again.

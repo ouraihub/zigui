@@ -21,10 +21,18 @@ pub const ScrollArea = struct {
 
     /// Close the content and its sibling scrollbar. Call once after emitting the children.
     pub fn end(area: ScrollArea) void {
+        area.endWithScrollbar(true);
+    }
+
+    pub fn endWithScrollbar(area: ScrollArea, show: bool) void {
         const c = area.viewport.c;
         const state = c.useState(context.ScrollState, area.viewport.id());
         area.viewport.end();
         defer area.row.end();
+        if (!show and (state.thumb == 0 or c.active != state.thumb)) {
+            state.thumb = 0;
+            return;
+        }
         const m = c.theme.controls;
         const track = div(c).size(m.gap, area.height);
         c.node(track.index).name = "Scroll track";
@@ -90,6 +98,10 @@ pub const VirtualList = struct {
 
     /// Emits the spacer below the last visible row and closes the list.
     pub fn end(list: VirtualList) void {
+        list.endWithScrollbar(true);
+    }
+
+    pub fn endWithScrollbar(list: VirtualList, show: bool) void {
         const c = list.area.viewport.c;
         // Rows are direct children of the viewport, between its generated spacers.
         if (list.first_row != 0 and list.first_row < c.nodes.items.len) {
@@ -100,7 +112,7 @@ pub const VirtualList = struct {
             }
         }
         if (list.remaining > 0) div(list.area.viewport.c).h(list.remaining).end();
-        list.area.end();
+        list.area.endWithScrollbar(show);
     }
 };
 

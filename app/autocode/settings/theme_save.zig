@@ -242,6 +242,7 @@ pub fn patchEditor(arena: Allocator, source: []const u8, change: contract.editor
             .flag => |b| if (b) "true" else "false",
             .choice => |i| try std.json.Stringify.valueAlloc(arena, f.kind.choice[i].json, .{}),
             .number => |n| try std.fmt.allocPrint(arena, "{d}", .{n}),
+            .glyph, .columns => return error.InvalidSettings, // Edited through JSONC, not the scalar controls.
         },
     };
     return patchMember(arena, source, normalized, path.items, encoded);

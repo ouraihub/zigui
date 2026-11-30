@@ -116,6 +116,8 @@ pub fn project(arena: std.mem.Allocator, opts: *Options, prefs: ?settings.Editor
             .background = editor.choice(E.IndentGuideBackground, .indent_guides_background_coloring, lang) == .indent_aware,
         } else null,
         .whitespace = @fromBackingInt(@intCast(@backingInt(editor.choice(E.ShowWhitespace, .show_whitespaces, lang)))),
+        .space_marker = if (editor.get(.whitespace_map_space, lang)) |v| v.glyph else null,
+        .tab_marker = if (editor.get(.whitespace_map_tab, lang)) |v| v.glyph else null,
         .brackets = editor.flag(.colorize_brackets, lang),
         .tab_size = opts.indent.?.tab_size,
     };
@@ -135,6 +137,7 @@ pub fn project(arena: std.mem.Allocator, opts: *Options, prefs: ?settings.Editor
         .minimum_contrast_for_highlights = p.minimum_contrast_for_highlights,
         .wrap_guides = p.wrap_guides,
     };
+    if (editor.get(.wrap_guides, lang)) |guides| opts.appearance.wrap_guides = guides.columns;
     opts.appearance.show_wrap_guides = editor.flag(.show_wrap_guides, lang);
     if (opts.appearance.show_wrap_guides) if (opts.wrap_column) |column| {
         const guides = opts.appearance.wrap_guides;
