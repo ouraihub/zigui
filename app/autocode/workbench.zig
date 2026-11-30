@@ -108,6 +108,7 @@ pub const Workbench = struct {
         if (self.terminal) |terminal| {
             const pane = self.shell.terminal.?;
             const state = terminal.snapshot(self.terminal_buffer.?);
+            terminal_host.updateBell(self, pane.screen, state.screen);
             pane.screen = state.screen;
             if (pane.status != .starting) pane.status = if (state.running) .running else .exited;
         }

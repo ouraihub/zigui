@@ -52,11 +52,13 @@ pub const Key = enum {
     character,
 };
 
-pub const Mods = packed struct(u4) {
+pub const Mods = packed struct(u5) {
     shift: bool = false,
     ctrl: bool = false,
     alt: bool = false,
     super: bool = false,
+    /// Windows Right Alt with the synthetic Control modifier used for text entry.
+    alt_gr: bool = false,
 };
 
 pub const KeyEvent = struct {
@@ -68,6 +70,13 @@ pub const KeyEvent = struct {
 
 pub const max_keys = 16;
 pub const max_text = 256;
+pub const wheel_points_per_notch: f32 = 48;
+
+pub const SecondaryButton = enum { middle, right };
+pub const SecondaryButtons = packed struct(u2) {
+    middle: bool = false,
+    right: bool = false,
+};
 
 /// Marked text belongs to one focused field and persists until replaced or ended.
 pub const Preedit = struct {
@@ -79,6 +88,10 @@ pub const Preedit = struct {
 
 pub const Input = struct {
     pointer: types.Point = .{ .x = -1, .y = -1 },
+    pointer_mods: Mods = .{},
+    secondary_down: SecondaryButtons = .{},
+    secondary_pressed: ?SecondaryButton = null,
+    secondary_released: ?SecondaryButton = null,
     /// The primary button is held now.
     pointer_down: bool = false,
     /// The primary button went down / up since the last frame.
@@ -123,6 +136,7 @@ pub const Input = struct {
 
     pub fn hasEvents(in: *const Input) bool {
         return in.pressed or in.released or in.keys_len > 0 or in.text().len > 0 or
+            in.secondary_pressed != null or in.secondary_released != null or
             in.wheel.x != 0 or in.wheel.y != 0;
     }
 
@@ -130,6 +144,8 @@ pub const Input = struct {
         in.pressed = false;
         in.released = false;
         in.ctrl_down = false;
+        in.secondary_pressed = null;
+        in.secondary_released = null;
         in.keys_len = 0;
         in.text_len = 0;
         in.ime_commit = null;

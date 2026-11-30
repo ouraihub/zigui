@@ -361,12 +361,12 @@ test "settings use both entries and keep the workbench and focus intact" {
     try tester.click("管理");
     try tester.click("设置…");
     try t.expectEqual(panel, try tester.find("设置"));
-    const bottom_was_open = shell.bottom.open;
+    const terminal_was_open = shell.terminalOpen();
     const behind = try tester.find("终端");
     try t.expect(!panel.contains(behind.center()));
     tester.clickAt(behind.center());
     try t.expect(!shell.preferences.open);
-    try t.expectEqual(bottom_was_open, shell.bottom.open);
+    try t.expectEqual(terminal_was_open, shell.terminalOpen());
     try expectFocus(&tester, "管理");
 }
 

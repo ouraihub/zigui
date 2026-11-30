@@ -4,12 +4,25 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
-pub const Weight = enum(u16) { regular = 400, medium = 500, semibold = 600, bold = 700 };
+/// CSS font weights. Named values cover common weights; any value in 100..900 is valid.
+pub const Weight = enum(u16) {
+    regular = 400,
+    medium = 500,
+    semibold = 600,
+    bold = 700,
+    _,
+};
+
+pub const Feature = struct {
+    tag: [4]u8,
+    value: u32,
+};
 
 /// Font selection borrowed for the call or frame. Missing glyphs use fallbacks in order.
 pub const Font = struct {
     family: ?[]const u8 = null,
     fallbacks: []const []const u8 = &.{},
+    features: []const Feature = &.{},
 };
 
 pub const TextStyle = struct {

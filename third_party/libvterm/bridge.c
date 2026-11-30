@@ -44,14 +44,33 @@ static int clear_history(void *user)
   return cb->clear(cb->user);
 }
 
+static int set_term_prop(VTermProp prop, VTermValue *value, void *user)
+{
+  ZigVtHistoryCallbacks *cb = user;
+  if(prop == VTERM_PROP_TITLE) {
+    VTermStringFragment fragment = value->string;
+    cb->title(fragment.str, fragment.len, fragment.initial, fragment.final, cb->user);
+  }
+  return 1;
+}
+
+static int bell(void *user)
+{
+  ZigVtHistoryCallbacks *cb = user;
+  cb->bell(cb->user);
+  return 1;
+}
+
 void zig_vt_setup(VTermScreen *screen, ZigVtHistoryCallbacks *callbacks)
 {
   static const VTermScreenCallbacks screen_callbacks = {
     .sb_pushline = push_line,
     .sb_popline = pop_line,
     .sb_clear = clear_history,
+    .settermprop = set_term_prop,
+    .bell = bell,
   };
-  /* Deliberately no title, bell, host action, or OSC 52 selection callbacks. */
+  /* Metadata only. No host action or OSC 52 selection callbacks. */
   vterm_screen_set_callbacks(screen, &screen_callbacks, callbacks);
   vterm_screen_enable_altscreen(screen, 1);
   vterm_screen_enable_reflow(screen, true);
@@ -65,6 +84,10 @@ void zig_vt_view(const VTerm *vt, ZigVtView *view)
   view->shape = state->mode.cursor_shape;
   view->visible = state->mode.cursor_visible;
   view->alternate = state->mode.alt_screen;
+  view->blink = state->mode.cursor_blink;
+  view->mouse_reporting = state->mouse_flags != 0;
+  view->mouse_pos = (VTermPos){.row = state->mouse_row, .col = state->mouse_col};
+  view->mouse_buttons = state->mouse_buttons;
 }
 
 static uint32_t color(const VTermScreen *screen, VTermColor c)
@@ -102,23 +125,22 @@ void zig_vt_get_cell(const VTermScreen *screen, VTermPos pos, ZigVtCell *out)
     export_cell(screen, &cell, false, out);
 }
 
-void *zig_vt_alloc_history(size_t cells)
+void *zig_vt_alloc_line(int cols)
 {
-  return malloc(sizeof(VTermScreenCell) * cells);
+  return malloc(sizeof(VTermScreenCell) * cols);
 }
 
-void zig_vt_store_line(const VTerm *vt, void *history, size_t offset, int cols, const void *cells)
+void zig_vt_store_line(const VTerm *vt, void *line, int cols, const void *cells)
 {
-  VTermScreenCell *dest = (VTermScreenCell *)history + offset;
+  VTermScreenCell *dest = line;
   memcpy(dest, cells, cols * sizeof(*dest));
   for(int i = 0; i < cols; i++)
     dest[i].attrs.reverse ^= vt->state->mode.screen;
 }
 
-void zig_vt_restore_line(const VTerm *vt, const void *history, size_t offset,
-                         int stored_cols, int cols, void *cells)
+void zig_vt_restore_line(const VTerm *vt, const void *line, int stored_cols, int cols, void *cells)
 {
-  const VTermScreenCell *src = (const VTermScreenCell *)history + offset;
+  const VTermScreenCell *src = line;
   VTermScreenCell *dest = cells;
   int copy = stored_cols < cols ? stored_cols : cols;
   memcpy(dest, src, copy * sizeof(*dest));
@@ -136,9 +158,21 @@ void zig_vt_restore_line(const VTerm *vt, const void *history, size_t offset,
   }
 }
 
-void zig_vt_history_cell(const VTerm *vt, const VTermScreen *screen, const void *history,
-                         size_t offset, ZigVtCell *out)
+void zig_vt_history_cell(const VTerm *vt, const VTermScreen *screen, const void *line,
+                         size_t col, ZigVtCell *out)
 {
-  const VTermScreenCell *cells = history;
-  export_cell(screen, &cells[offset], vt->state->mode.screen, out);
+  const VTermScreenCell *cells = line;
+  export_cell(screen, &cells[col], vt->state->mode.screen, out);
+}
+
+void zig_vt_mouse_position(VTerm *vt, int row, int col)
+{
+  vt->state->mouse_row = row;
+  vt->state->mouse_col = col;
+}
+
+void zig_vt_mouse_restore(VTerm *vt, int row, int col, int buttons)
+{
+  zig_vt_mouse_position(vt, row, col);
+  vt->state->mouse_buttons = buttons;
 }

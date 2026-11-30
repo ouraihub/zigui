@@ -4,16 +4,60 @@ const base = @import("zigui_base");
 const Workbench = @import("workbench.zig").Workbench;
 const Terminal = @import("platform/windows/terminal.zig").Terminal;
 const vt = @import("autocode_terminal_contract");
+const native = @import("platform/windows/terminal_win32.zig");
+const links = @import("platform/windows/links.zig");
+
+/// Coalesce output bells in one snapshot. Disabled bells are never replayed.
+pub fn updateBell(self: *const Workbench, before: vt.Screen, after: vt.Screen) void {
+    if (!self.terminal_fixture and self.config.terminal.bell == .system and
+        before.bell_count != after.bell_count)
+        native.systemBell();
+}
+
+fn safeLink(url: []const u8) bool {
+    for (url) |byte| if (byte <= ' ' or byte >= 0x7f or byte == '\\' or byte == '"') return false;
+    const uri = std.Uri.parse(url) catch return false;
+    const host = (uri.host orelse return false).percent_encoded;
+    if (uri.user != null or uri.port == 0 or
+        (!std.ascii.eqlIgnoreCase(uri.scheme, "https") and !std.ascii.eqlIgnoreCase(uri.scheme, "http"))) return false;
+    const authority_end = std.mem.findAnyPos(u8, url, uri.scheme.len + 3, "/?#") orelse url.len;
+    const suffix = url[uri.scheme.len + 3 + host.len .. authority_end];
+    if (suffix.len != 0) {
+        if (suffix[0] != ':' or uri.port == null) return false;
+        for (suffix[1..]) |byte| if (!std.ascii.isDigit(byte)) return false;
+    }
+    if (host[0] == '[') {
+        _ = std.Io.net.Ip6Address.parse(host[1 .. host.len - 1], 0) catch return false;
+    } else {
+        std.Io.net.HostName.validate(host) catch return false;
+    }
+    return true;
+}
+
+test "terminal only accepts explicit web URLs for opening" {
+    const t = std.testing;
+    for ([_][]const u8{ "https://example.org/index?q=a%20b#part", "HTTP://localhost:8080/", "http://[::1]:8080/" }) |url|
+        try t.expect(safeLink(url));
+    for ([_][]const u8{
+        "",                         "example.org",                      "//example.org",                  "file://example.org/share", "javascript:alert(1)",     "ms-settings:windowsupdate",
+        "https:example.org",        "https:///example.org",             "https://example.org@evil.test/", "https://%2f%2fhost.test",  "https://[::1]extra/",     "https://example.org:+80/",
+        "https://example.org:8_0/", "https://example.org/\x00file.exe", "https://example.org/\r\n",       "https://example.org\\x",   "https://example.org/\"x",
+    }) |url| try t.expect(!safeLink(url));
+}
 
 /// Consumes pending UI intents without restarting an existing session on hide/show.
 pub fn applyIntents(self: *Workbench) void {
     const pane = self.shell.terminal orelse return;
+    defer pane.link = null;
+    defer pane.request_count = 0;
+    defer pane.scroll = 0;
     if (pane.status == .starting) {
         pane.shell_name = "cmd.exe";
         if (self.terminal) |terminal| terminal.deinit();
         self.terminal = null;
         pane.screen = .{};
         pane.send_failed = false;
+        pane.resetInteraction();
         self.terminal = start(self) catch {
             pane.status = .failed;
             self.log.err("app.terminal.start_failed", .{ .code = base.Code.unavailable });
@@ -24,10 +68,16 @@ pub fn applyIntents(self: *Workbench) void {
         pane.status = .running;
         self.window.waker().wake();
     }
-    defer pane.request_count = 0;
-    defer pane.scroll = 0;
     const terminal = self.terminal orelse return;
-    if (self.shell.bottom.open and pane.status == .running) terminal.resize(pane.size);
+    // Only the pane's explicit link gesture queues a URL; screen output cannot open one.
+    if (!self.terminal_fixture) if (pane.link) |url| {
+        if (safeLink(url)) links.open(self.allocator, url) catch {
+            self.log.warn("app.terminal.open_link_failed", .{});
+        };
+    };
+    terminal.setPrefs(self.config.terminal);
+    // The pane only measures during layout; resize ignores an unchanged size.
+    if (pane.status == .running) terminal.resize(pane.size);
     if (pane.scroll != 0) terminal.scroll(pane.scroll);
     if (pane.request_count == 0) return;
     pane.send_failed = false;
@@ -63,6 +113,7 @@ fn start(self: *Workbench) !*Terminal {
         self.selected,
         self.agent_home,
     );
+    const venv = if (self.terminal_fixture) null else try detectVenv(scratch.allocator(), self.io, cwd, prefs.detect_venv);
     return Terminal.start(self.allocator, self.io, .{
         .cwd = cwd,
         .size = self.shell.terminal.?.size,
@@ -70,10 +121,39 @@ fn start(self: *Workbench) !*Terminal {
         .shell = if (self.terminal_fixture) .{ .program = .{ .program = "cmd" } } else prefs.shell,
         .env = if (self.terminal_fixture) &.{} else prefs.env,
         .base_env = self.terminal_env,
+        .prefs = prefs,
+        .venv = venv,
     }, self.window.waker());
 }
 
-const Directory = @import("autocode_settings").Terminal.Directory;
+/// Only inspect metadata; the child starts the resolved shell, not an activation script.
+fn detectVenv(a: std.mem.Allocator, io: std.Io, cwd: ?[]const u8, directories: ?[]const []const u8) !?[]const u8 {
+    const candidates = directories orelse return null;
+    const root = cwd orelse return null;
+    // A semicolon cannot be represented as part of a Windows PATH entry.
+    if (!std.fs.path.isAbsoluteWindows(root) or std.mem.findAny(u8, root, "\x00;\"") != null) return null;
+    const dir = std.Io.Dir.openDirAbsolute(io, root, .{}) catch return null;
+    defer dir.close(io);
+    for (candidates) |name| {
+        if (std.mem.findAny(u8, name, "\x00:;\"") != null) continue;
+        var parts = std.mem.splitAny(u8, name, "/\\");
+        while (parts.next()) |part| {
+            // Reject rooted paths, traversal, and Win32 trailing-dot/space aliases.
+            if (part.len == 0 or part[part.len - 1] == '.' or part[part.len - 1] == ' ') break;
+        } else {
+            const candidate = dir.openDir(io, name, .{}) catch continue;
+            defer candidate.close(io);
+            const config = candidate.statFile(io, "pyvenv.cfg", .{}) catch continue;
+            if (config.kind != .file) continue;
+            const python = candidate.statFile(io, "Scripts\\python.exe", .{}) catch continue;
+            if (python.kind != .file) continue;
+            return try std.fs.path.join(a, &.{ root, name });
+        }
+    }
+    return null;
+}
+
+const Directory = @import("autocode_settings_contract").Terminal.Directory;
 
 fn workingDirectory(
     a: std.mem.Allocator,
@@ -127,4 +207,34 @@ test "terminal directory resolves the file parent and falls back for invalid pat
     try t.expectEqualStrings(root, (try workingDirectory(a, t.io, .current_file_directory, root, "gone/main.zig", null)).?);
     try t.expectEqualStrings(src, (try workingDirectory(a, t.io, .{ .always = "~/src" }, null, null, root)).?);
     try t.expectEqualStrings(root, (try workingDirectory(a, t.io, .{ .always = "~/gone" }, null, null, root)).?);
+}
+
+test "terminal detects a Windows venv in the resolved directory without running it" {
+    if (@import("builtin").os.tag != .windows) return error.SkipZigTest;
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(t.io, "src/.env/Scripts/python.exe");
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "src/.env/pyvenv.cfg", .data = "home = C:\\Python\n" });
+    try tmp.dir.createDirPath(t.io, "src/env/Scripts");
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "src/env/Scripts/python.exe", .data = "not executable" });
+    try tmp.dir.createDirPath(t.io, "src/.venv/Scripts");
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "src/.venv/pyvenv.cfg", .data = "home = C:\\Python\n" });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "src/.venv/Scripts/python.exe", .data = "not executable" });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "src/.venv/Scripts/activate.bat", .data = "@exit /b 1\r\n" });
+
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const root = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    const cwd = try workingDirectory(a, t.io, .current_file_directory, root, "src/main.py", null);
+    const expected = try std.fs.path.join(a, &.{ cwd.?, ".venv" });
+    const defaults = @import("autocode_settings_contract").Terminal.venv_directories;
+    try t.expectEqualStrings(expected, (try detectVenv(a, t.io, cwd, defaults)).?);
+    try t.expectEqualStrings(expected, (try detectVenv(a, t.io, root, &.{"src\\.venv"})).?);
+    try t.expectEqual(@as(?[]const u8, null), try detectVenv(a, t.io, cwd, null));
+    try t.expectEqual(@as(?[]const u8, null), try detectVenv(a, t.io, cwd, &.{}));
+    try t.expectEqual(@as(?[]const u8, null), try detectVenv(a, t.io, cwd, &.{ ".env", "env" }));
+    try t.expectEqual(@as(?[]const u8, null), try detectVenv(a, t.io, cwd, &.{ "..\\src\\.venv", expected }));
+    try t.expectEqual(@as(?[]const u8, null), try detectVenv(a, t.io, root, defaults));
 }

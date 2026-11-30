@@ -35,7 +35,25 @@ pub const Title = struct {
     }
 };
 
-pub const Content = enum { unavailable, appearance, language, theme, keymap, agent_chat, partners, services, terminal, terminal_environment, terminal_font };
+pub const Content = enum {
+    unavailable,
+    appearance,
+    language,
+    theme,
+    keymap,
+    agent_chat,
+    partners,
+    services,
+    terminal,
+    terminal_environment,
+    terminal_font,
+    terminal_display,
+    terminal_behavior,
+    terminal_layout,
+    terminal_advanced,
+    terminal_toolbar,
+    terminal_scrollbar,
+};
 
 const Topic = struct {
     title: Title,
@@ -135,18 +153,18 @@ const categories = std.EnumArray(Section, Category).init(.{
     } },
     .debugger = .{ .title = title("Debugger", "调试器"), .topics = &.{topic("General", "常规")} },
     .terminal = .{ .title = title("Terminal", "终端"), .content = .terminal, .topics = &.{
-        .{ .title = title("Environment", "环境"), .content = .terminal_environment, .terms = title("Shell System Default cmd PowerShell working directory environment variables JSON", "Shell 跟随系统 系统默认 工作目录 环境变量 JSON") },
+        .{ .title = title("Environment", "环境"), .content = .terminal_environment, .terms = title("Shell System Default cmd PowerShell working directory environment variables detect virtual environment JSON", "Shell 跟随系统 系统默认 工作目录 环境变量 检测虚拟环境 JSON") },
         .{
             .title = title("Font", "字体"),
             .content = .terminal_font,
-            .terms = title("font size family fallback reset", "字号 字体族 后备字体 重置"),
+            .terms = title("font size family fallback weight font features reset", "字号 字体族 后备字体 字重 字体特性 重置"),
         },
-        topic("Display Settings", "显示设置"),
-        topic("Behavior Settings", "行为设置"),
-        topic("Layout Settings", "布局设置"),
-        topic("Advanced Settings", "高级设置"),
-        topic("Toolbar", "工具栏"),
-        topic("Scrollbar", "滚动条"),
+        .{ .title = title("Display Settings", "显示设置"), .content = .terminal_display, .terms = title("line height cursor shape blinking alternate scroll minimum contrast", "行高 光标形状 光标闪烁 备用滚动 最低对比度") },
+        .{ .title = title("Behavior Settings", "行为设置"), .content = .terminal_behavior, .terms = title("option alt meta copy on select selection open links mouse mode bell", "Option Alt Meta 选中即复制 选区 鼠标模式 链接 响铃") },
+        .{ .title = title("Layout Settings", "布局设置"), .content = .terminal_layout, .terms = title("default width default height dock position", "默认宽度 默认高度 停靠位置") },
+        .{ .title = title("Advanced Settings", "高级设置"), .content = .terminal_advanced, .terms = title("max scroll history lines scroll multiplier", "最大回滚历史行数 滚动倍数") },
+        .{ .title = title("Toolbar", "工具栏"), .content = .terminal_toolbar, .terms = title("breadcrumbs", "面包屑导航") },
+        .{ .title = title("Scrollbar", "滚动条"), .content = .terminal_scrollbar, .terms = title("show scrollbar", "显示滚动条") },
     } },
     .version_control = .{ .title = title("Version Control", "版本控制"), .topics = &.{
         topic("Git Integration", "Git 集成"),

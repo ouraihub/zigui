@@ -191,6 +191,17 @@ pub const Com = extern struct {
         ));
         return out orelse error.DirectWrite;
     }
+    pub fn createTypography(f: *Com) Error!*Com {
+        const F = *const fn (*Com, *?*Com) callconv(.winapi) HRESULT;
+        var out: ?*Com = null;
+        try check(f.slot(16, F)(f, &out));
+        return out orelse error.DirectWrite;
+    }
+
+    pub fn addFontFeature(t: *Com, tag: u32, value: u32) Error!void {
+        const F = *const fn (*Com, extern struct { name_tag: u32, parameter: u32 }) callconv(.winapi) HRESULT;
+        try check(t.slot(3, F)(t, .{ .name_tag = tag, .parameter = value }));
+    }
 
     pub fn createTextLayout(f: *Com, str: []const u16, format: *Com, w: f32, h: f32) Error!*Com {
         const F = *const fn (
@@ -324,6 +335,10 @@ pub const Com = extern struct {
     pub fn setLineSpacing(t: *Com, method: u32, spacing: f32, baseline: f32) Error!void {
         const F = *const fn (*Com, u32, f32, f32) callconv(.winapi) HRESULT;
         try check(t.slot(10, F)(t, method, spacing, baseline));
+    }
+    pub fn setTypography(l: *Com, typography: *Com, length: u32) Error!void {
+        const F = *const fn (*Com, *Com, extern struct { start_position: u32, length: u32 }) callconv(.winapi) HRESULT;
+        try check(l.slot(40, F)(l, typography, .{ .start_position = 0, .length = length }));
     }
 
     // IDWriteTextLayout

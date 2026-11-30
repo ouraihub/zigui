@@ -248,6 +248,108 @@ test "terminal opens on demand, focuses commands and hides without losing the se
     try t.expect(!tester.has("Terminal panel"));
 }
 
+test "terminal docking preserves independent panes and live resize preferences" {
+    const gpa = t.allocator;
+    var chat = shell_module.Conversation.init(gpa);
+    defer chat.deinit();
+    var terminal: shell_module.TerminalPane = .{ .status = .running };
+    var shell: Shell = .{ .locale = .en, .right = .{ .extent = 248 } };
+    defer shell.deinit(gpa);
+    shell.showConversationWorkspace(&chat, &terminal);
+    shell.showProjectSidebar();
+    var prefs = terminal.prefs;
+    prefs.dock = .left;
+    prefs.default_width = 300;
+    prefs.default_height = 200;
+    shell.setTerminalPreferences(prefs);
+    var tester = try ui.Tester.init(gpa, .{ .size = .{ .w = 1440, .h = 800 } });
+    defer tester.deinit();
+    const view = ui.View.init(&shell, Shell.view);
+    tester.frame(view);
+    const files = try tester.find("Files");
+    const session = try tester.find("Session");
+    try tester.click("Terminal");
+    try expectFocus(&tester, "Terminal screen");
+    const left = try tester.find("Terminal panel");
+    try t.expect(left.x >= files.x + files.w);
+    try t.expectEqual(@as(f32, 300), left.w);
+    try t.expectEqual(files.h, left.h);
+    const side_rows = terminal.size.rows;
+    try tester.click("Resize left terminal");
+    tester.key(.right, .{});
+    const resized = try tester.find("Terminal panel");
+    try t.expectEqual(@as(f32, 316), resized.w);
+    try tester.click("Hide terminal panel");
+    try t.expect(!tester.has("Terminal panel"));
+    try expectFocus(&tester, "Write a message…");
+    try tester.click("Terminal");
+    try t.expectEqual(resized, try tester.find("Terminal panel"));
+    try expectFocus(&tester, "Terminal screen");
+
+    prefs.dock = .bottom;
+    shell.setTerminalPreferences(prefs);
+    tester.frame(view);
+    try expectFocus(&tester, "Terminal screen");
+    const bottom = try tester.find("Terminal panel");
+    try t.expectEqual(@as(f32, 200), bottom.h);
+    try t.expectEqual(files.y + files.h, bottom.y + bottom.h);
+    try t.expect(terminal.size.rows < side_rows);
+    try tester.click("Resize bottom terminal");
+    tester.key(.up, .{});
+    try t.expectEqual(@as(f32, 216), (try tester.find("Terminal panel")).h);
+
+    prefs.dock = .right;
+    prefs.default_height = 245;
+    shell.setTerminalPreferences(prefs);
+    tester.frame(view);
+    const right = try tester.find("Terminal panel");
+    try t.expect(right.x > left.x);
+    try t.expect(right.x + right.w <= session.x);
+    try t.expectEqual(@as(f32, 300), right.w);
+    try t.expectEqual(files, try tester.find("Files"));
+    try t.expectEqual(session, try tester.find("Session"));
+    try tester.click("Resize right terminal");
+    tester.key(.left, .{});
+    try t.expectEqual(@as(f32, 316), (try tester.find("Terminal panel")).w);
+
+    prefs.dock = .left;
+    shell.setTerminalPreferences(prefs);
+    tester.frame(view);
+    try t.expectEqual(resized, try tester.find("Terminal panel"));
+    tester.ctx.size.w = 480;
+    tester.frame(view);
+    const constrained = try tester.find("Terminal panel");
+    try t.expect(constrained.w >= 112 and constrained.w < resized.w);
+    try t.expect(constrained.x + constrained.w + 240 <= tester.ctx.size.w);
+    tester.ctx.size = .{ .w = 320, .h = 220 };
+    tester.frame(view);
+    try t.expect(!tester.has("Terminal panel"));
+    try t.expect(shell.terminalOpen());
+    tester.ctx.size = .{ .w = 1440, .h = 800 };
+    tester.frame(view);
+    try t.expectEqual(resized, try tester.find("Terminal panel"));
+    prefs.dock = .right;
+    shell.setTerminalPreferences(prefs);
+    tester.frame(view);
+    try t.expectEqual(@as(f32, 316), (try tester.find("Terminal panel")).w);
+    prefs.dock = .left;
+
+    prefs.default_width = 330;
+    shell.setTerminalPreferences(prefs);
+    tester.frame(view);
+    try t.expectEqual(@as(f32, 330), (try tester.find("Terminal panel")).w);
+    prefs.dock = .right;
+    shell.setTerminalPreferences(prefs);
+    tester.frame(view);
+    try t.expectEqual(@as(f32, 330), (try tester.find("Terminal panel")).w);
+    prefs.dock = .bottom;
+    shell.setTerminalPreferences(prefs);
+    tester.frame(view);
+    try t.expectEqual(@as(f32, 245), (try tester.find("Terminal panel")).h);
+    try t.expectEqual(.running, terminal.status);
+    try t.expectEqual(@as(u32, 0), tester.ctx.duplicates);
+}
+
 test "Markdown source and preview preserve document selection" {
     const gpa = t.allocator;
     const source = "# Notes\n\nSee [guide](https://example.test).\n\n```\nconst n = 7;\n```";

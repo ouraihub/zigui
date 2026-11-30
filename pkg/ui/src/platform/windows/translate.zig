@@ -6,8 +6,6 @@ const w = @import("win32.zig");
 const input = @import("../../input.zig");
 const types = @import("../../types.zig");
 
-pub const points_per_notch: f32 = 48;
-
 pub const Translator = struct {
     /// Physical pixels per logical point.
     scale: f32 = 1,
@@ -24,31 +22,58 @@ pub const Translator = struct {
         mods: input.Mods,
     ) bool {
         switch (msg) {
-            w.WM_MOUSEMOVE => in.pointer = t.toPoints(w.pointOf(lp)),
-            w.WM_LBUTTONDOWN => {
+            w.WM_MOUSEMOVE,
+            w.WM_LBUTTONDOWN,
+            w.WM_LBUTTONUP,
+            w.WM_RBUTTONDOWN,
+            w.WM_RBUTTONUP,
+            w.WM_MBUTTONDOWN,
+            w.WM_MBUTTONUP,
+            => {
                 in.pointer = t.toPoints(w.pointOf(lp));
-                in.pointer_down = true;
-                in.pressed = true;
-            },
-            w.WM_LBUTTONUP => {
-                in.pointer = t.toPoints(w.pointOf(lp));
-                in.pointer_down = false;
-                in.released = true;
-                in.ctrl_down = mods.ctrl;
+                in.pointer_mods = mods;
+                switch (msg) {
+                    w.WM_LBUTTONDOWN => {
+                        in.pointer_down = true;
+                        in.pressed = true;
+                    },
+                    w.WM_LBUTTONUP => {
+                        in.pointer_down = false;
+                        in.released = true;
+                        in.ctrl_down = mods.ctrl and !mods.alt_gr;
+                    },
+                    w.WM_RBUTTONDOWN, w.WM_MBUTTONDOWN => {
+                        const button: input.SecondaryButton = if (msg == w.WM_RBUTTONDOWN) .right else .middle;
+                        if (button == .right) in.secondary_down.right = true else in.secondary_down.middle = true;
+                        in.secondary_pressed = button;
+                    },
+                    w.WM_RBUTTONUP, w.WM_MBUTTONUP => {
+                        const button: input.SecondaryButton = if (msg == w.WM_RBUTTONUP) .right else .middle;
+                        if (button == .right) in.secondary_down.right = false else in.secondary_down.middle = false;
+                        in.secondary_released = button;
+                    },
+                    else => {},
+                }
             },
             w.WM_MOUSELEAVE => in.pointer = .{ .x = -1, .y = -1 },
-            w.WM_CAPTURECHANGED => if (in.pointer_down) {
+            w.WM_CAPTURECHANGED => {
                 // Capture taken away mid-press (a dialog, Alt+Tab): no click comes of it.
                 in.pointer_down = false;
+                in.secondary_down = .{};
             },
             w.WM_MOUSEWHEEL, w.WM_MOUSEHWHEEL => {
+                in.pointer_mods = mods;
                 const delta: f32 = @floatFromInt(@as(i16, @bitCast(w.hiword(wp))));
-                const pts = delta / 120 * points_per_notch;
+                const pts = delta / 120 * input.wheel_points_per_notch;
                 // Wheel up (positive delta) scrolls content up; right tilt scrolls right.
                 if (msg == w.WM_MOUSEWHEEL) in.wheel.y -= pts else in.wheel.x += pts;
             },
             w.WM_KEYDOWN, w.WM_SYSKEYDOWN => {
                 const vk: u8 = @truncate(wp);
+                // Let TranslateMessage deliver the composed character, including AltGr+Space.
+                if (mods.alt_gr and (vk == 0x20 or keyOf(vk) == null)) return false;
+                // Alt+Space and Alt+F4 belong to the Windows system menu/window.
+                if (mods.alt and !mods.ctrl and (vk == 0x20 or vk == 0x73)) return false;
                 const k = keyOf(vk) orelse if (mods.ctrl and !mods.alt) switch (vk) {
                     'A' => input.Key.a,
                     'C' => input.Key.c,
@@ -69,7 +94,7 @@ pub const Translator = struct {
                     'Z' => input.Key.z,
                     'B', 'D', 'H'...'J', 'L'...'N', 'U', 'Y' => .character,
                     else => return false,
-                } else if (mods.alt and !mods.ctrl and vk >= 'A' and vk <= 'Z')
+                } else if (mods.ctrl and mods.alt and !mods.alt_gr and (vk >= 'A' and vk <= 'Z'))
                     input.Key.character
                 else
                     return false;
@@ -79,7 +104,18 @@ pub const Translator = struct {
                     .character = if (k != .character) 0 else if (mods.shift) vk else std.ascii.toLower(vk),
                 });
             },
-            w.WM_CHAR => return t.char(in, @truncate(wp)),
+            w.WM_CHAR, w.WM_SYSCHAR => {
+                if (msg == w.WM_SYSCHAR and !mods.alt_gr) {
+                    if (!mods.alt or mods.ctrl or mods.super or wp == ' ') return false;
+                    const cp = t.scalar(@truncate(wp)) orelse return true;
+                    in.pushKey(.{ .key = .character, .character = cp, .mods = mods });
+                    return true;
+                }
+                const cp = t.scalar(@truncate(wp)) orelse return false;
+                var buf: [4]u8 = undefined;
+                const n = std.unicode.utf8Encode(cp, &buf) catch return false;
+                in.pushText(buf[0..n]);
+            },
             else => return false,
         }
         return true;
@@ -92,23 +128,19 @@ pub const Translator = struct {
         };
     }
 
-    fn char(t: *Translator, in: *input.Input, unit: u16) bool {
+    fn scalar(t: *Translator, unit: u16) ?u21 {
         if (unit >= 0xD800 and unit <= 0xDBFF) {
             t.pending_high = unit;
-            return false;
+            return null;
         }
         var cp: u21 = unit;
         if (unit >= 0xDC00 and unit <= 0xDFFF) {
-            const high = t.pending_high orelse return false; // a lone low half: dropped
+            const high = t.pending_high orelse return null; // a lone low half: dropped
             cp = 0x10000 + ((@as(u21, high) - 0xD800) << 10) + (unit - 0xDC00);
         }
         t.pending_high = null;
         // Control characters arrive as keys (Enter, Tab, Backspace), not text.
-        if (cp < 0x20 or cp == 0x7F) return false;
-        var buf: [4]u8 = undefined;
-        const n = std.unicode.utf8Encode(cp, &buf) catch return false;
-        in.pushText(buf[0..n]);
-        return true;
+        return if (cp < 0x20 or cp == 0x7F) null else cp;
     }
 };
 
@@ -214,4 +246,40 @@ test "losing capture mid-press releases without a click" {
     in.clearEvents();
     _ = t.apply(&in, w.WM_CAPTURECHANGED, 0, 0, .{});
     try testing.expect(!in.pointer_down and !in.released);
+}
+
+test "Meta uses translated text without swallowing AltGr or the Windows system menu" {
+    var translator: Translator = .{};
+    var in: input.Input = .{};
+    const alt: input.Mods = .{ .alt = true };
+    const alt_gr: input.Mods = .{ .alt = true, .ctrl = true, .alt_gr = true };
+    try testing.expect(!translator.apply(&in, w.WM_SYSKEYDOWN, '7', 0, alt));
+    try testing.expect(translator.apply(&in, w.WM_SYSCHAR, '7', 0, alt));
+    try testing.expectEqual(@as(usize, 1), in.keys().len);
+    try testing.expectEqual(@as(u21, '7'), in.keys()[0].character);
+    try testing.expect(!translator.apply(&in, w.WM_SYSKEYDOWN, ' ', 0, alt));
+    try testing.expect(!translator.apply(&in, w.WM_SYSCHAR, ' ', 0, alt));
+    in.clearEvents();
+    try testing.expect(!translator.apply(&in, w.WM_KEYDOWN, 'E', 0, alt_gr));
+    try testing.expect(translator.apply(&in, w.WM_CHAR, 0x20ac, 0, alt_gr));
+    try testing.expectEqualStrings("€", in.text());
+    try testing.expectEqual(@as(usize, 0), in.keys().len);
+    try testing.expect(translator.apply(&in, w.WM_KEYDOWN, 'E', 0, .{ .ctrl = true, .alt = true }));
+    try testing.expectEqual(@as(u21, 'e'), in.keys()[0].character);
+}
+
+test "right and middle buttons do not synthesize primary clicks" {
+    var translator: Translator = .{};
+    var in: input.Input = .{};
+    const mods: input.Mods = .{ .shift = true, .ctrl = true };
+    try testing.expect(translator.apply(&in, w.WM_RBUTTONDOWN, 0, lparamOf(3, 4), mods));
+    try testing.expect(in.secondary_down.right and !in.pressed);
+    try testing.expectEqual(input.SecondaryButton.right, in.secondary_pressed.?);
+    try testing.expectEqual(mods, in.pointer_mods);
+    in.clearEvents();
+    try testing.expect(in.secondary_down.right and in.secondary_pressed == null);
+    try testing.expect(translator.apply(&in, w.WM_MBUTTONDOWN, 0, lparamOf(3, 4), .{}));
+    try testing.expect(translator.apply(&in, w.WM_RBUTTONUP, 0, lparamOf(5, 4), .{}));
+    try testing.expect(in.secondary_down.middle and !in.secondary_down.right and !in.released);
+    try testing.expectEqual(input.SecondaryButton.right, in.secondary_released.?);
 }

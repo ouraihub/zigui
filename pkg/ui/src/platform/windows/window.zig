@@ -292,6 +292,7 @@ pub const Window = struct {
         }
         switch (msg) {
             wm_wake => self.frame(),
+            w.WM_SETFOCUS => self.frame(),
             w.WM_TIMER => {
                 if (wp != frame_timer) return null;
                 _ = w.KillTimer(self.hwnd, frame_timer);
@@ -376,13 +377,14 @@ pub const Window = struct {
                 rendering.dropGpu(self);
                 return 0;
             },
-            w.WM_LBUTTONDOWN => {
+            w.WM_LBUTTONDOWN, w.WM_RBUTTONDOWN, w.WM_MBUTTONDOWN => {
                 _ = w.SetCapture(self.hwnd);
                 return self.inputMessage(msg, wp, lp);
             },
-            w.WM_LBUTTONUP => {
+            w.WM_LBUTTONUP, w.WM_RBUTTONUP, w.WM_MBUTTONUP => {
                 const r = self.inputMessage(msg, wp, lp);
-                _ = w.ReleaseCapture();
+                const in = &self.ctx.input;
+                if (!in.pointer_down and in.secondary_down == (input.SecondaryButtons{})) _ = w.ReleaseCapture();
                 return r;
             },
             w.WM_MOUSEMOVE => {
@@ -418,6 +420,14 @@ pub const Window = struct {
                 }
                 return 0;
             },
+            w.WM_SYSCHAR => {
+                const c = &self.ctx;
+                const mods = currentMods();
+                if (c.input.preedit != null or (!mods.alt_gr and (c.focus == 0 or c.focus != c.meta_owner or c.modal_scope != std.math.maxInt(u32)))) return null;
+                if (!self.translator.apply(&c.input, msg, wp, lp, mods)) return null;
+                self.frame();
+                return 0;
+            },
             w.WM_KEYDOWN, w.WM_SYSKEYDOWN, w.WM_CHAR, w.WM_CAPTURECHANGED => {
                 if (self.inputMessage(msg, wp, lp) == null) return null;
                 return 0;
@@ -450,6 +460,7 @@ fn currentMods() input.Mods {
         .ctrl = down(w.VK_CONTROL),
         .alt = down(w.VK_MENU),
         .super = down(w.VK_LWIN) or down(w.VK_RWIN),
+        .alt_gr = down(w.VK_RMENU) and down(w.VK_CONTROL),
     };
 }
 fn wndProc(hwnd: w.HWND, msg: u32, wp: w.WPARAM, lp: w.LPARAM) callconv(.winapi) w.LRESULT {

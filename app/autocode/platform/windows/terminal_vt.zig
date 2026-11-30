@@ -1,7 +1,8 @@
-//! VT screen state and keyboard encoding. The transport serializes access and
+//! VT screen state and input encoding. The transport serializes access and
 //! drains the shared output FIFO to the PTY; no callbacks perform host actions.
 const std = @import("std");
 const terminal = @import("autocode_terminal_contract");
+const settings = @import("autocode_settings_contract");
 const c = @import("vterm_c");
 const allocator = std.heap.c_allocator;
 
@@ -13,18 +14,26 @@ pub fn normalizeSize(size: terminal.Size) terminal.Size {
 }
 
 pub const Engine = struct {
-    const history_capacity = 1000;
+    const max_history_lines = 100_000;
+    const Line = struct { cells: *anyopaque, cols: c_int };
+    const Prefs = struct {
+        history_limit: usize,
+        cursor_shape: settings.Terminal.CursorShape,
+        blinking: settings.Terminal.Blink,
+        alternate_scroll: bool,
+    };
     pub const output_capacity = 1024 * 1024;
     const OutputError = error{ OutputFull, OutOfMemory };
 
     const Context = struct {
         vt: *c.VTerm,
         callbacks: c.ZigVtHistoryCallbacks,
-        history: *anyopaque,
-        widths: [history_capacity]u16 = undefined,
-        first: usize = 0,
-        len: usize = 0,
+        prefs: Prefs,
+        history: std.Deque(Line) = .empty,
         offset: usize = 0,
+        title: terminal.Title = .{},
+        pending_title: terminal.Title = .{},
+        bell_count: u64 = 0,
 
         pending: std.ArrayList(u8) = .empty,
         head: usize = 0,
@@ -51,20 +60,31 @@ pub const Engine = struct {
     screen: *c.VTermScreen,
     size: terminal.Size,
 
-    /// Can be moved by value, but must not be copied as a second owner.
     pub fn init(requested: terminal.Size) !Engine {
+        return initWithPrefs(requested, .{});
+    }
+
+    /// Can be moved by value, but must not be copied as a second owner.
+    pub fn initWithPrefs(requested: terminal.Size, prefs: settings.Terminal) !Engine {
         const size = normalizeSize(requested);
         const ctx = try allocator.create(Context);
         errdefer allocator.destroy(ctx);
-        const history = c.zig_vt_alloc_history(history_capacity * terminal.max_cols) orelse return error.OutOfMemory;
-        const vt = c.zig_vt_new(size.rows, size.cols).?;
+        const vt = c.zig_vt_new(size.rows, size.cols) orelse return error.OutOfMemory;
+        errdefer c.vterm_free(vt);
         ctx.* = .{
             .vt = vt,
-            .history = history,
-            .callbacks = .{ .push = pushLine, .pop = popLine, .clear = clearHistory, .user = ctx },
+            .prefs = decoderPrefs(prefs),
+            .callbacks = .{
+                .push = pushLine,
+                .pop = popLine,
+                .clear = clearHistory,
+                .title = setTitle,
+                .bell = bell,
+                .user = ctx,
+            },
         };
         c.vterm_set_utf8(vt, 1);
-        const screen = c.vterm_obtain_screen(vt).?;
+        const screen = c.vterm_obtain_screen(vt) orelse return error.OutOfMemory;
         c.zig_vt_setup(screen, &ctx.callbacks);
         c.vterm_output_set_callback(vt, emit, ctx);
         return .{ .ctx = ctx, .screen = screen, .size = size };
@@ -73,25 +93,52 @@ pub const Engine = struct {
     pub fn deinit(self: *Engine) void {
         const ctx = self.ctx;
         c.vterm_free(ctx.vt);
-        c.free(ctx.history);
+        _ = clearHistory(ctx);
         ctx.pending.deinit(allocator);
         allocator.destroy(ctx);
         self.* = undefined;
     }
 
-    /// Decode PTY data. On an output error, decoding has occurred but not all
-    /// replies could be queued; the caller should stop the session.
+    /// On an error, decoding has occurred but history could not be retained or
+    /// replies could not be queued. The transport should stop the session.
     pub fn feed(self: *Engine, raw: []const u8) OutputError!void {
         self.ctx.output_error = null;
         _ = c.vterm_input_write(self.ctx.vt, raw.ptr, raw.len);
         if (self.ctx.output_error) |err| return err;
     }
 
-    pub fn resize(self: *Engine, requested: terminal.Size) void {
+    pub fn resize(self: *Engine, requested: terminal.Size) OutputError!void {
         const size = normalizeSize(requested);
         if (size.cols == self.size.cols and size.rows == self.size.rows) return;
+        self.ctx.output_error = null;
         c.vterm_set_size(self.ctx.vt, size.rows, size.cols);
         self.size = size;
+        if (self.ctx.output_error) |err| return err;
+    }
+
+    fn decoderPrefs(prefs: settings.Terminal) Prefs {
+        return .{
+            .history_limit = @min(max_history_lines, prefs.max_scroll_history_lines),
+            .cursor_shape = prefs.cursor_shape,
+            .blinking = prefs.blinking,
+            .alternate_scroll = prefs.alternate_scroll == .on,
+        };
+    }
+
+    pub fn setPrefs(self: *Engine, prefs: settings.Terminal) bool {
+        const ctx = self.ctx;
+        const next = decoderPrefs(prefs);
+        if (std.meta.eql(ctx.prefs, next)) return false;
+        if (ctx.prefs.history_limit != next.history_limit) {
+            if (next.history_limit == 0) {
+                _ = clearHistory(ctx);
+            } else {
+                while (ctx.history.len > next.history_limit) c.free(ctx.history.popFront().?.cells);
+                ctx.offset = @min(ctx.offset, ctx.history.len);
+            }
+        }
+        ctx.prefs = next;
+        return true;
     }
 
     /// Positive deltas move backward through history, negative toward live output.
@@ -99,7 +146,7 @@ pub const Engine = struct {
     pub fn scroll(self: *Engine, delta: i32) void {
         if (self.view().alternate) return;
         const ctx = self.ctx;
-        ctx.offset = @intCast(std.math.clamp(@as(i64, @intCast(ctx.offset)) + delta, 0, @as(i64, @intCast(ctx.len))));
+        ctx.offset = @intCast(std.math.clamp(@as(i64, @intCast(ctx.offset)) + delta, 0, @as(i64, @intCast(ctx.history.len))));
     }
 
     /// Write a row-major viewport into caller-owned storage. Pass null to keep
@@ -115,11 +162,11 @@ pub const Engine = struct {
         for (0..rows) |row| {
             const line = dest[row * cols ..][0..cols];
             if (row < offset) {
-                const slot = (ctx.first + (ctx.len - offset) + row) % history_capacity;
-                const count = @min(cols, ctx.widths[slot]);
+                const stored = ctx.history.at(ctx.history.len - offset + row);
+                const count = @min(cols, @as(usize, @intCast(stored.cols)));
                 for (line[0..count], 0..) |*cell, col| {
                     var raw: c.ZigVtCell = undefined;
-                    c.zig_vt_history_cell(ctx.vt, self.screen, ctx.history, slot * terminal.max_cols + col, &raw);
+                    c.zig_vt_history_cell(ctx.vt, self.screen, stored.cells, col, &raw);
                     cell.* = convertCell(raw);
                 }
                 if (count != 0 and line[count - 1].width == 2) line[count - 1] = .{};
@@ -136,15 +183,32 @@ pub const Engine = struct {
             .size = self.size,
             .cells = dest,
             .scrolled = offset != 0,
+            .history_len = @intCast(ctx.history.len),
+            .scroll_offset = @intCast(offset),
+            .alternate = vt_view.alternate,
+            .mouse_reporting = vt_view.mouse_reporting,
+            .title = ctx.title,
+            .bell_count = ctx.bell_count,
             .cursor = if (offset == 0 and vt_view.visible and
                 vt_view.pos.row >= 0 and vt_view.pos.row < self.size.rows and
                 vt_view.pos.col >= 0 and vt_view.pos.col < self.size.cols) .{
                 .row = @intCast(vt_view.pos.row),
                 .col = @intCast(vt_view.pos.col),
                 .shape = switch (vt_view.shape) {
+                    c.VTERM_PROP_CURSORSHAPE_BLOCK => .block,
                     c.VTERM_PROP_CURSORSHAPE_UNDERLINE => .underline,
                     c.VTERM_PROP_CURSORSHAPE_BAR_LEFT => .bar,
-                    else => .block,
+                    else => switch (ctx.prefs.cursor_shape) {
+                        .block => .block,
+                        .underline => .underline,
+                        .bar => .bar,
+                        .hollow => .hollow,
+                    },
+                },
+                .blink = switch (ctx.prefs.blinking) {
+                    .on => true,
+                    .off => false,
+                    .terminal_controlled => vt_view.blink,
                 },
             } else null,
         };
@@ -174,6 +238,47 @@ pub const Engine = struct {
                     c.vterm_keyboard_unichar(ctx.vt, cp, c.VTERM_MOD_NONE);
                 } else {
                     c.vterm_keyboard_unichar(ctx.vt, cp, modifiers(ch.mods));
+                }
+            },
+            .mouse => |mouse| try self.mouseInput(mouse),
+        }
+        if (ctx.output_error) |err| return err;
+    }
+
+    fn mouseInput(self: *Engine, mouse: terminal.Mouse) OutputError!void {
+        const ctx = self.ctx;
+        const vt_view = self.view();
+        const mods = modifiers(mouse.mods);
+        if (!vt_view.mouse_reporting or
+            (!vt_view.alternate and ctx.offset != 0 and mouse.action != .release))
+        {
+            if (mouse.action != .wheel) return;
+            const delta = mouse.action.wheel.y;
+            if (!vt_view.alternate) return self.scroll(delta);
+            if (!ctx.prefs.alternate_scroll) return;
+            for (0..@abs(delta)) |_| {
+                // A wheel event must fit the FIFO as a unit. Check for error
+                // after each report so extreme deltas cannot keep iterating.
+                c.vterm_keyboard_key(ctx.vt, if (delta > 0) c.VTERM_KEY_UP else c.VTERM_KEY_DOWN, mods);
+                if (ctx.output_error) |err| return err;
+            }
+            return;
+        }
+        if (mouse.row >= self.size.rows or mouse.col >= self.size.cols) return;
+        errdefer c.zig_vt_mouse_restore(ctx.vt, vt_view.mouse_pos.row, vt_view.mouse_pos.col, vt_view.mouse_buttons);
+        if (mouse.action != .move) c.zig_vt_mouse_position(ctx.vt, mouse.row, mouse.col);
+        switch (mouse.action) {
+            .move => c.vterm_mouse_move(ctx.vt, mouse.row, mouse.col, mods),
+            .press => |button| c.vterm_mouse_button(ctx.vt, buttonCode(button), true, mods),
+            .release => |button| c.vterm_mouse_button(ctx.vt, buttonCode(button), false, mods),
+            .wheel => |delta| {
+                for (0..@abs(delta.y)) |_| {
+                    c.vterm_mouse_button(ctx.vt, if (delta.y > 0) 4 else 5, true, mods);
+                    if (ctx.output_error) |err| return err;
+                }
+                for (0..@abs(delta.x)) |_| {
+                    c.vterm_mouse_button(ctx.vt, if (delta.x < 0) 6 else 7, true, mods);
+                    if (ctx.output_error) |err| return err;
                 }
             },
         }
@@ -211,35 +316,81 @@ pub const Engine = struct {
 
     fn pushLine(cols: c_int, cells: ?*const anyopaque, user: ?*anyopaque) callconv(.c) c_int {
         const ctx: *Context = @ptrCast(@alignCast(user.?));
-        const slot = (ctx.first + ctx.len) % history_capacity;
-        c.zig_vt_store_line(ctx.vt, ctx.history, slot * terminal.max_cols, cols, cells);
-        ctx.widths[slot] = @intCast(cols);
-        if (ctx.len == history_capacity) {
-            ctx.first = (ctx.first + 1) % history_capacity;
-        } else {
-            ctx.len += 1;
+        if (ctx.prefs.history_limit == 0 or ctx.output_error != null) return 0;
+        const full = ctx.history.len == ctx.prefs.history_limit;
+        const reuse = full and ctx.history.front().?.cols == cols;
+        if (!full and ctx.history.len == ctx.history.buffer.len) {
+            const capacity = @min(ctx.prefs.history_limit, @max(8, ctx.history.len * 2));
+            ctx.history.ensureTotalCapacityPrecise(allocator, capacity) catch |err| {
+                ctx.output_error = err;
+                return 0;
+            };
         }
-        if (ctx.offset != 0) ctx.offset = @min(ctx.offset + 1, ctx.len);
+        const line = if (reuse) ctx.history.popFront().?.cells else c.zig_vt_alloc_line(cols) orelse {
+            ctx.output_error = error.OutOfMemory;
+            return 0;
+        };
+        if (full and !reuse) c.free(ctx.history.popFront().?.cells);
+        c.zig_vt_store_line(ctx.vt, line, cols, cells);
+        ctx.history.pushBackAssumeCapacity(.{ .cols = cols, .cells = line });
+        if (ctx.offset != 0) ctx.offset = @min(ctx.offset + 1, ctx.history.len);
         return 1;
     }
 
     fn popLine(cols: c_int, cells: ?*anyopaque, user: ?*anyopaque) callconv(.c) c_int {
         const ctx: *Context = @ptrCast(@alignCast(user.?));
-        if (ctx.len == 0) return 0;
-        ctx.len -= 1;
-        const slot = (ctx.first + ctx.len) % history_capacity;
-        // The C callback restores physical rows, not logical wrapped lines.
-        c.zig_vt_restore_line(ctx.vt, ctx.history, slot * terminal.max_cols, ctx.widths[slot], cols, cells);
+        const line = ctx.history.popBack() orelse return 0;
+        c.zig_vt_restore_line(ctx.vt, line.cells, line.cols, cols, cells);
+        c.free(line.cells);
         ctx.offset -|= 1;
         return 1;
     }
 
     fn clearHistory(user: ?*anyopaque) callconv(.c) c_int {
         const ctx: *Context = @ptrCast(@alignCast(user.?));
-        ctx.first = 0;
-        ctx.len = 0;
+        while (ctx.history.popBack()) |line| c.free(line.cells);
+        ctx.history.deinit(allocator);
+        ctx.history = .empty;
         ctx.offset = 0;
         return 1;
+    }
+
+    fn setTitle(data: [*c]const u8, len: usize, initial: bool, final: bool, user: ?*anyopaque) callconv(.c) void {
+        const ctx: *Context = @ptrCast(@alignCast(user.?));
+        const title = &ctx.pending_title;
+        if (initial) title.len = 0;
+        const n = @min(len, title.bytes.len - title.len);
+        if (n != 0) @memcpy(title.bytes[title.len..][0..n], data[0..n]);
+        title.len += @intCast(n);
+        if (!final) return;
+
+        // Commit only complete OSCs. Keep valid UTF-8 and exclude invisible
+        // controls (including bidi controls) from the untrusted display label.
+        var result: terminal.Title = .{};
+        const bytes = title.slice();
+        var i: usize = 0;
+        while (i < bytes.len) {
+            const count = std.unicode.utf8ByteSequenceLength(bytes[i]) catch {
+                i += 1;
+                continue;
+            };
+            if (count > bytes.len - i) break;
+            const next = bytes[i..][0..count];
+            const cp = std.unicode.utf8Decode(next) catch {
+                i += 1;
+                continue;
+            };
+            i += count;
+            if (terminal.isControl(cp)) continue;
+            @memcpy(result.bytes[result.len..][0..count], next);
+            result.len += count;
+        }
+        ctx.title = result;
+    }
+
+    fn bell(user: ?*anyopaque) callconv(.c) void {
+        const ctx: *Context = @ptrCast(@alignCast(user.?));
+        ctx.bell_count +|= 1;
     }
 };
 
@@ -266,6 +417,14 @@ fn modifiers(mods: terminal.Mods) c.VTermModifier {
         (if (mods.ctrl) @as(c.VTermModifier, c.VTERM_MOD_CTRL) else 0);
 }
 
+fn buttonCode(button: terminal.Mouse.Button) c_int {
+    return switch (button) {
+        .left => 1,
+        .middle => 2,
+        .right => 3,
+    };
+}
+
 fn keyCode(key: terminal.Key) c.VTermKey {
     return switch (key) {
         .enter => c.VTERM_KEY_ENTER,
@@ -287,121 +446,40 @@ fn keyCode(key: terminal.Key) c.VTermKey {
     };
 }
 
-test "screen attributes, cursor shape, movement and status reply" {
-    var engine = try Engine.init(.{ .cols = 8, .rows = 3 });
+test "history stays lazy, trims oldest lines, and can be disabled or grown live" {
+    const t = std.testing;
+    var engine = try Engine.initWithPrefs(.{ .cols = 4, .rows = 1 }, .{ .max_scroll_history_lines = std.math.maxInt(u32) });
     defer engine.deinit();
-    try engine.feed("\x1b[2;3H\x1b[1;4;7;8;9;38;2;1;2;3;44mX\x1b[5 q\x1b[6n");
-    var cells: [24]terminal.Cell = undefined;
-    const view_ = engine.snapshot(&cells, null);
-    const cell = view_.cells[10];
-    try std.testing.expectEqual(@as(u21, 'X'), cell.chars[0]);
-    try std.testing.expectEqual(@as(terminal.Color, @fromBackingInt(@as(u32, 0x010203))), cell.fg);
-    try std.testing.expectEqual(@as(terminal.Color, @fromBackingInt(@as(u32, 0x0000e0))), cell.bg);
-    try std.testing.expect(cell.bold and cell.underline and cell.reverse and cell.strike and cell.conceal);
-    try std.testing.expectEqual(terminal.Color.default_foreground, view_.cells[0].fg);
-    try std.testing.expectEqual(terminal.Color.default_background, view_.cells[0].bg);
-    try std.testing.expectEqual(terminal.Cursor{ .row = 1, .col = 3, .shape = .bar }, view_.cursor.?);
-    try std.testing.expectEqualStrings("\x1b[2;4R", engine.output());
-    try engine.feed("\x1b[?25l");
-    try std.testing.expect(engine.snapshot(&cells, null).cursor == null);
-}
+    try t.expectEqual(100_000, engine.ctx.prefs.history_limit);
+    try t.expectEqual(0, engine.ctx.history.buffer.len);
+    try engine.feed("1\r\n2\r\n3\r\n4\r\n");
+    try t.expect(engine.ctx.history.buffer.len < 100_000);
 
-test "mode-aware keys, UTF-8 paste and clipboard OSC isolation" {
-    var engine = try Engine.init(.{ .cols = 8, .rows = 3 });
-    defer engine.deinit();
-    const up: terminal.Input = .{ .key = .{ .value = .up, .mods = .{} } };
-    try engine.input(up);
-    try std.testing.expectEqualStrings("\x1b[A", engine.output());
-    engine.consumeOutput(3);
-    try engine.feed("\x1b[?1h\x1b[?2004h\x1b[20h");
-    try engine.input(up);
-    try engine.input(.{ .key = .{ .value = .left, .mods = .{ .ctrl = true } } });
-    try engine.input(.{ .key = .{ .value = .enter, .mods = .{} } });
-    try engine.input(.{ .key = .{ .value = .f12, .mods = .{} } });
-    try engine.input(.{ .character = .{ .value = 0xe9, .mods = .{ .alt = true } } });
-    try engine.input(.{ .paste = "界é" });
-    try engine.feed("\x1b]52;c;SGVsbG8=\x07\x1b]52;c;?\x1b");
-    try engine.feed("\\");
-    try std.testing.expectEqualStrings("\x1bOA\x1b[1;5D\r\n\x1b[24~\x1bé\x1b[200~界é\x1b[201~", engine.output());
-}
-
-test "wide and combining glyphs, alternate screen and live line reflow" {
-    var engine = try Engine.init(.{ .cols = 4, .rows = 3 });
-    defer engine.deinit();
-    var cells: [24]terminal.Cell = undefined;
-    try engine.feed("\xe7\x95");
-    try engine.feed("\x8ce");
-    try engine.feed("\u{0301}");
-    _ = engine.snapshot(&cells, null);
-    try std.testing.expectEqual(@as(u21, 0x754c), cells[0].chars[0]);
-    try std.testing.expectEqual(@as(u2, 2), cells[0].width);
-    try std.testing.expectEqual(@as(u2, 0), cells[1].width);
-    try std.testing.expectEqual(@as(u21, 'e'), cells[2].chars[0]);
-    try std.testing.expectEqual(@as(u21, 0x301), cells[2].chars[1]);
-    try engine.feed("\x1b[?1049h\x1b[Halt\x1b[?1049l");
-    _ = engine.snapshot(&cells, null);
-    try std.testing.expectEqual(@as(u21, 0x754c), cells[0].chars[0]);
-    try engine.feed("\x1b[2J\x1b[Habcdef");
-    engine.resize(.{ .cols = 6, .rows = 3 });
-    _ = engine.snapshot(&cells, null);
-    for ("abcdef", cells[0..6]) |byte, cell| try std.testing.expectEqual(@as(u21, byte), cell.chars[0]);
-}
-
-test "wide glyph stays intact across a new wrap boundary" {
-    var engine = try Engine.init(.{ .cols = 6, .rows = 3 });
-    defer engine.deinit();
-    try engine.feed("ab界c");
-    engine.resize(.{ .cols = 3, .rows = 3 });
-    var cells: [9]terminal.Cell = undefined;
-    const screen = engine.snapshot(&cells, null);
-    try std.testing.expectEqual(@as(u21, 'b'), cells[1].chars[0]);
-    try std.testing.expectEqual(@as(u21, 0), cells[2].chars[0]);
-    try std.testing.expectEqual(@as(u21, 0x754c), cells[3].chars[0]);
-    try std.testing.expectEqual(@as(u2, 2), cells[3].width);
-    try std.testing.expectEqual(@as(u2, 0), cells[4].width);
-    try std.testing.expectEqual(@as(u21, 'c'), cells[5].chars[0]);
-    try std.testing.expectEqual(@as(u16, 1), screen.cursor.?.row);
-}
-
-test "bounded scrollback follows output and restores rows on growth" {
-    var engine = try Engine.init(.{ .cols = 4, .rows = 1 });
-    defer engine.deinit();
-    for (0..Engine.history_capacity + 2) |_| try engine.feed("x\r\n");
-    try std.testing.expectEqual(Engine.history_capacity, engine.ctx.len);
-    try engine.feed("abcd\r\nefg");
-    var cells: [16]terminal.Cell = undefined;
-    var screen = engine.snapshot(&cells, 1);
-    try std.testing.expect(screen.scrolled and screen.cursor == null);
-    try std.testing.expectEqual(@as(u21, 'a'), cells[0].chars[0]);
-    try engine.feed("\r\n");
+    var cells: [4]terminal.Cell = undefined;
+    var screen = engine.snapshot(&cells, std.math.maxInt(i32));
+    try t.expectEqual(4, screen.history_len);
+    try t.expectEqual(4, screen.scroll_offset);
+    try t.expect(engine.setPrefs(.{ .max_scroll_history_lines = 2 }));
     screen = engine.snapshot(&cells, null);
-    try std.testing.expectEqual(@as(u21, 'a'), cells[0].chars[0]);
-    try engine.feed("\x1b[?1049h\x1b[Halt");
-    screen = engine.snapshot(&cells, 1);
-    try std.testing.expect(!screen.scrolled);
-    try engine.feed("\x1b[?1049l");
-    try std.testing.expect(engine.snapshot(&cells, null).scrolled);
-    engine.scroll(-10000);
-    engine.resize(.{ .cols = 4, .rows = 3 });
-    _ = engine.snapshot(&cells, null);
-    try std.testing.expectEqual(@as(u21, 'a'), cells[0].chars[0]);
-    try std.testing.expectEqual(@as(u21, 'e'), cells[4].chars[0]);
-    try engine.feed("\x1b[3J");
-    try std.testing.expect(!engine.snapshot(&cells, 1).scrolled);
+    try t.expectEqual(2, screen.history_len);
+    try t.expectEqual(2, screen.scroll_offset);
+    try t.expectEqual(@as(u21, '3'), screen.cells[0].chars[0]);
+
+    try t.expect(engine.setPrefs(.{ .max_scroll_history_lines = 0 }));
+    try engine.feed("5\r\n6");
+    screen = engine.snapshot(&cells, 10);
+    try t.expectEqual(0, screen.history_len);
+    try t.expectEqual(0, screen.scroll_offset);
+    try t.expectEqual(0, engine.ctx.history.buffer.len);
+    try t.expect(!engine.setPrefs(.{ .max_scroll_history_lines = 0 }));
+    try t.expect(engine.setPrefs(.{ .max_scroll_history_lines = 1 }));
+    try engine.feed("\r\n7\r\n");
+    screen = engine.snapshot(&cells, 10);
+    try t.expectEqual(1, screen.history_len);
+    try t.expectEqual(1, screen.scroll_offset);
+    try t.expectEqual(@as(u21, '7'), screen.cells[0].chars[0]);
 }
 
-test "paste queue overflow is atomic even after compaction" {
-    var engine = try Engine.init(.{});
-    defer engine.deinit();
-    try engine.feed("\x1b[?2004h");
-    const large = try std.testing.allocator.alloc(u8, Engine.output_capacity);
-    defer std.testing.allocator.free(large);
-    @memset(large, 'x');
-    try engine.input(.{ .text = large });
-    engine.consumeOutput(large.len - 9);
-    try std.testing.expectError(error.OutputFull, engine.input(.{ .paste = large[0 .. large.len - 15] }));
-    try std.testing.expectEqualStrings("xxxxxxxxx", engine.output());
-    engine.consumeOutput(5);
-    try engine.input(.{ .paste = "ok" });
-    try std.testing.expectEqualStrings("xxxx\x1b[200~ok\x1b[201~", engine.output());
+test {
+    _ = @import("terminal_vt_test.zig");
 }

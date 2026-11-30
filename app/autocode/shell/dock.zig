@@ -4,19 +4,8 @@ const Message = @import("autocode_i18n").Message;
 const central = @import("center.zig");
 const Shell = @import("root.zig").Shell;
 
-const Dock = enum {
-    left,
-    right,
-    bottom,
-
-    fn separator(self: Dock) Message {
-        return switch (self) {
-            .left => .resize_left,
-            .right => .resize_right,
-            .bottom => .resize_bottom,
-        };
-    }
-};
+const Terminal = @import("autocode_settings_contract").Terminal;
+const Dock = Terminal.Dock;
 
 pub const Panel = struct { open: bool = true, extent: f32 };
 pub const Sidebar = enum {
@@ -56,42 +45,118 @@ pub fn drawBody(s: *Shell, c: *ui.Context) ui.Id {
     const body = ui.div(c).row().wFull().h(0).grow(1).clip().bg(c.theme.background);
     defer body.end();
     const anchor = activityBar(s, c);
-    const budget = @max(0, c.size.w - rail_width - center_min);
-    const left = !s.center.zoomed and s.left.panel.open and budget >= side_min + grip;
-    const right = !s.center.zoomed and s.right.open and budget >= (if (left) 2 else @as(f32, 1)) *
-        (side_min + grip);
-    const capacity = budget - (if (left) grip else 0) - (if (right) grip else 0);
+    const height = @max(0, c.size.h - caption_height - status_height - 2 * c.theme.controls.stroke);
+    const min_side = side_min + grip;
+    const sides = @max(0, c.size.w - rail_width - center_min);
+    const bottom_budget = height - center_height_min;
+    const min_bottom = bottom_min + grip;
+    const dock: ?Dock = if (!s.center.zoomed and s.terminal_open) blk: {
+        const terminal = s.terminal orelse break :blk null;
+        break :blk switch (terminal.prefs.dock) {
+            .bottom => if (bottom_budget >= min_bottom and c.size.w >= rail_width + side_min) Dock.bottom else null,
+            .left, .right => if (sides >= min_side and height >= bottom_min) terminal.prefs.dock else null,
+        };
+    } else null;
+    if (s.terminal_frame_dock != dock) {
+        const had_focus = c.focus != 0 and c.focus == s.terminal_focus;
+        if (s.terminal) |terminal| {
+            if (s.terminal_frame_dock != null and s.terminal_open) terminal.resetInteraction();
+            if (had_focus and dock != null) terminal.focus_input = true;
+        }
+        if (had_focus and dock == null) s.focus_request = .center;
+        s.terminal_frame_dock = dock;
+    }
+    s.terminal_focus = 0;
+
+    // Reserve space for the center and the invoked terminal before other side docks.
+    const terminal_side = dock == .left or dock == .right;
+    const side_budget = sides - (if (terminal_side) min_side else @as(f32, 0));
+    const left = !s.center.zoomed and s.left.panel.open and side_budget >= min_side;
+    const right = !s.center.zoomed and s.right.open and side_budget - (if (left) min_side else @as(f32, 0)) >= min_side;
+    const grips = (if (left) grip else @as(f32, 0)) + (if (right) grip else @as(f32, 0)) +
+        (if (terminal_side) grip else @as(f32, 0));
+    const capacity = sides - grips;
     const left_w = if (left) @min(s.left.panel.extent, capacity -
-        (if (right) side_min else @as(f32, 0))) else 0;
-    const right_w = if (right) @min(s.right.extent, capacity - left_w) else 0;
+        (if (right) side_min else @as(f32, 0)) - (if (terminal_side) side_min else @as(f32, 0))) else 0;
+    const right_w = if (right) @min(s.right.extent, capacity - left_w -
+        (if (terminal_side) side_min else @as(f32, 0))) else 0;
+    const terminal_w = if (terminal_side) terminalExtent(s, dock.?, side_min, capacity - left_w - right_w) else 0;
+    const center_w = @max(0, c.size.w - rail_width - grips - left_w - right_w - terminal_w);
+
     if (!left or s.left.active != .conversations) if (s.conversation) |chat| {
         chat.sidebar_menu = false;
     };
     const sidebar = if (left) dockPane(s, c, .left, left_w) else null;
-    if (left) resize(s, c, .left, side_min, capacity - right_w, grip);
-    {
+    if (left) resize(c, @tagName(Message.resize_left), s.locale.text(.resize_left), .left, &s.left.panel.extent, side_min, capacity - right_w - terminal_w, grip);
+    if (dock == .left) {
+        terminalPane(s, c, terminal_w, height);
+        resizeTerminal(s, c, .left, terminal_w, side_min, capacity - left_w - right_w, grip);
+    }
+    const focus = blk: {
         const center = ui.div(c).w(0).grow(1).hFull().clip();
         defer center.end();
-        const max = c.size.h - caption_height - status_height - center_height_min - grip;
-        const bottom = !s.center.zoomed and s.bottom.open and max >= bottom_min;
-        const extent = if (bottom) @min(s.bottom.extent, max) else 0;
-        const focus = central.draw(s, c, .{
-            .w = @max(0, c.size.w - rail_width - left_w - right_w -
-                (if (left) grip else 0) - (if (right) grip else 0)),
-            .h = @max(0, c.size.h - caption_height - status_height - 2 -
-                (if (bottom) extent + grip else 0)),
+        const bottom_terminal = dock == .bottom;
+        const output_max = bottom_budget - (if (bottom_terminal) min_bottom else @as(f32, 0)) - grip;
+        const output = !s.center.zoomed and s.bottom.open and output_max >= bottom_min;
+        const output_h = if (output) @min(s.bottom.extent, output_max) else 0;
+        const after_output = bottom_budget - (if (output) output_h + grip else @as(f32, 0));
+        const terminal_h = if (bottom_terminal) terminalExtent(s, .bottom, bottom_min, after_output - grip) else 0;
+        const center_focus = central.draw(s, c, .{
+            .w = center_w,
+            .h = @max(0, height - output_h - terminal_h - (if (output) grip else @as(f32, 0)) - (if (bottom_terminal) grip else @as(f32, 0))),
         });
-        s.updateFocus(c, sidebar, focus);
-        if (bottom) {
-            resize(s, c, .bottom, bottom_min, max, grip);
-            _ = dockPane(s, c, .bottom, extent);
+        if (output) {
+            resize(c, @tagName(Message.resize_bottom), s.locale.text(.resize_bottom), .bottom, &s.bottom.extent, bottom_min, bottom_budget - grip - (if (bottom_terminal) terminal_h + grip else @as(f32, 0)), grip);
+            _ = dockPane(s, c, .bottom, output_h);
         }
+        if (bottom_terminal) {
+            resizeTerminal(s, c, .bottom, terminal_h, bottom_min, after_output - grip, grip);
+            terminalPane(s, c, center_w, terminal_h);
+        }
+        break :blk center_focus;
+    };
+    if (dock == .right) {
+        resizeTerminal(s, c, .right, terminal_w, side_min, capacity - left_w - right_w, grip);
+        terminalPane(s, c, terminal_w, height);
     }
     if (right) {
-        resize(s, c, .right, side_min, capacity - left_w, grip);
+        resize(c, @tagName(Message.resize_right), s.locale.text(.resize_right), .right, &s.right.extent, side_min, capacity - left_w - terminal_w, grip);
         _ = dockPane(s, c, .right, right_w);
     }
+    s.updateFocus(c, sidebar, focus);
     return anchor;
+}
+
+fn terminalExtent(s: *const Shell, dock: Dock, min: f32, max: f32) f32 {
+    const prefs = &s.terminal.?.prefs;
+    const extent = s.terminal_extents.get(dock) orelse if (dock == .bottom) prefs.default_height else prefs.default_width;
+    return @min(max, @max(min, extent));
+}
+
+fn terminalPane(s: *Shell, c: *ui.Context, width: f32, height: f32) void {
+    c.key("terminal-container");
+    const pane = ui.div(c).w(width).h(height).shrink(0).clip();
+    defer pane.end();
+    if (s.terminal.?.view(c, s.locale, height)) s.toggleTerminal(c);
+    if (c.focusWithin(pane.id())) s.terminal_focus = c.focus;
+}
+
+fn resizeTerminal(s: *Shell, c: *ui.Context, dock: Dock, extent: f32, min: f32, max: f32, grip: f32) void {
+    const name: []const u8 = switch (s.locale) {
+        .en => switch (dock) {
+            .left => "Resize left terminal",
+            .right => "Resize right terminal",
+            .bottom => "Resize bottom terminal",
+        },
+        .zh_cn => switch (dock) {
+            .left => "调整左侧终端",
+            .right => "调整右侧终端",
+            .bottom => "调整底部终端",
+        },
+    };
+    var next = extent;
+    resize(c, @tagName(dock), name, dock, &next, min, max, grip);
+    if (next != extent) s.terminal_extents.set(dock, next);
 }
 
 fn activityBar(s: *Shell, c: *ui.Context) ui.Id {
@@ -108,7 +173,7 @@ fn activityBar(s: *Shell, c: *ui.Context) ui.Id {
         }).clicked) s.right.open = !s.right.open;
         if (ui.iconButton(c, "bottom", s.locale.text(.output), .terminal, .{
             .selected = s.bottom.open,
-        }).clicked) s.toggleTerminal(c);
+        }).clicked) s.toggleOutput(c);
     }
     ui.spacer(c);
     const manage = ui.iconButton(c, "manage", s.locale.text(.manage), .gear, .{
@@ -135,13 +200,8 @@ fn sidebarButton(s: *Shell, c: *ui.Context, sidebar: Sidebar) void {
     }).clicked) s.toggleSidebar(sidebar);
 }
 
-fn resize(s: *Shell, c: *ui.Context, dock: Dock, min: f32, max: f32, grip: f32) void {
-    const panel: *Panel = switch (dock) {
-        .left => &s.left.panel,
-        .right => &s.right,
-        .bottom => &s.bottom,
-    };
-    ui.splitter(c, @tagName(dock.separator()), s.locale.text(dock.separator()), &panel.extent, .{
+fn resize(c: *ui.Context, key: []const u8, label: []const u8, dock: Dock, extent: *f32, min: f32, max: f32, grip: f32) void {
+    ui.splitter(c, key, label, extent, .{
         .axis = if (dock == .bottom) .y else .x,
         .sign = if (dock == .left) 1 else -1,
         .min = min,
@@ -164,10 +224,6 @@ fn dockPane(s: *Shell, c: *ui.Context, dock: Dock, extent: f32) ?ui.Id {
             s.preferences.show(.services);
         }
         return pane.id();
-    };
-    if (dock == .bottom) if (s.terminal) |terminal| {
-        if (terminal.view(c, s.locale, extent)) s.toggleTerminal(c);
-        return null;
     };
     c.keyInt(@backingInt(dock));
     const m = c.theme.controls;

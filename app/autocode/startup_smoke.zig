@@ -131,7 +131,7 @@ pub fn exerciseWorkbench(app: *Workbench, options: Options, original_theme: ui.T
 pub fn checkTerminal(app: *Workbench) !void {
     const window = app.window;
     const pane = app.shell.terminal.?;
-    if (app.terminal != null or app.shell.bottom.open) return error.TerminalStartedTooEarly;
+    if (app.terminal != null or app.shell.terminalOpen()) return error.TerminalStartedTooEarly;
     const toggle = app.shell.locale.text(.terminal);
     try clickWindow(window, toggle);
     const session = app.terminal orelse return error.TerminalDidNotStart;
@@ -148,9 +148,9 @@ pub fn checkTerminal(app: *Workbench) !void {
     window.frame();
     try waitForTerminal(app, "zigui-terminal-ready");
     try clickWindow(window, toggle);
-    if (app.shell.bottom.open or app.terminal != session) return error.TerminalDidNotHide;
+    if (app.shell.terminalOpen() or app.terminal != session) return error.TerminalDidNotHide;
     try clickWindow(window, toggle);
-    if (!app.shell.bottom.open or app.terminal != session or pane.status != .running or
+    if (!app.shell.terminalOpen() or app.terminal != session or pane.status != .running or
         !screenHas(pane.screen, "zigui-terminal-ready")) return error.TerminalNotReused;
     try clickWindow(window, toggle);
 }

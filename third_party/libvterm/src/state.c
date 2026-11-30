@@ -1418,10 +1418,15 @@ static int on_csi(const char *leader, const long args[], int argcount, const cha
     break;
 
   case INTERMED(' ', 0x71): // DECSCUSR - DEC set cursor shape
-    val = CSI_ARG_OR(args[0], 1);
+    val = CSI_ARG_OR(args[0], 0);
 
     switch(val) {
-    case 0: case 1:
+    case 0:
+      settermprop_bool(state, VTERM_PROP_CURSORBLINK, 1);
+      /* ZigUI: zero means revert to the configured default cursor shape. */
+      settermprop_int (state, VTERM_PROP_CURSORSHAPE, 0);
+      break;
+    case 1:
       settermprop_bool(state, VTERM_PROP_CURSORBLINK, 1);
       settermprop_int (state, VTERM_PROP_CURSORSHAPE, VTERM_PROP_CURSORSHAPE_BLOCK);
       break;
@@ -1884,7 +1889,7 @@ static void request_status_string(VTermState *state, VTermStringFragment frag)
 
     case ' '|('q'<<8): {
       // Query DECSCUSR
-      int reply;
+      int reply = 2; /* Unspecified cursor shape reports as a block. */
       switch(state->mode.cursor_shape) {
         case VTERM_PROP_CURSORSHAPE_BLOCK:     reply = 2; break;
         case VTERM_PROP_CURSORSHAPE_UNDERLINE: reply = 4; break;
@@ -2111,6 +2116,7 @@ void vterm_state_reset(VTermState *state, int hard)
   state->mode.report_focus    = 0;
 
   state->mouse_flags = 0;
+  state->mouse_buttons = 0;
 
   state->vt->mode.ctrl8bit   = 0;
 
@@ -2147,7 +2153,7 @@ void vterm_state_reset(VTermState *state, int hard)
   // Initialise the props
   settermprop_bool(state, VTERM_PROP_CURSORVISIBLE, 1);
   settermprop_bool(state, VTERM_PROP_CURSORBLINK,   1);
-  settermprop_int (state, VTERM_PROP_CURSORSHAPE,   VTERM_PROP_CURSORSHAPE_BLOCK);
+  settermprop_int (state, VTERM_PROP_CURSORSHAPE,   0);
   if(hard)
     settermprop_bool(state, VTERM_PROP_REVERSE, 0);
 
@@ -2242,6 +2248,8 @@ int vterm_state_set_termprop(VTermState *state, VTermProp prop, VTermValue *val)
     }
     return 1;
   case VTERM_PROP_MOUSE:
+    if(!val->number || !state->mouse_flags)
+      state->mouse_buttons = 0;
     state->mouse_flags = 0;
     if(val->number)
       state->mouse_flags |= MOUSE_WANT_CLICK;

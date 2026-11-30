@@ -17,6 +17,9 @@ pub const Terminal = struct {
         workspace_root: ?[]const u8 = null,
         shell: settings.Terminal.Shell = .system,
         env: []const settings.Terminal.Variable = &.{},
+        /// Detected Windows virtual environment root, applied only to the child environment.
+        venv: ?[]const u8 = null,
+        prefs: settings.Terminal = .{},
         /// If absent, inherit the process environment before applying overrides.
         base_env: ?*const std.process.Environ.Map = null,
     };
@@ -63,7 +66,7 @@ pub const Terminal = struct {
             .request = request,
             .worker = undefined,
             .shell_name = undefined,
-            .engine = try vt.Engine.init(launch.size),
+            .engine = try vt.Engine.initWithPrefs(launch.size, launch.prefs),
             .wanted_size = launch.size,
         };
         errdefer self.engine.deinit();
@@ -99,6 +102,16 @@ pub const Terminal = struct {
         return .{ .screen = self.engine.snapshot(buffer, null), .running = self.running };
     }
 
+    /// Applies live decoder preferences; no borrowed setting is retained.
+    pub fn setPrefs(self: *Terminal, prefs: settings.Terminal) void {
+        const changed = changed: {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            break :changed self.engine.setPrefs(prefs);
+        };
+        if (changed) self.waker.wake();
+    }
+
     /// Encode immediately using the current terminal modes, then write asynchronously.
     /// Text and paste cannot submit a command; paste is single-line even in bracketed mode.
     pub fn send(self: *Terminal, input: contract.Input) !void {
@@ -113,6 +126,7 @@ pub const Terminal = struct {
             };
         }
         native.signal(self.request);
+        if (input == .mouse and input.mouse.action == .wheel) self.waker.wake();
     }
 
     /// Coalesce requests on the worker; resize both the decoder and ConPTY.
@@ -127,7 +141,7 @@ pub const Terminal = struct {
         native.signal(self.request);
     }
 
-    /// Positive deltas move toward older lines.
+    /// Scrolls local history only. Positive deltas move toward older lines.
     pub fn scroll(self: *Terminal, delta: i32) void {
         if (delta == 0) return;
         {
@@ -138,12 +152,12 @@ pub const Terminal = struct {
         self.waker.wake();
     }
 
-    fn take(self: *Terminal, applied: contract.Size, buffer: []u8) Work {
+    fn take(self: *Terminal, applied: contract.Size, buffer: []u8) !Work {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         if (!std.meta.eql(self.wanted_size, applied)) {
             // ConPTY may repaint before ResizePseudoConsole returns. Decode at the new size first.
-            self.engine.resize(self.wanted_size);
+            try self.engine.resize(self.wanted_size);
             return .{ .resize = self.wanted_size };
         }
         const pending = self.engine.output();
@@ -180,7 +194,7 @@ pub const Terminal = struct {
             while (true) {
                 // Neither a flood of writes nor resize requests may starve shutdown.
                 if (native.wait(conditions[0..3], 0) != native.wait_timeout) break :input;
-                switch (self.take(applied, &buffer)) {
+                switch (self.take(applied, &buffer) catch break :input) {
                     .resize => |size| {
                         if (!session.resize(size)) break :input;
                         self.waker.wake();
@@ -211,20 +225,14 @@ fn validateInput(input: contract.Input) !void {
             if (text.len > Terminal.max_input_bytes) return error.TerminalInputTooLong;
             const view = std.unicode.Utf8View.init(text) catch return error.InvalidTerminalInput;
             var it = view.iterator();
-            while (it.nextCodepoint()) |cp| if (isControl(cp)) return error.InvalidTerminalInput;
+            while (it.nextCodepoint()) |cp| if (contract.isControl(cp)) return error.InvalidTerminalInput;
         },
         .character => |char| {
             const cp = char.value;
-            if (!std.unicode.utf8ValidCodepoint(cp) or isControl(cp)) return error.InvalidTerminalInput;
+            if (!std.unicode.utf8ValidCodepoint(cp) or contract.isControl(cp)) return error.InvalidTerminalInput;
         },
-        .key => {},
+        .key, .mouse => {},
     }
-}
-
-fn isControl(cp: u21) bool {
-    return cp <= 0x1f or (cp >= 0x7f and cp <= 0x9f) or
-        cp == 0x061c or cp == 0x200e or cp == 0x200f or
-        (cp >= 0x2028 and cp <= 0x202e) or (cp >= 0x2066 and cp <= 0x2069);
 }
 
 fn screenContains(screen: contract.Screen, text: []const u8) bool {
@@ -265,6 +273,7 @@ test "Windows terminal edits live input, resizes, runs commands in an isolated c
     const terminal = try Terminal.start(t.allocator, t.io, .{
         .size = initial_size,
         .cwd = cwd,
+        .prefs = .{ .max_scroll_history_lines = 0, .blinking = .off },
         .shell = .{ .program = .{ .program = "CMD", .args = &.{ "/d", "/v:on" } } },
         .base_env = &env,
         .env = &.{.{ .name = "zigui_conpty_test", .value = "zigui-env-ok" }},
@@ -293,6 +302,7 @@ test "Windows terminal edits live input, resizes, runs commands in an isolated c
         if (!result.running) {
             try t.expect(phase == .exiting);
             try t.expectEqualStrings("cmd.exe", terminal.shell_name);
+            try t.expectEqual(0, result.screen.history_len);
             try t.expectError(error.TerminalStopped, terminal.send(.{ .text = "echo should not run" }));
             break;
         }
@@ -309,16 +319,21 @@ test "Windows terminal edits live input, resizes, runs commands in an isolated c
                 try terminal.send(enter);
                 try terminal.send(.{ .text = "echo !ZIGUI_CONPTY_TEST!" });
                 try terminal.send(enter);
+                try terminal.send(.{ .text = "title zigui-conpty-title" });
+                try terminal.send(enter);
                 phase = .command_output;
             },
             .command_output => if (screenContains(result.screen, marker) and
-                screenContains(result.screen, "zigui-cwd-ok") and screenContains(result.screen, "zigui-env-ok"))
+                screenContains(result.screen, "zigui-cwd-ok") and screenContains(result.screen, "zigui-env-ok") and
+                std.mem.endsWith(u8, result.screen.title.slice(), "zigui-conpty-title"))
             {
+                terminal.setPrefs(.{ .max_scroll_history_lines = 0, .blinking = .on });
                 terminal.resize(resized);
                 phase = .resizing;
             },
             .resizing => if (std.meta.eql(result.screen.size, resized)) {
                 try t.expectEqual(@as(usize, resized.cols) * resized.rows, result.screen.cells.len);
+                if (result.screen.cursor) |cursor| try t.expect(cursor.blink);
                 try terminal.send(.{ .text = "exit" });
                 try terminal.send(enter);
                 phase = .exiting;

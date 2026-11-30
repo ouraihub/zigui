@@ -67,6 +67,7 @@ fn build(c: *Context, view: context.View) void {
     c.frame_after_ms = null;
     c.ime_caret = null;
     c.keyboard_owner = 0;
+    c.meta_owner = 0;
     c.completion_owner = 0;
     c.completion_anchor = null;
     c.regions.clearRetainingCapacity();

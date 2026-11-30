@@ -255,6 +255,8 @@ test "terminal settings display custom values and request changes without mutati
     try t.expect(page.requested.? == .edit_terminal_json);
     try tester.click("Reload terminal settings from JSON");
     try t.expect(page.requested.? == .reload_terminal_json);
+    try tester.click("Edit in settings.json: Detect Virtual Environment");
+    try t.expect(page.requested.? == .edit_terminal_json);
 
     try tester.click("Font");
     try tester.expectText("Could not save or reload terminal settings.");
@@ -306,4 +308,36 @@ test "terminal settings display custom values and request changes without mutati
     const narrow_action = try tester.find(fallback);
     try t.expect(narrow_action.x + narrow_action.w < tester.ctx.size.w);
     try t.expect(page.requested.? == .edit_terminal_json);
+
+    tester.ctx.size.w = 900;
+    tester.frame(view);
+    try tester.click("Increase Font Weight");
+    try t.expectEqual(@as(u16, 500), page.requested.?.terminal.font_weight);
+    try tester.click("Display Settings");
+    try tester.click("Cursor Shape");
+    try tester.click("Hollow");
+    try t.expectEqual(settings.Terminal.CursorShape.hollow, page.requested.?.terminal.cursor_shape);
+    try tester.click("Behavior Settings");
+    try tester.click("Copy on Select");
+    try t.expect(page.requested.?.terminal.copy_on_select);
+    try tester.click("Layout Settings");
+    try tester.click("Dock Position");
+    try tester.click("Right");
+    try t.expectEqual(settings.Terminal.Dock.right, page.requested.?.terminal.dock);
+    try tester.click("Advanced Settings");
+    try tester.click("Decrease Max Scroll History Lines");
+    try t.expectEqual(@as(u32, 9000), page.requested.?.terminal.max_scroll_history_lines);
+    try tester.click("Edit Max Scroll History Lines");
+    tester.key(.a, .{ .ctrl = true });
+    tester.typeText("1234");
+    tester.key(.enter, .{});
+    try t.expectEqual(@as(u32, 1234), page.requested.?.terminal.max_scroll_history_lines);
+    try tester.scroll("Settings Navigation", .{ .y = 170 });
+    try tester.click("Toolbar");
+    try tester.click("Breadcrumbs");
+    try t.expect(page.requested.?.terminal.breadcrumbs);
+    try tester.click("Scrollbar");
+    try tester.click("Show Scrollbar");
+    try tester.click("Always");
+    try t.expectEqual(settings.Terminal.Scrollbar.always, page.requested.?.terminal.scrollbar);
 }

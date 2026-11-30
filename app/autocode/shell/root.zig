@@ -29,7 +29,7 @@ const Panel = dock.Panel;
 const Sidebar = dock.Sidebar;
 const LeftDock = dock.LeftDock;
 const FocusDestination = enum { sidebar, center };
-const default_terminal_extent: f32 = 320;
+const TerminalSettings = @import("autocode_settings_contract").Terminal;
 
 pub const Shell = struct {
     pub const OpenKind = enum { file, folder, close_project };
@@ -37,6 +37,11 @@ pub const Shell = struct {
     left: LeftDock = .{},
     right: Panel = .{ .open = false, .extent = 248 },
     bottom: Panel = .{ .open = false, .extent = 224 },
+    terminal_open: bool = false,
+    terminal_extents: std.EnumArray(TerminalSettings.Dock, ?f32) = .initFill(null),
+    /// Previous layout's terminal focus, used only when its subtree moves.
+    terminal_focus: ui.Id = 0,
+    terminal_frame_dock: ?TerminalSettings.Dock = null,
     active_tab: Tab = .overview,
     workspace_open: bool = true,
     locale: Locale = .zh_cn,
@@ -72,7 +77,6 @@ pub const Shell = struct {
         s.left.active = .conversations;
         s.active_tab = .chat;
         s.workspace_open = false;
-        s.bottom = .{ .open = false, .extent = default_terminal_extent };
     }
 
     /// Reveals the document tab after a file selection.
@@ -143,7 +147,7 @@ pub const Shell = struct {
             title,
             dock.caption_height,
             !s.center.zoomed and s.left.panel.open,
-            !s.center.zoomed and s.bottom.open,
+            !s.center.zoomed and s.terminalOpen(),
             nav.enabled(s),
             s.center.split_menu or s.settingsOpen() or chat_menu_open,
         )) |cmd| {
@@ -171,7 +175,7 @@ pub const Shell = struct {
             ui.spacer(c);
             if (ui.iconButton(c, "status-terminal", s.locale.text(.terminal), .terminal, .{
                 .size = dock.status_height - 2,
-                .selected = !s.center.zoomed and s.bottom.open,
+                .selected = !s.center.zoomed and s.terminalOpen(),
             }).clicked) s.toggleTerminal(c);
         }
         s.center.observe(s, c);
@@ -250,20 +254,41 @@ pub const Shell = struct {
         }
     }
 
+    /// Replaces borrowed preferences; only a changed default clears its resize overrides.
+    pub fn setTerminalPreferences(s: *Shell, prefs: TerminalSettings) void {
+        const pane = s.terminal orelse return;
+        if (prefs.default_width != pane.prefs.default_width) {
+            s.terminal_extents.set(.left, null);
+            s.terminal_extents.set(.right, null);
+        }
+        if (prefs.default_height != pane.prefs.default_height) s.terminal_extents.set(.bottom, null);
+        pane.prefs = prefs;
+    }
+
+    /// The requested visibility, even when zoom or available space suppresses drawing.
+    pub fn terminalOpen(s: *const Shell) bool {
+        return if (s.terminal != null) s.terminal_open else s.bottom.open;
+    }
+
     /// Opens the dock and starts its first session, or hides it without stopping the shell.
     pub fn toggleTerminal(s: *Shell, c: *ui.Context) void {
-        if (s.center.zoomed) {
-            s.center.zoomed = false;
-            s.bottom.open = true;
-        } else s.bottom.open = !s.bottom.open;
-        if (s.terminal) |terminal| {
-            terminal.focus_input = s.bottom.open;
-            if (s.bottom.open) {
-                if (terminal.status == .idle) terminal.status = .starting;
-            } else {
-                s.focus_request = .center;
-            }
+        const terminal = s.terminal orelse return s.toggleOutput(c);
+        s.terminal_open = s.center.zoomed or !s.terminal_open;
+        s.center.zoomed = false;
+        terminal.focus_input = s.terminal_open;
+        if (s.terminal_open) {
+            s.focus_request = null;
+            if (terminal.status == .idle) terminal.status = .starting;
+        } else {
+            terminal.resetInteraction();
+            s.focus_request = .center;
         }
+        c.changed = true;
+    }
+
+    pub fn toggleOutput(s: *Shell, c: *ui.Context) void {
+        s.bottom.open = s.center.zoomed or !s.bottom.open;
+        s.center.zoomed = false;
         c.changed = true;
     }
 

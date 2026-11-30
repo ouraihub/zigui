@@ -112,10 +112,15 @@ pub const WM_NCHITTEST = 0x0084;
 pub const WM_KEYDOWN = 0x0100;
 pub const WM_CHAR = 0x0102;
 pub const WM_SYSKEYDOWN = 0x0104;
+pub const WM_SYSCHAR = 0x0106;
 pub const WM_TIMER = 0x0113;
 pub const WM_MOUSEMOVE = 0x0200;
 pub const WM_LBUTTONDOWN = 0x0201;
 pub const WM_LBUTTONUP = 0x0202;
+pub const WM_RBUTTONDOWN = 0x0204;
+pub const WM_RBUTTONUP = 0x0205;
+pub const WM_MBUTTONDOWN = 0x0207;
+pub const WM_MBUTTONUP = 0x0208;
 pub const WM_MOUSEWHEEL = 0x020A;
 pub const WM_MOUSEHWHEEL = 0x020E;
 pub const WM_CAPTURECHANGED = 0x0215;
@@ -171,6 +176,7 @@ pub const VK_CONTROL = 0x11;
 pub const VK_MENU = 0x12;
 pub const VK_LWIN = 0x5B;
 pub const VK_RWIN = 0x5C;
+pub const VK_RMENU = 0xA5;
 
 /// `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`.
 pub const per_monitor_aware_v2: isize = -4;

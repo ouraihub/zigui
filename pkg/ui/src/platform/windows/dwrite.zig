@@ -288,6 +288,16 @@ pub const DirectWriteText = struct {
         errdefer l.release();
         if (!style.wrap or max_w >= unbounded) try l.setWordWrapping(api.word_wrapping_no_wrap);
         if (style.font.fallbacks.len != 0) try d.applyFallback(l, collection.?, style.font.fallbacks);
+        if (style.font.features.len != 0) {
+            const typography = try d.factory.createTypography();
+            defer typography.release();
+            for (style.font.features) |feature| {
+                const tag = @as(u32, feature.tag[0]) | @as(u32, feature.tag[1]) << 8 |
+                    @as(u32, feature.tag[2]) << 16 | @as(u32, feature.tag[3]) << 24;
+                try typography.addFontFeature(tag, feature.value);
+            }
+            try l.setTypography(typography, @intCast(units.len));
+        }
         return l;
     }
 

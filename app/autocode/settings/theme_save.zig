@@ -139,22 +139,36 @@ pub fn patchTerminal(
             }
             break :blk std.json.Stringify.valueAlloc(arena, family, .{});
         },
+        inline else => |value| blk: {
+            if (@TypeOf(value) == f32) {
+                if (!std.math.isFinite(value)) return error.InvalidSettings;
+            }
+            break :blk std.json.Stringify.valueAlloc(arena, value, .{});
+        },
     };
-    const found = try fields(arena, normalized, .{ "terminal", "" });
-    const span = found.values[0] orelse {
-        const body = try std.mem.concat(arena, u8, &.{ "{", try member(arena, key, encoded), "}" });
-        return insert(arena, source, found, try member(arena, "terminal", body));
+    const path: []const []const u8 = switch (change) {
+        .breadcrumbs => &.{ "terminal", "toolbar", key },
+        .scrollbar => &.{ "terminal", "scrollbar", "show" },
+        else => &.{ "terminal", key },
     };
-    if (json.field(root, "terminal").? != .object) return error.InvalidSettings;
-    const nested = try fields(arena, normalized[span.start..span.end], .{ key, "" });
-    if (nested.values[0]) |at| return splice(arena, source, .{
-        .start = span.start + at.start,
-        .end = span.start + at.end,
-    }, encoded);
-    return insert(arena, source, .{
-        .after_open = span.start + nested.after_open,
-        .has_members = nested.has_members,
-    }, try member(arena, key, encoded));
+    return patchMember(arena, source, normalized, path, encoded);
+}
+
+fn patchMember(arena: Allocator, source: []const u8, normalized: []const u8, path: []const []const u8, value: []const u8) (json.Error || error{InvalidSettings})![]const u8 {
+    const found = try fields(arena, normalized, .{ path[0], "" });
+    if (found.values[0]) |span| {
+        if (path.len == 1) return splice(arena, source, span, value);
+        if (normalized[span.start] != '{') return error.InvalidSettings;
+        const inner = try patchMember(arena, source[span.start..span.end], normalized[span.start..span.end], path[1..], value);
+        return splice(arena, source, span, inner);
+    }
+    var encoded = value;
+    var i = path.len;
+    while (i > 1) {
+        i -= 1;
+        encoded = try std.mem.concat(arena, u8, &.{ "{", try member(arena, path[i], encoded), "}" });
+    }
+    return insert(arena, source, found, try member(arena, path[0], encoded));
 }
 
 const Edit = struct { span: Span, text: []const u8 };

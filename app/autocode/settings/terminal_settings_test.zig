@@ -187,6 +187,33 @@ test "terminal font family saves one JSONC member and resets to inheritance" {
     try expectFile(tmp.dir, prefix ++ "null" ++ suffix);
 }
 
+test "terminal display and behavior edits preserve sibling JSONC members" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const source =
+        \\{"terminal":{"scrollbar":{"show": /* keep */ null,"other":1,},
+        \\"line_height":{"custom":1.7},"detect_venv":{"on":{"directories":[".venv"]}},
+        \\"font_features":{"liga":false,"ss01":2},"max_scroll_history_lines":500000}}
+    ;
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "settings.json", .data = source });
+    var updated = try Config.saveTerminal(gpa, t.io, tmp.dir, .{ .scrollbar = .always });
+    defer updated.deinit();
+    try t.expect(updated.terminal.scrollbar == .always);
+    try t.expectEqual(@as(f32, 1.7), updated.terminal.line_height);
+    try t.expectEqualStrings(".venv", updated.terminal.detect_venv.?[0]);
+    try t.expectEqual(@as(u32, 2), updated.terminal.font_features[1].value);
+    try t.expectEqual(@as(u32, 100_000), updated.terminal.max_scroll_history_lines);
+    const expected = try std.mem.replaceOwned(u8, gpa, source, "null", "\"always\"");
+    defer gpa.free(expected);
+    try expectFile(tmp.dir, expected);
+    try t.expectError(error.InvalidSettings, Config.saveTerminal(gpa, t.io, tmp.dir, .{ .font_weight = 99 }));
+    try expectFile(tmp.dir, expected);
+    var next = try Config.saveTerminal(gpa, t.io, tmp.dir, .{ .breadcrumbs = true });
+    defer next.deinit();
+    try t.expect(next.terminal.breadcrumbs);
+    try t.expect(next.terminal.scrollbar == .always);
+}
+
 fn expectFonts(expected: []const []const u8, actual: []const []const u8) !void {
     try t.expectEqual(expected.len, actual.len);
     for (expected, actual) |want, got| try t.expectEqualStrings(want, got);

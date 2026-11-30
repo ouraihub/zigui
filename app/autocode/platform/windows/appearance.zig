@@ -23,19 +23,18 @@ extern "advapi32" fn RegGetValueW(
 
 /// Missing or unreadable personalization settings leave the default appearance unchanged.
 pub fn prefersDark() bool {
-    const key = utf16("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+    return userDword("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", "AppsUseLightTheme") == 0;
+}
+
+pub fn autoHideScrollbars() bool {
+    return (userDword("Control Panel\\Accessibility", "DynamicScrollbars") orelse 1) != 0;
+}
+
+fn userDword(comptime key: []const u8, comptime name: []const u8) ?u32 {
     const hkcu: usize = @bitCast(@as(isize, -2147483647));
     const rrf_rt_reg_dword = 0x00000010;
-    var light: u32 = 1;
+    var value: u32 = 0;
     var size: u32 = @sizeOf(u32);
-    const status = RegGetValueW(
-        hkcu,
-        key,
-        utf16("AppsUseLightTheme"),
-        rrf_rt_reg_dword,
-        null,
-        &light,
-        &size,
-    );
-    return status == 0 and size == @sizeOf(u32) and light == 0;
+    const status = RegGetValueW(hkcu, utf16(key), utf16(name), rrf_rt_reg_dword, null, &value, &size);
+    return if (status == 0 and size == @sizeOf(u32)) value else null;
 }

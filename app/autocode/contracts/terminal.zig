@@ -29,7 +29,18 @@ pub const Cell = struct {
 pub const Cursor = struct {
     row: u16 = 0,
     col: u16 = 0,
-    shape: enum { block, underline, bar } = .block,
+    shape: enum { block, underline, bar, hollow } = .block,
+    blink: bool = false,
+};
+
+pub const Title = struct {
+    pub const capacity = 512;
+    bytes: [capacity]u8 = @splat(0),
+    len: u16 = 0,
+
+    pub fn slice(self: *const Title) []const u8 {
+        return self.bytes[0..self.len];
+    }
 };
 
 pub const Screen = struct {
@@ -37,6 +48,12 @@ pub const Screen = struct {
     cells: []const Cell = &.{},
     cursor: ?Cursor = null,
     scrolled: bool = false,
+    history_len: u32 = 0,
+    scroll_offset: u32 = 0,
+    alternate: bool = false,
+    mouse_reporting: bool = false,
+    title: Title = .{},
+    bell_count: u64 = 0,
 };
 
 pub const Key = enum {
@@ -70,9 +87,33 @@ pub const Key = enum {
 
 pub const Mods = packed struct(u3) { shift: bool = false, alt: bool = false, ctrl: bool = false };
 
+pub const Mouse = struct {
+    pub const Button = enum { left, middle, right };
+    pub const Action = union(enum) {
+        move,
+        press: Button,
+        release: Button,
+        /// Whole steps; positive x is right and positive y is up.
+        wheel: struct { x: i32 = 0, y: i32 = 0 },
+    };
+
+    /// Zero-based grid coordinates. Events outside the live grid are ignored.
+    row: u16,
+    col: u16,
+    mods: Mods = .{},
+    action: Action,
+};
+
 pub const Input = union(enum) {
     text: []const u8,
     paste: []const u8,
     key: struct { value: Key, mods: Mods },
     character: struct { value: u21, mods: Mods },
+    mouse: Mouse,
 };
+
+pub fn isControl(cp: u21) bool {
+    return cp <= 0x1f or (cp >= 0x7f and cp <= 0x9f) or
+        cp == 0x061c or cp == 0x200e or cp == 0x200f or
+        (cp >= 0x2028 and cp <= 0x202e) or (cp >= 0x2066 and cp <= 0x2069);
+}

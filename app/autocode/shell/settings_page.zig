@@ -4,6 +4,7 @@ const i18n = @import("autocode_i18n");
 const settings = @import("autocode_settings_contract");
 const nav = @import("settings_nav.zig");
 const content_view = @import("settings_content.zig");
+const terminal_view = @import("settings_terminal.zig");
 const ThemeChoice = settings.ThemeChoice;
 pub const ModelServices = @import("zigui_model_services_view").Page;
 pub const CodingPartners = @import("coding_partners.zig").Page;
@@ -58,12 +59,19 @@ pub const Page = struct {
     terminal_font: ui.text_system.Font = .{},
     terminal_families: []const []const u8 = &.{},
     terminal_font_picker: @import("terminal_font_picker.zig").Picker = .{},
+    terminal_number: ?struct { key: []const u8, buffer: ui.EditBuffer } = null,
 
     pub fn deinit(self: *Page) void {
         if (self.services) |*services| services.deinit();
         self.partners.deinit();
         if (self.nav_query) |*query| query.deinit();
         self.terminal_font_picker.deinit();
+        self.cancelTerminalNumber();
+    }
+
+    pub fn cancelTerminalNumber(self: *Page) void {
+        if (self.terminal_number) |*draft| draft.buffer.deinit();
+        self.terminal_number = null;
     }
 
     pub fn show(self: *Page, section: Section) void {
@@ -102,6 +110,7 @@ pub const Page = struct {
 
     fn applySelection(self: *Page, entry: nav.Entry, focus_content: bool) void {
         self.terminal_font_picker.open = false;
+        self.cancelTerminalNumber();
         if (self.section == .services and entry.section != .services) {
             if (self.services) |*services| services.hide();
         }
@@ -205,7 +214,7 @@ pub const Page = struct {
             .partners => self.partners.draw(c, locale),
             .services => if (self.services) |*services| services.draw(c, if (locale == .zh_cn) .zh_cn else .en, if (tree_size) |size| @max(0, size.w - nav_width - m.stroke) else @max(0, controls_width)) else drawUnavailable(c, locale, page, entry),
             .keymap => content_view.drawKeymap(self.keymap_bindings, c, locale, page, entry),
-            .terminal, .terminal_environment, .terminal_font => content_view.drawTerminal(self, c, locale, page, entry, pane_width),
+            .terminal, .terminal_environment, .terminal_font, .terminal_display, .terminal_behavior, .terminal_layout, .terminal_advanced, .terminal_toolbar, .terminal_scrollbar => terminal_view.drawTerminal(self, c, locale, page, entry, pane_width),
             .agent_chat => self.drawAgentSettings(c, locale, page, entry),
             .unavailable => drawUnavailable(c, locale, page, entry),
         };

@@ -50,7 +50,21 @@ pub fn run(
             try settings_window.open(app, false, .{ .w = 900, .h = 743 });
             if (app.shell.preferences.terminal_families.len == 0)
                 return error.TerminalFontCatalogMissing;
-            return captureFrame(app, app.settings_window.?, options.capture.?);
+            const settings = app.settings_window.?;
+            // Windows can limit HWND height to the monitor; use the same native text
+            // system and view in an offscreen viewport for the full scrolling page.
+            var capture = try ui.Tester.initWith(app.allocator, settings.ctx.text, .{
+                .size = .{ .w = 900, .h = 2580 },
+                .theme = settings.ctx.theme,
+            });
+            defer capture.deinit();
+            capture.frame(settings.view);
+            const layout = if (app.shell.locale == .zh_cn) "显示滚动条" else "Show Scrollbar";
+            const control = try capture.find(layout);
+            if (control.y + control.h > capture.ctx.size.h) return error.TerminalSettingsCaptureClipped;
+            var pixmap = try capture.render(settings.ctx.theme.background);
+            defer pixmap.deinit(app.allocator);
+            return writeCapture(app, pixmap, options.capture.?);
         },
         else => {},
     }
@@ -158,6 +172,10 @@ fn captureSettings(app: *Workbench, view: cli.CaptureView, path: []const u8) !vo
 
 fn captureFrame(app: *const Workbench, window: *ui.platform.Window, path: []const u8) !void {
     const pixmap = window.pixmap orelse return error.WorkbenchFrameMissing;
+    return writeCapture(app, pixmap, path);
+}
+
+fn writeCapture(app: *const Workbench, pixmap: ui.png.Pixmap, path: []const u8) !void {
     const bytes = try ui.png.encode(app.allocator, pixmap);
     defer app.allocator.free(bytes);
     try std.Io.Dir.cwd().writeFile(app.io, .{ .sub_path = path, .data = bytes });

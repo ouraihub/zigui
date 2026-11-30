@@ -46,9 +46,13 @@ pub fn projectTerminal(self: *Workbench, buffer_font_size: f32) void {
     page.terminal_font = .{
         .family = self.config.terminal.font_family orelse self.config.buffer_font_family,
         .fallbacks = self.config.terminal.font_fallbacks orelse self.config.buffer_font_fallbacks,
+        .features = self.config.terminal.font_features,
     };
+    var prefs = self.config.terminal;
+    prefs.font_size = prefs.font_size orelse buffer_font_size;
+    self.shell.setTerminalPreferences(prefs);
     if (self.shell.terminal) |pane| {
-        pane.font_size = self.config.terminal.font_size orelse buffer_font_size;
+        pane.system_auto_hide_scrollbars = @import("platform/windows/appearance.zig").autoHideScrollbars();
         pane.font = page.terminal_font;
     }
 }
@@ -117,6 +121,7 @@ fn settingsDestroyed(ptr: *anyopaque) void {
     partners.dismissRemoval(self);
     page.open = false;
     page.terminal_font_picker.open = false;
+    page.cancelTerminalNumber();
     page.pending_section = null;
     page.detached = false;
     if (page.services) |*service| service.hide();

@@ -15,16 +15,24 @@ typedef struct {
   int shape;
   bool visible;
   bool alternate;
+  bool blink;
+  bool mouse_reporting;
+  VTermPos mouse_pos;
+  int mouse_buttons;
 } ZigVtView;
 
 typedef int ZigVtPushLine(int cols, const void *cells, void *user);
 typedef int ZigVtPopLine(int cols, void *cells, void *user);
 typedef int ZigVtClearHistory(void *user);
+typedef void ZigVtTitle(const char *data, size_t len, bool initial, bool final, void *user);
+typedef void ZigVtBell(void *user);
 
 typedef struct {
   ZigVtPushLine *push;
   ZigVtPopLine *pop;
   ZigVtClearHistory *clear;
+  ZigVtTitle *title;
+  ZigVtBell *bell;
   void *user;
 } ZigVtHistoryCallbacks;
 
@@ -33,9 +41,14 @@ void zig_vt_setup(VTermScreen *screen, ZigVtHistoryCallbacks *callbacks);
 void zig_vt_view(const VTerm *vt, ZigVtView *view);
 void zig_vt_get_cell(const VTermScreen *screen, VTermPos pos, ZigVtCell *out);
 
-void *zig_vt_alloc_history(size_t cells);
-void zig_vt_store_line(const VTerm *vt, void *history, size_t offset, int cols, const void *cells);
-void zig_vt_restore_line(const VTerm *vt, const void *history, size_t offset, int stored_cols, int cols, void *cells);
-void zig_vt_history_cell(const VTerm *vt, const VTermScreen *screen, const void *history, size_t offset, ZigVtCell *out);
+/* Save/restore libvterm's physical cells. Ownership of an allocated line belongs to the caller. */
+void *zig_vt_alloc_line(int cols);
+void zig_vt_store_line(const VTerm *vt, void *line, int cols, const void *cells);
+void zig_vt_restore_line(const VTerm *vt, const void *line, int stored_cols, int cols, void *cells);
+void zig_vt_history_cell(const VTerm *vt, const VTermScreen *screen, const void *line, size_t col, ZigVtCell *out);
+
+/* Set button-event coordinates without synthesizing a motion event. */
+void zig_vt_mouse_position(VTerm *vt, int row, int col);
+void zig_vt_mouse_restore(VTerm *vt, int row, int col, int buttons);
 
 #endif

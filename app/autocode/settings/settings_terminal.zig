@@ -16,6 +16,24 @@ pub fn apply(out: *Terminal, arena: Allocator, root: Value) Error!void {
     if (json.field(terminal, "font_size")) |value| out.font_size = try fontSize(value);
     if (json.field(terminal, "font_family")) |value| out.font_family = try fontFamily(value);
     if (json.field(terminal, "font_fallbacks")) |value| out.font_fallbacks = try fontFallbacks(arena, value);
+    if (json.field(terminal, "font_features")) |value| out.font_features = try fontFeatures(arena, value);
+    if (json.field(terminal, "line_height")) |value| out.line_height = try lineHeight(value);
+    if (json.field(terminal, "detect_venv")) |value| out.detect_venv = try venv(arena, value);
+    const fields = @typeInfo(Terminal.Change).@"union";
+    inline for (fields.field_names, fields.field_types) |key, T| {
+        const tag = @field(std.meta.Tag(Terminal.Change), key);
+        switch (tag) {
+            .shell, .working_directory, .font_size, .font_family => {},
+            else => {
+                const value = switch (tag) {
+                    .breadcrumbs => try nested(terminal, "toolbar", key),
+                    .scrollbar => try nested(terminal, key, "show"),
+                    else => json.field(terminal, key),
+                };
+                if (value) |v| @field(out, key) = try settingValue(T, tag, v);
+            },
+        }
+    }
 }
 
 fn shell(arena: Allocator, value: Value) Error!Terminal.Shell {
@@ -98,12 +116,75 @@ fn environment(arena: Allocator, value: Value) Error![]const Terminal.Variable {
 }
 
 fn fontSize(value: Value) Error!?f32 {
-    const number: f64 = switch (value) {
-        .null => return null,
-        .float => |n| n,
-        .integer => |n| @floatFromInt(n),
+    if (value == .null) return null;
+    return try number(value, Terminal.min_font_size, Terminal.max_font_size);
+}
+
+fn nested(terminal: Value, parent: []const u8, key: []const u8) Error!?Value {
+    const obj = json.field(terminal, parent) orelse return null;
+    if (obj != .object) return error.InvalidSettings;
+    return json.field(obj, key);
+}
+
+fn settingValue(comptime T: type, comptime tag: std.meta.Tag(Terminal.Change), value: Value) Error!T {
+    if (value == .null) return @field(@as(Terminal, .{}), @tagName(tag));
+    return switch (T) {
+        bool => if (value == .bool) value.bool else error.InvalidSettings,
+        u16 => if (value == .integer and value.integer >= 100 and value.integer <= 900) @intCast(value.integer) else error.InvalidSettings,
+        u32 => if (value == .integer and value.integer >= 0) @intCast(@min(value.integer, Terminal.max_history)) else error.InvalidSettings,
+        f32 => switch (tag) {
+            .minimum_contrast => number(value, 0, 106),
+            .scroll_multiplier => number(value, 0.1, Terminal.max_scroll_multiplier),
+            else => number(value, 1, Terminal.max_dock_extent),
+        },
+        else => std.meta.stringToEnum(T, try text(value, false)) orelse error.InvalidSettings,
+    };
+}
+
+fn number(value: Value, min: f64, max: f64) Error!f32 {
+    const n: f64 = switch (value) {
+        .integer => |i| @floatFromInt(i),
+        .float => |f| f,
         else => return error.InvalidSettings,
     };
-    if (!(number >= Terminal.min_font_size and number <= Terminal.max_font_size)) return error.InvalidSettings;
-    return @floatCast(number);
+    if (!(n >= min and n <= max)) return error.InvalidSettings;
+    return @floatCast(n);
+}
+
+fn lineHeight(value: Value) Error!f32 {
+    if (value == .null) return 1.3;
+    if (value == .object) return number(json.field(value, "custom") orelse return error.InvalidSettings, 1, 4);
+    const name = try text(value, false);
+    if (std.mem.eql(u8, name, "standard")) return 1.3;
+    if (std.mem.eql(u8, name, "comfortable")) return 1.618;
+    return error.InvalidSettings;
+}
+
+fn venv(arena: Allocator, value: Value) Error!?[]const []const u8 {
+    if (value == .string and std.mem.eql(u8, value.string, "off")) return null;
+    const on = json.field(value, "on") orelse return error.InvalidSettings;
+    if (on != .object) return error.InvalidSettings;
+    return (try fontFallbacks(arena, json.field(on, "directories") orelse .null)) orelse Terminal.venv_directories;
+}
+
+const Feature = @import("zigui_ui").text_system.Feature;
+
+fn fontFeatures(arena: Allocator, value: Value) Error![]const Feature {
+    if (value == .null) return &.{};
+    if (value != .object or value.object.count() > 128) return error.InvalidSettings;
+    const result = try arena.alloc(Feature, value.object.count());
+    var it = value.object.iterator();
+    for (result) |*feature| {
+        const item = it.next().?;
+        const tag = item.key_ptr.*;
+        if (tag.len != 4) return error.InvalidSettings;
+        for (tag) |ch| if (ch < 0x20 or ch > 0x7e) return error.InvalidSettings;
+        const amount: u32 = switch (item.value_ptr.*) {
+            .bool => |enabled| @intFromBool(enabled),
+            .integer => |n| std.math.cast(u32, n) orelse return error.InvalidSettings,
+            else => return error.InvalidSettings,
+        };
+        feature.* = .{ .tag = tag[0..4].*, .value = amount };
+    }
+    return result;
 }

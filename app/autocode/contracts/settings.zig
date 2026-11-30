@@ -1,6 +1,7 @@
 //! Borrowed workbench settings values. No configuration loading or extension management.
 const std = @import("std");
 const Color = @import("zigui_ui").Color;
+const ui = @import("zigui_ui");
 
 /// An evaluated byte range and its syntax scope; shared with the highlighter.
 pub const HighlightSpan = @import("autocode_highlight_span").Span;
@@ -52,15 +53,44 @@ pub const Terminal = struct {
         always: []const u8,
     };
     pub const Variable = struct { name: []const u8, value: []const u8 };
+    pub const CursorShape = enum { block, underline, bar, hollow };
+    pub const Blink = enum { terminal_controlled, off, on };
+    pub const Switch = enum { on, off };
+    pub const Bell = enum { off, system };
+    pub const Dock = enum { bottom, left, right };
+    pub const Scrollbar = enum { auto, system, always, never };
+    pub const venv_directories: []const []const u8 = &.{ ".env", "env", ".venv", "venv" };
+
     pub const Change = union(enum) {
         shell: Shell,
         working_directory: Directory,
         font_size: ?f32,
         font_family: ?[]const u8,
+        font_weight: u16,
+        cursor_shape: CursorShape,
+        blinking: Blink,
+        alternate_scroll: Switch,
+        option_as_meta: bool,
+        copy_on_select: bool,
+        keep_selection_on_copy: bool,
+        open_links_in_mouse_mode: bool,
+        bell: Bell,
+        dock: Dock,
+        default_width: f32,
+        default_height: f32,
+        max_scroll_history_lines: u32,
+        scroll_multiplier: f32,
+        minimum_contrast: f32,
+        breadcrumbs: bool,
+        scrollbar: Scrollbar,
     };
 
     pub const min_font_size = 6;
     pub const max_font_size = 96;
+    pub const max_history = 100_000;
+    pub const min_dock_extent = 112;
+    pub const max_dock_extent = 4096;
+    pub const max_scroll_multiplier = 20;
 
     shell: Shell = .system,
     working_directory: Directory = .current_project_directory,
@@ -68,6 +98,27 @@ pub const Terminal = struct {
     font_size: ?f32 = null,
     font_family: ?[]const u8 = null,
     font_fallbacks: ?[]const []const u8 = null,
+    font_weight: u16 = 400,
+    font_features: []const ui.text_system.Feature = &.{},
+    line_height: f32 = 1.3,
+    cursor_shape: CursorShape = .block,
+    blinking: Blink = .terminal_controlled,
+    alternate_scroll: Switch = .on,
+    option_as_meta: bool = false,
+    copy_on_select: bool = false,
+    keep_selection_on_copy: bool = true,
+    open_links_in_mouse_mode: bool = true,
+    bell: Bell = .off,
+    dock: Dock = .bottom,
+    default_width: f32 = 640,
+    default_height: f32 = 320,
+    /// Opt in before adding workspace executables to a new shell's PATH.
+    detect_venv: ?[]const []const u8 = null,
+    max_scroll_history_lines: u32 = 10_000,
+    scroll_multiplier: f32 = 1,
+    minimum_contrast: f32 = 45,
+    breadcrumbs: bool = false,
+    scrollbar: Scrollbar = .auto,
 };
 
 /// Borrowed immutable color layers in descending precedence, plus a built-in palette.
