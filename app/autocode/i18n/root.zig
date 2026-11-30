@@ -237,6 +237,11 @@ pub const Message = enum {
     settings_search,
     settings_focus_nav,
     settings_focus_content,
+    agent_composer_hint,
+    agent_file_suggestions,
+    agent_command_suggestions,
+    agent_no_file_suggestions,
+    agent_no_command_suggestions,
 };
 
 const catalog = [@typeInfo(Message).@"enum".field_names.len][2][]const u8{
@@ -473,4 +478,9 @@ const catalog = [@typeInfo(Message).@"enum".field_names.len][2][]const u8{
     .{ "搜索设置…", "Search settings…" },
     .{ "聚焦到导航栏", "Focus Navbar" },
     .{ "聚焦到内容区", "Focus Content" },
+    .{ "向智能体提问。@ 引用文件，/ 使用命令", "Ask the agent. @ for files, / for commands" },
+    .{ "文件候选", "File suggestions" },
+    .{ "命令候选", "Command suggestions" },
+    .{ "没有匹配的项目文件", "No matching project files" },
+    .{ "没有匹配的可用命令", "No matching available commands" },
 };

@@ -24,6 +24,8 @@ pub const max_builds = 3;
 
 pub const InteractOptions = struct {
     focusable: bool = true,
+    /// Pointer activation does not change keyboard focus (e.g. completion rows).
+    preserve_focus: bool = false,
     /// Accessible name; Tester finds the box by it.
     name: ?[]const u8 = null,
     cursor: @import("intent.zig").Cursor = .hand,
@@ -40,6 +42,7 @@ pub fn runFrame(c: *Context, view: context.View) void {
         builds += 1;
         c.input.clearEvents();
         c.clicked = 0;
+        c.completion_target = 0;
         c.released_active = 0;
         if (!c.changed) break;
         if (builds == max_builds) {
@@ -63,6 +66,8 @@ fn build(c: *Context, view: context.View) void {
     c.animating = false;
     c.frame_after_ms = null;
     c.ime_caret = null;
+    c.completion_owner = 0;
+    c.completion_anchor = null;
     c.regions.clearRetainingCapacity();
     c.region_nodes.clearRetainingCapacity();
     c.nodes.append(c.gpa, .{
@@ -74,6 +79,11 @@ fn build(c: *Context, view: context.View) void {
     view.run(view.ptr, c);
     std.debug.assert(c.stack.items.len == 1); // a box was opened and not ended
     layout.run(c);
+    if (c.completion_anchor) |anchor| {
+        if (c.rectOf(anchor.id)) |rect| {
+            if (!std.meta.eql(rect, anchor.rect)) c.changed = true;
+        }
+    }
     for (c.regions.items, c.region_nodes.items) |*r, n| r.rect = c.node(n).rect;
     if (c.ime_caret) |*caret| {
         const box = c.node(caret.node).rect;
@@ -88,8 +98,12 @@ fn answerInput(c: *Context) void {
     updateHot(c);
     if (in.pressed) {
         c.active = c.hot;
-        const focusable = c.hot_index != none and c.hits.items[c.hot_index].focusable;
-        c.focus = if (focusable) c.hot else 0;
+        if (c.hot_index == none) {
+            c.focus = 0;
+        } else {
+            const hit = c.hits.items[c.hot_index];
+            if (!hit.preserve_focus) c.focus = if (hit.focusable) c.hot else 0;
+        }
     }
     if (in.released) {
         c.released_active = c.active;
@@ -98,9 +112,17 @@ fn answerInput(c: *Context) void {
     }
     if (!in.pointer_down and !in.released) c.active = 0;
     if (in.wheel.x != 0 or in.wheel.y != 0) wheel(c, in.pointer, in.wheel);
+    if (c.focus != 0 and c.focus == c.completion_owner and
+        std.mem.indexOfScalar(types.Id, c.focus_order.items, c.focus) != null)
+        c.completion_target = c.focus;
     for (in.keys()) |e| switch (e.key) {
-        .tab => if (!e.mods.ctrl and !e.mods.alt) moveFocus(c, e.mods.shift),
-        .enter, .space => if (e.mods == input_mod.Mods{} and c.focus != 0) {
+        .tab => if (in.preedit == null and in.ime_commit == null and !e.mods.ctrl and
+            !e.mods.alt and !(c.focus == c.completion_target and c.completion_target != 0 and
+            e.mods == input_mod.Mods{})) moveFocus(c, e.mods.shift),
+        .enter, .space => if (e.mods == input_mod.Mods{} and c.focus != 0 and
+            in.preedit == null and in.ime_commit == null and
+            !(e.key == .enter and c.focus == c.completion_target))
+        {
             c.clicked = c.focus;
         },
         else => {},
@@ -153,6 +175,7 @@ pub fn interact(c: *Context, index: u32, opts: InteractOptions) input_mod.Intera
     const n = c.node(index);
     n.interactive = true;
     n.focusable = opts.focusable;
+    n.preserve_focus = opts.preserve_focus;
     n.cursor = opts.cursor;
     if (opts.name) |name| n.name = name;
     const id = n.id;

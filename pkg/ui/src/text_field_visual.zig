@@ -42,17 +42,6 @@ pub const Metrics = struct {
         }
         return if (x - m.width(s[0..lo], false) < m.width(s[0..hi], false) - x) lo else hi;
     }
-
-    pub fn hit(m: Metrics, s: []const u8, p: types.Point, password: bool, multi: bool) usize {
-        var start: usize = 0;
-        var rows = @floor(@max(0, p.y) / m.lineHeight());
-        while (rows > 0 and multi) : (rows -= 1) {
-            const newline = std.mem.indexOfScalarPos(u8, s, start, '\n') orelse break;
-            start = newline + 1;
-        }
-        const end = if (multi) std.mem.indexOfScalarPos(u8, s, start, '\n') orelse s.len else s.len;
-        return start + m.offsetAt(s[start..end], p.x, password);
-    }
 };
 
 pub fn prev(s: []const u8, at: usize) usize {
@@ -67,24 +56,82 @@ pub fn next(s: []const u8, at: usize) usize {
     return i;
 }
 
-pub fn lineAt(s: []const u8, at: usize, multi: bool) Range {
-    if (!multi) return .{ .start = 0, .end = s.len };
-    const left = if (std.mem.lastIndexOfScalar(u8, s[0..at], '\n')) |i| i + 1 else 0;
-    return .{ .start = left, .end = std.mem.indexOfScalarPos(u8, s, at, '\n') orelse s.len };
-}
+/// Editable lines retain trailing whitespace omitted by the display line breaker.
+pub const Lines = struct {
+    text: []const u8,
+    rows: []const txt.Line,
 
-const View = struct {
+    pub fn init(c: *context.Context, m: Metrics, str: []const u8, multi: bool, wrap: bool, w: f32) Lines {
+        if (multi and wrap) {
+            var style = m.style;
+            style.wrap = true;
+            const rows = m.text.wrap(c.alloc(), str, style, @max(1, w)) catch context.oom();
+            if (rows.len != 0) {
+                if (std.mem.endsWith(u8, str, "\n") and rows[rows.len - 1].start != str.len) {
+                    const extended = c.alloc().alloc(txt.Line, rows.len + 1) catch context.oom();
+                    @memcpy(extended[0..rows.len], rows);
+                    extended[rows.len] = .{ .start = @intCast(str.len), .end = @intCast(str.len), .width = 0 };
+                    return .{ .text = str, .rows = extended };
+                }
+                return .{ .text = str, .rows = rows };
+            }
+        }
+        const rows = c.alloc().alloc(txt.Line, if (multi) 1 + std.mem.count(u8, str, "\n") else 1) catch context.oom();
+        var start: usize = 0;
+        for (rows) |*row| {
+            const end = if (multi) std.mem.indexOfScalarPos(u8, str, start, '\n') orelse str.len else str.len;
+            row.* = .{ .start = @intCast(start), .end = @intCast(end), .width = 0 };
+            start = end + 1;
+        }
+        return .{ .text = str, .rows = rows };
+    }
+
+    pub fn range(l: Lines, row: usize) Range {
+        const start = l.rows[row].start;
+        const end = if (row + 1 < l.rows.len) l.rows[row + 1].start else l.text.len;
+        const content_end = if (row + 1 < l.rows.len and end > start and l.text[end - 1] == '\n')
+            end - 1
+        else
+            end;
+        return .{ .start = start, .end = content_end };
+    }
+
+    pub fn index(l: Lines, caret: usize, upstream: bool) usize {
+        var lo: usize = 0;
+        var hi = l.rows.len;
+        while (hi - lo > 1) {
+            const mid = lo + (hi - lo) / 2;
+            if (l.rows[mid].start <= caret) lo = mid else hi = mid;
+        }
+        return if (upstream and lo > 0 and l.range(lo - 1).end == caret) lo - 1 else lo;
+    }
+
+    pub fn hit(l: Lines, m: Metrics, row: usize, x: f32, password: bool) Caret {
+        const r = l.range(row);
+        const at = r.start + m.offsetAt(l.text[r.start..r.end], x, password);
+        return .{ .at = at, .upstream = row + 1 < l.rows.len and at == l.rows[row + 1].start };
+    }
+};
+
+pub const Caret = struct { at: usize, upstream: bool = false };
+
+pub const View = struct {
     value: []const u8,
-    caret: usize,
+    caret: Caret,
     selection: Range,
     preedit: ?Preedit,
     password: bool,
     multiline: bool,
-    focused: bool,
-    viewport: types.Size,
 };
 
-pub fn draw(c: *context.Context, m: Metrics, view: View, scroll: *types.Point) types.Point {
+pub const Display = struct {
+    text: []const u8,
+    caret: Caret,
+    selection: Range,
+    mark: ?Range,
+};
+
+pub fn display(c: *context.Context, view: View) Display {
     const a = c.alloc();
     var str = view.value;
     var caret = view.caret;
@@ -95,7 +142,7 @@ pub fn draw(c: *context.Context, m: Metrics, view: View, scroll: *types.Point) t
         const buf = a.alloc(u8, count(str) * bullet.len) catch context.oom();
         var off: usize = 0;
         while (off < buf.len) : (off += bullet.len) @memcpy(buf[off..][0..bullet.len], bullet);
-        caret = count(str[0..caret]) * bullet.len;
+        caret.at = count(str[0..caret.at]) * bullet.len;
         selection = .{
             .start = count(str[0..selection.start]) * bullet.len,
             .end = count(str[0..selection.end]) * bullet.len,
@@ -105,9 +152,9 @@ pub fn draw(c: *context.Context, m: Metrics, view: View, scroll: *types.Point) t
         const start = selection.start;
         str = std.mem.concat(a, u8, &.{ str[0..start], p.text, str[selection.end..] }) catch
             context.oom();
-        caret = start + @min(p.caret, p.text.len);
+        caret = .{ .at = start + @min(p.caret, p.text.len) };
         mark = .{ .start = start, .end = start + p.text.len };
-        selection = .{ .start = caret, .end = caret };
+        selection = .{ .start = caret.at, .end = caret.at };
     } else {
         // Later controls may change the caller-owned buffer during this build.
         str = a.dupe(u8, str) catch context.oom();
@@ -119,48 +166,55 @@ pub fn draw(c: *context.Context, m: Metrics, view: View, scroll: *types.Point) t
         };
         str = flat;
     }
+    return .{ .text = str, .caret = caret, .selection = selection, .mark = mark };
+}
+
+pub fn draw(c: *context.Context, m: Metrics, lines: Lines, d: Display, focused: bool, viewport: types.Size, scroll: *types.Point) types.Point {
+    const str = lines.text;
+    const selection = d.selection;
     const h = m.lineHeight();
     const stroke = c.theme.controls.stroke;
-    const line = lineAt(str, caret, view.multiline);
-    const column = m.width(str[line.start..caret], false);
-    const row: f32 = if (view.multiline) @floatFromInt(std.mem.count(u8, str[0..line.start], "\n")) else 0;
-    const x = reveal(scroll.x, column, @max(0, view.viewport.w - stroke));
-    const y = reveal(scroll.y, row * h, @max(0, view.viewport.h - h));
+    const row = lines.index(d.caret.at, d.caret.upstream);
+    const line = lines.range(row);
+    const column = m.width(str[line.start..@min(line.end, d.caret.at)], false);
+    const top_of_caret = @as(f32, @floatFromInt(row)) * h;
+    const x = reveal(scroll.x, column, @max(0, viewport.w - stroke));
+    const y = reveal(scroll.y, top_of_caret, @max(0, viewport.h - h));
     scroll.* = .{ .x = x, .y = y };
-    const pos: types.Point = .{ .x = column - x, .y = row * h - y };
+    const pos: types.Point = .{ .x = column - x, .y = top_of_caret - y };
     const cv = canvas(c, .{
-        .width = .{ .px = view.viewport.w },
-        .height = .{ .px = view.viewport.h },
+        .width = .{ .px = viewport.w },
+        .height = .{ .px = viewport.h },
     });
-    var start: usize = 0;
-    var top = -y;
-    while (top < view.viewport.h) : (top += h) {
-        const end = if (view.multiline)
-            std.mem.indexOfScalarPos(u8, str, start, '\n') orelse str.len
-        else
-            str.len;
+    const first: usize = @intFromFloat(@floor(y / h));
+    var row_index = first;
+    var top = @as(f32, @floatFromInt(first)) * h - y;
+    while (row_index < lines.rows.len and top < viewport.h) : ({
+        row_index += 1;
+        top += h;
+    }) {
+        const line_range = lines.range(row_index);
+        const start, const end = .{ line_range.start, line_range.end };
         if (top + h > 0) {
             const text = str[start..end];
-            if (view.focused and selection.start != selection.end and
+            if (focused and selection.start != selection.end and
                 selection.start <= end and selection.end > start)
             {
                 const left = m.width(text[0 .. @max(start, selection.start) - start], false);
                 const right = m.width(text[0 .. @min(end, selection.end) - start], false);
-                const tail: f32 = if (selection.end > end and end < str.len) h / 3 else 0;
+                const tail: f32 = if (selection.end > end and end < str.len and str[end] == '\n') h / 3 else 0;
                 const color = c.theme.focus;
                 cv.rect(.{ .x = left - x, .y = top, .w = right - left + tail, .h = h }, color, 0);
             }
             cv.text(.{ .x = -x, .y = top }, text, m.style, c.theme.text);
-            if (mark) |r| if (r.start < end and r.end > start) {
+            if (d.mark) |r| if (r.start < end and r.end > start) {
                 const left = m.width(text[0 .. @max(start, r.start) - start], false);
                 const right = m.width(text[0 .. @min(end, r.end) - start], false);
                 cv.rect(.{ .x = left - x, .y = top + h - stroke, .w = right - left, .h = stroke }, c.theme.accent, 0);
             };
         }
-        if (end == str.len) break;
-        start = end + 1;
     }
-    if (view.focused) cv.rect(.{ .x = pos.x, .y = pos.y, .w = stroke, .h = h }, c.theme.accent, 0);
+    if (focused) cv.rect(.{ .x = pos.x, .y = pos.y, .w = stroke, .h = h }, c.theme.accent, 0);
     return pos;
 }
 

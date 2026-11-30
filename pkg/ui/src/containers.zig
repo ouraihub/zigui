@@ -45,6 +45,7 @@ pub const ScrollArea = struct {
         const it = thumb.interact(.{
             .name = "Scroll thumb",
             .focusable = false,
+            .preserve_focus = true,
             .cursor = .resize_ns,
         });
         state.thumb = it.id;

@@ -32,6 +32,8 @@ pub fn settingsChanged(ptr: *anyopaque) void {
     if (self.settings_window) |window| window.ctx.theme = settingsWindowTheme(theme, name);
     self.shell.workspace.font_size = prefs.buffer_font_size;
     self.shell.workspace.syntax = prefs.syntax;
+    if (self.shell.conversation) |chat|
+        chat.submit = if (self.config.chat_modifier_enter) .modifier_enter else .enter;
     _ = file_icons.sync(self);
 }
 

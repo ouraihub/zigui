@@ -13,6 +13,11 @@ pub const Options = struct {
     key: ?[]const u8 = null,
     /// Visible lines; values above one enable newline insertion. Ignored for passwords.
     rows: u16 = 1,
+    /// Grow from `rows` to this many visual lines. Enables multiline editing at one row.
+    max_rows: ?u16 = null,
+    /// Wrap visual lines to the actual field width; single-line and password fields ignore it.
+    wrap: bool = false,
+    submit: Submit = .standard,
     password: bool = false,
     /// Hint shown only when the committed and composing values are both empty.
     placeholder: ?[]const u8 = null,
@@ -25,7 +30,19 @@ pub const Options = struct {
     read_only: bool = false,
 };
 
+/// Enter policy for multiline fields. Shift+Enter always inserts a line break.
+pub const Submit = enum { standard, enter, modifier_enter };
+
+pub const CompletionKey = enum { up, down, accept, dismiss };
+
 pub const Response = struct {
+    id: types.Id = 0,
+    /// Current committed byte offsets, only exposed for a focused, editable non-password field.
+    selection: ?editor.Range = null,
+    /// Completion gets its keys before the editor or window handles them.
+    completion: ?CompletionKey = null,
+    composing: bool = false,
+    revision: u64 = 0,
     changed: bool = false,
     submitted: bool = false,
     navigation: ?enum { up, down } = null,
@@ -35,6 +52,7 @@ pub const Response = struct {
 const State = struct {
     anchor: usize = 0,
     caret: usize = 0,
+    upstream: bool = false,
     revision: ?u64 = null,
     scroll: types.Point = .{},
     preferred_x: ?f32 = null,
@@ -45,6 +63,7 @@ const State = struct {
 
     fn move(s: *State, to: usize, extend: bool) void {
         s.caret = to;
+        s.upstream = false;
         if (!extend) s.anchor = to;
     }
 };
@@ -52,18 +71,18 @@ const State = struct {
 /// Builds an editable field. `label` is its accessible name, not its identity or value.
 /// `opts.key` must remain stable while the field's logical identity remains the same.
 /// One field owns editing of `value` while focused; use `setText` for host updates.
-/// Enter submits a single line; Ctrl+Enter submits either mode.
+/// Default: Enter submits a single line; Ctrl+Enter submits either mode.
 /// Never use a secret for `label`. Passwords neither publish values nor copy/cut.
 pub fn textField(c: *Context, label: []const u8, value: *editor.EditBuffer, opts: Options) Response {
     const rows = if (opts.password) 1 else @max(1, opts.rows);
-    const multiline = rows > 1;
+    const multiline = !opts.password and (rows > 1 or opts.max_rows != null);
+    const wrap = multiline and opts.wrap;
     const m = c.theme.controls;
     const metrics: visual.Metrics = .{ .text = c.text, .style = .{ .size = c.theme.font_size } };
     const pad = m.gap;
-    const height = metrics.lineHeight() * @as(f32, @floatFromInt(rows));
+    const line_height = metrics.lineHeight();
     c.key(opts.key orelse label);
-    const field = widgets.div(c).wFull().h(height + 2 * pad).p(pad).clip()
-        .rounded(c.theme.radius);
+    const field = widgets.div(c).wFull().p(pad).clip().rounded(c.theme.radius);
     if (!opts.inset) _ = field.bg(opts.background orelse c.theme.surface);
     defer field.end();
     const hit = field.interact(.{ .name = label, .cursor = if (opts.read_only) .arrow else .text, .focusable = !opts.read_only });
@@ -74,9 +93,13 @@ pub fn textField(c: *Context, label: []const u8, value: *editor.EditBuffer, opts
         s.preferred_x = null;
     }
     const marked = if (opts.password) null else c.preedit(hit.id);
-    var reply: Response = .{};
+    var reply: Response = .{ .id = hit.id, .composing = marked != null or c.input.ime_commit != null };
     const rect = c.rectOf(hit.id) orelse types.Rect{ .w = c.size.w };
     const width = @max(0, rect.w - 2 * pad);
+    const wrap_width = @max(0, width - m.stroke);
+    if (wrap) c.node(field.index).built_width = rect.w;
+    var lines: ?visual.Lines = null;
+    var mapped_revision = before;
     if (c.accessible_edit) |request| {
         if (request.id == hit.id and !opts.password and !opts.read_only) {
             c.accessible_edit = null;
@@ -93,22 +116,29 @@ pub fn textField(c: *Context, label: []const u8, value: *editor.EditBuffer, opts
     }
     if (hit.focused and !opts.read_only) {
         if (marked == null and s.revision == before and
+            (c.input.pressed or c.input.released or c.input.pointer_down) and
             (c.active == hit.id or c.released_active == hit.id))
         {
+            const map = visual.Lines.init(c, metrics, value.text(), multiline, wrap, wrap_width);
+            lines = map;
             const p = c.input.pointer;
-            const at = metrics.hit(value.text(), .{
-                .x = p.x - rect.x - pad + s.scroll.x,
-                .y = p.y - rect.y - pad + s.scroll.y,
-            }, opts.password, multiline);
-            s.move(at, !c.input.pressed);
+            const y = @max(0, p.y - rect.y - pad + s.scroll.y);
+            const row: usize = @intFromFloat(@min(@floor(y / line_height), @as(f32, @floatFromInt(map.rows.len - 1))));
+            const caret = map.hit(metrics, row, p.x - rect.x - pad + s.scroll.x, opts.password);
+            s.move(caret.at, !c.input.pressed);
+            s.upstream = caret.upstream;
             s.preferred_x = null;
         }
-        edit(c, value, s, metrics, opts, multiline, marked != null, &reply) catch |err| {
+        edit(c, value, s, .{ .metrics = metrics, .width = wrap_width, .multiline = multiline, .wrap = wrap, .revision = &mapped_revision, .lines = &lines }, opts, &reply) catch |err| {
             reply.failure = err;
         };
     }
     s.revision = value.revision;
     reply.changed = before != value.revision;
+    reply.revision = value.revision;
+    if (hit.focused and !opts.read_only and !opts.password) {
+        reply.selection = .{ .start = s.anchor, .end = s.caret };
+    }
     if (hit.focused or !opts.inset) {
         _ = field.border(if (hit.focused) c.theme.focus else c.theme.border, m.stroke);
     }
@@ -117,21 +147,30 @@ pub fn textField(c: *Context, label: []const u8, value: *editor.EditBuffer, opts
         .multiline = multiline,
         .read_only = opts.read_only,
     } };
+    const display = visual.display(c, .{
+        .value = value.text(),
+        .caret = .{ .at = s.caret, .upstream = s.upstream },
+        .selection = s.range(),
+        .preedit = if (c.input.ime_commit == null) marked else null,
+        .password = opts.password,
+        .multiline = multiline,
+    });
+    const map: visual.Lines = if (!opts.password and marked == null and multiline and mapped_revision == value.revision and lines != null)
+        .{ .text = display.text, .rows = lines.?.rows }
+    else
+        visual.Lines.init(c, metrics, display.text, multiline, wrap, wrap_width);
+    const visible = if (opts.max_rows != null and !opts.password)
+        std.math.clamp(map.rows.len, rows, @max(rows, opts.max_rows.?))
+    else
+        rows;
+    const height = line_height * @as(f32, @floatFromInt(visible));
+    _ = field.h(height + 2 * pad);
     if (value.text().len == 0 and marked == null) if (opts.placeholder) |hint| {
         const overlay = widgets.div(c).absolute(0, 0).w(width).h(height);
         defer overlay.end();
         widgets.text(c, hint, .{ .color = c.theme.muted, .truncate = true });
     };
-    const layout = visual.draw(c, metrics, .{
-        .value = value.text(),
-        .caret = s.caret,
-        .selection = s.range(),
-        .preedit = marked,
-        .password = opts.password,
-        .multiline = multiline,
-        .focused = hit.focused and !opts.read_only,
-        .viewport = .{ .w = width, .h = height },
-    }, &s.scroll);
+    const layout = visual.draw(c, metrics, map, display, hit.focused and !opts.read_only, .{ .w = width, .h = height }, &s.scroll);
     // Password fields take committed Unicode only and never render raw preedit.
     if (hit.focused and !opts.password and !opts.read_only) c.reportCaret(field.index, .{
         .x = pad + layout.x,
@@ -142,34 +181,80 @@ pub fn textField(c: *Context, label: []const u8, value: *editor.EditBuffer, opts
     return reply;
 }
 
+/// Applies one undoable completion edit to this build's focused field. The insertion
+/// must not alias `value`; offsets refer to the current committed UTF-8 bytes.
+pub fn replaceCompletion(c: *Context, field: Response, value: *editor.EditBuffer, range: editor.Range, text: []const u8) editor.Error!void {
+    if (field.selection == null or field.composing or c.focus != field.id) return error.InvalidRange;
+    const s = c.state.get(State, field.id) orelse return error.InvalidRange;
+    if (field.revision != value.revision or s.revision != value.revision) return error.InvalidRange;
+    try replace(value, s, range, text);
+    s.revision = value.revision;
+    c.changed = true;
+}
+
+const Geometry = struct {
+    metrics: visual.Metrics,
+    width: f32,
+    multiline: bool,
+    wrap: bool,
+    revision: *u64,
+    lines: *?visual.Lines,
+
+    fn map(g: Geometry, c: *Context, value: *const editor.EditBuffer) visual.Lines {
+        if (g.lines.* == null or g.revision.* != value.revision) {
+            g.lines.* = visual.Lines.init(c, g.metrics, value.text(), g.multiline, g.wrap, g.width);
+            g.revision.* = value.revision;
+        }
+        return g.lines.*.?;
+    }
+};
+
 fn edit(
     c: *Context,
     value: *editor.EditBuffer,
     s: *State,
-    metrics: visual.Metrics,
+    geometry: Geometry,
     opts: Options,
-    multiline: bool,
-    composing: bool,
     reply: *Response,
 ) editor.Error!void {
-    if (c.input.text().len > 0 and (!composing or c.input.ime_commit != null)) {
+    const multiline = geometry.multiline;
+    const metrics = geometry.metrics;
+    const ime_commit = c.input.ime_commit != null;
+    if (c.input.text().len > 0 and (!reply.composing or ime_commit)) {
         try insert(c, value, s, c.input.text(), multiline);
     }
-    if (composing) return;
+    if (reply.composing) return;
     const password = opts.password;
     for (c.input.keys()) |event| {
         const mods = event.mods;
         if (mods.alt or mods.super) continue;
+        if (c.completion_target == reply.id and (mods == (input.Mods{}) or
+            (event.key == .enter and mods == (input.Mods{ .ctrl = true }))))
+        {
+            const key: ?CompletionKey = switch (event.key) {
+                .up => .up,
+                .down => .down,
+                .tab, .enter => .accept,
+                .escape => .dismiss,
+                else => null,
+            };
+            if (key) |action| {
+                reply.completion = action;
+                continue;
+            }
+        }
         const text = value.text();
         const range = s.range();
         if (event.key != .up and event.key != .down) s.preferred_x = null;
         switch (event.key) {
             .enter => {
-                if (opts.report_navigation and c.input.ime_commit != null) continue;
                 if (opts.report_navigation and mods != (input.Mods{})) continue;
-                if (mods.ctrl or !multiline) {
-                    reply.submitted = true;
-                } else try replace(value, s, range, "\n");
+                const submit = switch (opts.submit) {
+                    .standard => mods.ctrl or !multiline,
+                    .modifier_enter => (mods.ctrl and !mods.shift) or !multiline,
+                    .enter => !mods.shift or !multiline,
+                };
+                if (submit) reply.submitted = true else try replace(value, s, range, "\n");
             },
             .left, .right => {
                 const left = event.key == .left;
@@ -182,23 +267,25 @@ fn edit(
             },
             .home, .end => {
                 const home = event.key == .home;
-                const line = visual.lineAt(text, s.caret, multiline);
+                const map = geometry.map(c, value);
+                const row = map.index(s.caret, s.upstream);
+                const line = map.range(row);
                 const dest = if (home) (if (mods.ctrl) 0 else line.start) else (if (mods.ctrl) text.len else line.end);
                 s.move(dest, mods.shift);
+                s.upstream = !home and !mods.ctrl and row + 1 < map.rows.len and dest == map.rows[row + 1].start;
             },
             .up, .down => if (multiline) {
-                const line = visual.lineAt(text, s.caret, true);
-                const x = s.preferred_x orelse metrics.width(text[line.start..s.caret], false);
+                const map = geometry.map(c, value);
+                const row = map.index(s.caret, s.upstream);
+                const line = map.range(row);
+                const x = s.preferred_x orelse metrics.width(text[line.start..@min(s.caret, line.end)], false);
                 s.preferred_x = x;
-                const at = if (event.key == .up) line.start -| 1 else @min(line.end + 1, text.len);
-                if (event.key == .up and line.start == 0) continue;
-                if (event.key == .down and line.end == text.len) continue;
-                const target = visual.lineAt(text, at, true);
-                const column = metrics.offsetAt(text[target.start..target.end], x, false);
-                s.move(target.start + column, mods.shift);
-            } else if (opts.report_navigation and mods == (input.Mods{}) and
-                c.input.ime_commit == null)
-            {
+                if (event.key == .up and row == 0) continue;
+                if (event.key == .down and row + 1 == map.rows.len) continue;
+                const caret = map.hit(metrics, if (event.key == .up) row - 1 else row + 1, x, false);
+                s.move(caret.at, mods.shift);
+                s.upstream = caret.upstream;
+            } else if (opts.report_navigation and mods == (input.Mods{})) {
                 reply.navigation = if (event.key == .up) .up else .down;
             },
             .backspace, .delete => {
@@ -231,6 +318,7 @@ fn edit(
             .z => if (mods.ctrl and !mods.shift) {
                 if (try value.undo()) |selection| {
                     s.anchor = selection.start;
+                    s.upstream = false;
                     s.caret = selection.end;
                 }
             },

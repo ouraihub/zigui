@@ -170,7 +170,8 @@ fn labelAt(c: *Context, label: []const u8, pos: types.Point, size: types.Size) v
     widgets.text(c, label, .{ .truncate = true });
 }
 
-fn windowBox(c: *Context, pos: types.Point, size: types.Size) Div {
+// Internal window-relative placement shared with the non-modal completion card.
+pub fn windowBox(c: *Context, pos: types.Point, size: types.Size) Div {
     const b = div(c).absolute(pos.x, pos.y).overlay().size(size.w, size.h);
     c.node(b.index).window_relative = true;
     return b;

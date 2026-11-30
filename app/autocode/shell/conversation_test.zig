@@ -20,7 +20,7 @@ test "local conversation submission retains independent drafts and searchable me
             }
             const center = ui.div(c).w(0).grow(1).hFull();
             defer center.end();
-            self.chat.view(c, .en);
+            _ = self.chat.view(c, .en, .{});
         }
     };
     var harness: Harness = .{ .chat = .init(t.allocator) };
@@ -50,7 +50,7 @@ test "streamed blocks and consent cards retain identity through a terminal outco
     const t = std.testing;
     const View = struct {
         fn draw(chat: *Conversation, c: *ui.Context) void {
-            chat.view(c, .en);
+            _ = chat.view(c, .en, .{});
         }
     };
     var chat = Conversation.init(t.allocator);
@@ -89,7 +89,7 @@ test "a recording renders read-only while a new conversation remains editable" {
     const t = std.testing;
     const View = struct {
         fn draw(chat: *Conversation, c: *ui.Context) void {
-            chat.view(c, .en);
+            _ = chat.view(c, .en, .{});
         }
     };
     var chat = Conversation.init(t.allocator);
@@ -121,7 +121,7 @@ test "live Markdown follows the tail without stealing a user's scroll position" 
     const t = std.testing;
     const View = struct {
         fn draw(chat: *Conversation, c: *ui.Context) void {
-            chat.view(c, .en);
+            _ = chat.view(c, .en, .{});
         }
     };
     var chat = Conversation.init(t.allocator);
@@ -158,7 +158,7 @@ test "backend selection sends only a host intent and retry preserves the prompt 
             const column = ui.div(c).sizeFull();
             defer column.end();
             _ = chat.newMenu(c, .en, true);
-            chat.view(c, .en);
+            _ = chat.view(c, .en, .{});
         }
     };
     var chat = Conversation.init(t.allocator);

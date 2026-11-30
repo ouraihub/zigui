@@ -243,6 +243,9 @@ fn arrange(c: *Context, index: u32, rect: types.Rect) void {
     if (c.node(index).first_child == none) remeasure(c, index, rect.w);
     const n = c.node(index);
     n.rect = rect;
+    if (n.built_width) |width| if (@abs(width - rect.w) >= epsilon) {
+        c.changed = true;
+    };
     c.rects.put(c.gpa, n.id, rect) catch context.oom();
     const st = n.style;
     const inner: types.Rect = .{

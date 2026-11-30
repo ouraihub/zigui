@@ -65,6 +65,7 @@ fn paintNode(
             .rect = visible,
             .parent = hit_parent,
             .focusable = n.focusable,
+            .preserve_focus = n.preserve_focus,
             .cursor = n.cursor,
         }) catch context.oom();
     }

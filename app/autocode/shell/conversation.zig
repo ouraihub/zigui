@@ -5,6 +5,7 @@ const agent = @import("autocode_transcript");
 const codex_replay = agent.codex_replay;
 const session_list = @import("conversation_sidebar.zig");
 const presentation = @import("conversation_view.zig");
+const composer = @import("composer_input.zig");
 const Locale = @import("autocode_i18n").Locale;
 
 const Allocator = std.mem.Allocator;
@@ -13,6 +14,7 @@ const events = @import("autocode_agent_events");
 pub const Session = struct {
     kind: enum { local, codex_replay, replay_failed } = .local,
     draft: ui.EditBuffer,
+    completion: composer.State = .{},
     transcript: agent.Session,
     submit_failed: bool = false,
     backend: ?events.Backend = null,
@@ -60,6 +62,7 @@ pub const Conversation = struct {
     agent_available: bool = false,
     running: ?Run = null,
     intent: ?Intent = null,
+    submit: ui.TextFieldSubmit = .enter,
 
     pub const Run = struct { session: usize, turn: u64, stopping: bool = false };
     pub const Intent = union(enum) { send: usize, retry: usize, stop, reply: events.Reply };
@@ -190,8 +193,8 @@ pub const Conversation = struct {
     }
 
     /// Draws the active local transcript and its editable composer into the caller's remaining area.
-    pub fn view(self: *Conversation, c: *ui.Context, locale: Locale) void {
-        presentation.draw(self, c, locale);
+    pub fn view(self: *Conversation, c: *ui.Context, locale: Locale, sources: composer.Sources) ?@import("app_menu.zig").Command {
+        return presentation.draw(self, c, locale, sources);
     }
 
     pub fn sessionAt(self: *const Conversation, index: usize) *const Session {

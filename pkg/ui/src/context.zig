@@ -59,12 +59,15 @@ pub const Node = struct {
     name: ?[]const u8 = null,
     interactive: bool = false,
     focusable: bool = false,
+    preserve_focus: bool = false,
     semantic: @import("semantics.zig").Semantic = .none,
     /// The pointer's shape over this box when it is the hot one.
     cursor: intent.Cursor = .arrow,
     window_relative: bool = false,
     focus_scope: bool = false,
     modal_scope: bool = false,
+    /// Width assumed by a build-time renderer; arrange requests a rebuild if it differs.
+    built_width: ?f32 = null,
     /// Set by layout: wrapping text, or a box holding some, whose height depends on width.
     flexible: bool = false,
     measured: types.Size = .{},
@@ -105,6 +108,7 @@ pub const Hit = struct {
     rect: types.Rect,
     parent: u32,
     focusable: bool,
+    preserve_focus: bool = false,
     cursor: intent.Cursor,
 };
 
@@ -171,6 +175,10 @@ pub const Context = struct {
     active: Id = 0,
     released_active: Id = 0,
     focus: Id = 0,
+    /// Completion owner published by the last build, and the recipient in this input frame.
+    completion_owner: Id = 0,
+    completion_target: Id = 0,
+    completion_anchor: ?struct { id: Id, rect: types.Rect } = null,
     /// The box clicked (or activated from the keyboard) in this frame's first build.
     clicked: Id = 0,
     /// An interaction changed the app's state during this build: build again before drawing.

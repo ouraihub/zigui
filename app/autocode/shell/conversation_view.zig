@@ -11,12 +11,14 @@ const strings = @import("conversation_labels.zig");
 const Locale = @import("autocode_i18n").Locale;
 const labels = strings.labels;
 const backendLabel = strings.backendLabel;
+const composer = @import("composer_input.zig");
+const Command = @import("app_menu.zig").Command;
 
 const content_width: f32 = 736;
 const composer_radius: f32 = 22;
 
 /// Draws the active transcript and, for local sessions, its editable composer.
-pub fn draw(self: *Conversation, c: *ui.Context, locale: Locale) void {
+pub fn draw(self: *Conversation, c: *ui.Context, locale: Locale, sources: composer.Sources) ?Command {
     const m = c.theme.controls;
     const session = self.sessionAtMut(self.active);
     c.keyInt(self.active);
@@ -26,7 +28,7 @@ pub fn draw(self: *Conversation, c: *ui.Context, locale: Locale) void {
     c.node(outer.index).style.padding.bottom = 4 * m.gap;
     defer outer.end();
     const scroll_remaining = drawTranscript(session, c, locale, if (run) |r| r.stopping else false, &self.intent);
-    if (session.kind == .local) drawComposer(self, session, c, locale, scroll_remaining, run);
+    return if (session.kind == .local) drawComposer(self, session, c, locale, scroll_remaining, run, sources) else null;
 }
 
 fn drawTranscript(session: *Session, c: *ui.Context, locale: Locale, stopping: bool, intent: *?Conversation.Intent) f32 {
@@ -70,25 +72,53 @@ fn drawTranscript(session: *Session, c: *ui.Context, locale: Locale, stopping: b
     return scroll_remaining;
 }
 
-fn drawComposer(self: *Conversation, session: *Session, c: *ui.Context, locale: Locale, scroll_remaining: f32, run: ?Conversation.Run) void {
+fn drawComposer(self: *Conversation, session: *Session, c: *ui.Context, locale: Locale, scroll_remaining: f32, run: ?Conversation.Run, sources: composer.Sources) ?Command {
     const text = labels(locale);
     const th = c.theme;
     const m = th.controls;
     const frame = ui.div(c).wFull().maxW(content_width).shrink(0);
     defer frame.end();
-    if (scroll_remaining > 2 * m.gap and ui.iconButton(c, "conversation-tail", locale.text(.agent_latest), .chevron_down, .{ .size = 26 }).clicked) {
+    const show_tail = scroll_remaining > 2 * m.gap;
+    const tail_clicked = show_tail and ui.iconButton(
+        c,
+        "conversation-tail",
+        locale.text(.agent_latest),
+        .chevron_down,
+        .{ .size = 26 },
+    ).clicked;
+    if (tail_clicked) {
         session.reveal_end = true;
         c.changed = true;
     }
     const pill = ui.div(c).wFull().p(m.gap).rounded(composer_radius)
         .border(th.border, m.stroke).bg(th.title_background orelse th.surface).clip();
     defer pill.end();
-    const field = ui.textField(c, text.composer, &session.draft, .{
-        .key = "conversation-composer",
-        .rows = 2,
-        .placeholder = text.composer,
-        .inset = true,
-    });
+    const can_stop = if (run) |running| !running.stopping else false;
+    // Leave room for the action row even when split or docked into a short pane.
+    const line = @max(1, c.text.lineHeight(.{ .size = th.font_size }));
+    const chrome = 10 * m.gap + 28 + (if (show_tail) @as(f32, 26) else 0);
+    const available = sources.pane_height orelse c.size.h;
+    const rows: u16 = @intFromFloat(std.math.clamp(@floor((available - chrome) / line), 1, 10));
+    const field = composer.draw(
+        c,
+        &session.completion,
+        &session.draft,
+        text.composer,
+        locale,
+        pill.id(),
+        self.submit,
+        sources,
+        can_stop,
+        rows,
+    );
+    if (field.failed) session.submit_failed = true;
+    if (field.action) |action| switch (action) {
+        .command => |cmd| return cmd,
+        .stop => {
+            self.intent = .stop;
+            return null;
+        },
+    };
     const actions = ui.div(c).row().wFull().px(m.gap).itemsCenter();
     defer actions.end();
     if (session.backend) |backend| ui.badge(c, backendLabel(backend), .neutral);
@@ -115,7 +145,7 @@ fn drawComposer(self: *Conversation, session: *Session, c: *ui.Context, locale: 
             .size = 28,
             .disabled = active_run.stopping,
         }).clicked) self.intent = .stop;
-        return;
+        return null;
     }
     const draft = std.mem.trim(u8, session.draft.text(), " \t\r\n");
     const live = session.backend != null;
@@ -135,6 +165,7 @@ fn drawComposer(self: *Conversation, session: *Session, c: *ui.Context, locale: 
         } else session.addLocal(draft);
         c.changed = true;
     }
+    return null;
 }
 
 fn outcomeMessage(outcome: agent.Outcome) @import("autocode_i18n").Message {

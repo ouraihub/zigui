@@ -55,6 +55,7 @@ pub fn main(init: std.process.Init) !void {
     defer text.deinit();
     var chat = shell.Conversation.init(init.gpa);
     defer chat.deinit();
+    chat.submit = if (config.chat_modifier_enter) .modifier_enter else .enter;
     if (options.replay) |path| loadReplay(&chat, init.gpa, io, path) catch |err| {
         if (smoke) return err;
         chat.showReplayFailure();

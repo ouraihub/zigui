@@ -67,6 +67,8 @@ pub const Config = struct {
     languages: language_registry.Registry = .{},
     language_servers: server_registry.Registry = .{},
     lsp_settings: server_settings.Settings = .{},
+    /// Rust-compatible `agent_chat.send_with`: false uses Enter; true uses Ctrl+Enter.
+    chat_modifier_enter: bool = false,
 
     /// Loads `settings.json`, `theme.json` and `keymap.json` from a borrowed isolated directory.
     /// Also reads the published extension inventory. Never writes or discovers user paths.
@@ -256,6 +258,17 @@ pub const Config = struct {
                 try self.theme_model.applySettings(arena, root);
                 try self.icon_theme_setting.apply(root);
                 try self.lsp_settings.apply(arena, root);
+                if (json.field(root, "agent_chat")) |chat| {
+                    if (json.field(chat, "send_with")) |send_with| {
+                        if (send_with != .string) return error.InvalidJson;
+                        self.chat_modifier_enter = if (std.mem.eql(u8, send_with.string, "modifier_enter"))
+                            true
+                        else if (std.mem.eql(u8, send_with.string, "enter"))
+                            false
+                        else
+                            return error.InvalidJson;
+                    }
+                }
             }
             if (layer.theme) |source| {
                 try self.theme_model.applyFamily(arena, try json.parse(arena, gpa, source));

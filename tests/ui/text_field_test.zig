@@ -147,3 +147,49 @@ test "password values never reach semantics, pixels, or the clipboard" {
     defer second.deinit(testing.allocator);
     try testing.expectEqualSlices(u32, first.data, second.data);
 }
+
+test "adaptive editor uses visual lines for caret, clicks, selection and IME" {
+    var scene: Scene = .{
+        .value = .init(testing.allocator),
+        .options = .{ .max_rows = 3, .wrap = true, .submit = .enter },
+    };
+    defer scene.value.deinit();
+    var t = try ui.Tester.init(testing.allocator, .{ .size = .{ .w = 68, .h = 180 } });
+    defer t.deinit();
+    const view = ui.View.init(&scene, Scene.draw);
+    t.frame(view);
+    t.key(.tab, .{});
+    const line = t.ctx.text.lineHeight(.{ .size = t.ctx.theme.font_size });
+    const initial = try t.find("Field");
+    t.typeText("1234567中😀");
+    const wrapped = try t.find("Field");
+    try testing.expectApproxEqAbs(initial.h + line, wrapped.h, 0.01);
+    t.key(.home, .{});
+    t.key(.up, .{});
+    const first = t.ctx.ime_caret.?.rect;
+    t.key(.down, .{});
+    try testing.expectApproxEqAbs(first.y + line, t.ctx.ime_caret.?.rect.y, 0.01);
+    const pad = t.ctx.theme.controls.gap;
+    t.clickAt(.{ .x = wrapped.x + pad + 1, .y = wrapped.y + pad + line + 1 });
+    t.key(.right, extending);
+    t.ctx.input.preedit = .{ .owner = t.ctx.focus, .text = "新", .caret = "新".len };
+    t.key(.enter, .{});
+    try testing.expectEqual(@as(usize, 0), scene.submits);
+    t.ctx.input.preedit = null;
+    t.ctx.input.ime_commit = "新";
+    t.key(.enter, .{});
+    try testing.expectEqual(@as(usize, 0), scene.submits);
+    try testing.expectEqualStrings("1234567新😀", scene.value.text());
+    t.key(.end, ctrl);
+    t.key(.enter, extending);
+    t.typeText("more\nlast\nend");
+    try testing.expectApproxEqAbs(initial.h + 2 * line, (try t.find("Field")).h, 0.01);
+    try testing.expect(t.ctx.ime_caret.?.rect.y + line <= (try t.find("Field")).h);
+    t.key(.enter, .{});
+    try testing.expectEqual(@as(usize, 1), scene.submits);
+    scene.options.submit = .modifier_enter;
+    t.key(.enter, .{});
+    try testing.expect(std.mem.endsWith(u8, scene.value.text(), "end\n"));
+    t.key(.enter, ctrl);
+    try testing.expectEqual(@as(usize, 2), scene.submits);
+}

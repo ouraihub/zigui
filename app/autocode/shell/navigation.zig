@@ -220,7 +220,8 @@ fn commandMatches(
     return results.items;
 }
 
-fn matches(text: []const u8, query: []const u8) bool {
+/// Matches a case-insensitive subsequence, treating both path separators alike.
+pub fn matches(text: []const u8, query: []const u8) bool {
     var index: usize = 0;
     for (text) |ch| {
         if (index == query.len) return true;

@@ -27,3 +27,85 @@ test "Agent toolbar creates a separate OMP chat without an open project" {
     try tester.click("Model Services");
     try t.expect(app.preferences.open and app.preferences.section == .services);
 }
+
+test "completion replaces only the token and dispatches commands without sending" {
+    const t = std.testing;
+    const Entry = @import("autocode_project_contract").Entry;
+    var chat = shell.Conversation.init(t.allocator);
+    defer chat.deinit();
+    var terminal = shell.TerminalPane.init(t.allocator);
+    defer terminal.deinit();
+    var app: shell.Shell = .{ .locale = .en };
+    defer app.deinit(t.allocator);
+    app.showConversationWorkspace(&chat, &terminal);
+    app.workspace.status = .ready;
+    app.workspace.setEntries(&[_]Entry{
+        .{ .id = "src/alpha.zig", .name = "alpha.zig", .relative_path = "src/alpha.zig", .kind = .file, .parent = null, .depth = 0 },
+        .{ .id = "src/arc.zig", .name = "arc.zig", .relative_path = "src/arc.zig", .kind = .file, .parent = null, .depth = 0 },
+    });
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 720, .h = 580 } });
+    defer tester.deinit();
+    tester.frame(ui.View.init(&app, shell.Shell.view));
+    const field = "Write a message…";
+    try tester.click(field);
+    const owner = tester.ctx.focus;
+    tester.typeText("看 @a 后面");
+    for (0..3) |_| tester.key(.left, .{});
+    const suggestions = try tester.find("File suggestions");
+    try t.expect(suggestions.y + suggestions.h < (try tester.find(field)).y);
+    tester.key(.down, .{});
+    tester.key(.tab, .{});
+    try t.expectEqualStrings("看 @src/arc.zig 后面", chat.first.draft.text());
+    try t.expectEqual(owner, tester.ctx.focus);
+    try t.expect(!tester.has("File suggestions"));
+    try t.expect(chat.first.transcript.transcript().len == 0);
+    tester.key(.z, .{ .ctrl = true });
+    try t.expectEqualStrings("看 @a 后面", chat.first.draft.text());
+    try tester.click("src/alpha.zig");
+    try t.expectEqualStrings("看 @src/alpha.zig 后面", chat.first.draft.text());
+    try t.expectEqual(owner, tester.ctx.focus);
+    try t.expect(!tester.has("File suggestions"));
+    tester.key(.a, .{ .ctrl = true });
+    tester.typeText("@zzzz");
+    try tester.expectText("No matching project files");
+    tester.key(.enter, .{});
+    try t.expectEqualStrings("@zzzz", chat.first.draft.text());
+    try t.expect(chat.first.transcript.transcript().len == 0);
+    tester.key(.a, .{ .ctrl = true });
+    tester.typeText("@a");
+    tester.ctx.input.ime_commit = "中";
+    tester.key(.enter, .{});
+    try t.expectEqualStrings("@a中", chat.first.draft.text());
+    try t.expectEqual(owner, tester.ctx.focus);
+    try t.expect(chat.first.transcript.transcript().len == 0);
+    tester.key(.a, .{ .ctrl = true });
+    tester.typeText("/set");
+    tester.key(.escape, .{});
+    try t.expect(!tester.has("Command suggestions"));
+    try t.expectEqualStrings("/set", chat.first.draft.text());
+    tester.typeText("t");
+    tester.key(.enter, .{});
+    try t.expect(app.preferences.open);
+    try t.expectEqualStrings("", chat.first.draft.text());
+    try t.expect(chat.first.transcript.transcript().len == 0);
+}
+
+test "a long draft leaves the send button visible in a short pane" {
+    const t = std.testing;
+    var chat = shell.Conversation.init(t.allocator);
+    defer chat.deinit();
+    var terminal = shell.TerminalPane.init(t.allocator);
+    defer terminal.deinit();
+    var app: shell.Shell = .{ .locale = .en };
+    defer app.deinit(t.allocator);
+    app.showConversationWorkspace(&chat, &terminal);
+    const line = "mixed 中 text 😀\n";
+    var draft: [line.len * 16]u8 = undefined;
+    for (0..16) |i| @memcpy(draft[i * line.len ..][0..line.len], line);
+    try chat.first.draft.setText(&draft);
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 480, .h = 250 } });
+    defer tester.deinit();
+    tester.frame(ui.View.init(&app, shell.Shell.view));
+    try tester.click("Add message");
+    try t.expectEqual(@as(usize, 1), chat.first.transcript.transcript().len);
+}

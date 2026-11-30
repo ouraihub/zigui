@@ -233,6 +233,7 @@ pub fn draw(app: *shell.Shell, c: *ui.Context, extent: ui.Size) ?ui.Id {
     c.key("pane-content");
     const body = ui.div(c).wFull().h(0).grow(1).gap(m.inset).bg(th.border).clip();
     defer body.end();
+    const pane_height = @max(0, extent.h - tabs_height - m.stroke);
     if (state.split) |split| {
         const across = split.direction == .left or split.direction == .right;
         if (!state.zoomed and (if (across) horizontal else vertical)) {
@@ -240,13 +241,15 @@ pub fn draw(app: *shell.Shell, c: *ui.Context, extent: ui.Size) ?ui.Id {
             const other = if (split.moved == .workspace) companion else Tab.workspace;
             const first = if (split.direction == .left or split.direction == .up) split.moved else other;
             const second = if (first == other) split.moved else other;
-            const first_focus = pane(app, c, first, across, true);
-            const second_focus = pane(app, c, second, across, true);
+            const h = if (across) pane_height else @max(0, (pane_height - m.inset) / 2);
+            const first_focus = pane(app, c, first, across, true, h);
+            const second_focus = pane(app, c, second, across, true, h);
             return (if (app.active_tab == first) first_focus else second_focus) orelse
                 c.preferredFocusWithin(tabs_id);
         }
     }
-    return pane(app, c, app.active_tab, false, false) orelse c.preferredFocusWithin(tabs_id);
+    return pane(app, c, app.active_tab, false, false, pane_height) orelse
+        c.preferredFocusWithin(tabs_id);
 }
 
 fn splitButton(app: *shell.Shell, c: *ui.Context, enabled: bool, h: bool, v: bool) void {
@@ -284,7 +287,7 @@ fn splitButton(app: *shell.Shell, c: *ui.Context, enabled: bool, h: bool, v: boo
     }
 }
 
-fn pane(app: *shell.Shell, c: *ui.Context, tab: Tab, across: bool, split: bool) ?ui.Id {
+fn pane(app: *shell.Shell, c: *ui.Context, tab: Tab, across: bool, split: bool, height: f32) ?ui.Id {
     const th = c.theme;
     const m = th.controls;
     c.key(@tagName(tab));
@@ -305,7 +308,12 @@ fn pane(app: *shell.Shell, c: *ui.Context, tab: Tab, across: bool, split: bool) 
     }
     c.node(body.index).semantic = .group;
     if (tab == .chat) {
-        app.conversation.?.view(c, locale);
+        const files = if (app.workspace.status == .ready) app.workspace.entries else &.{};
+        if (app.conversation.?.view(c, locale, .{
+            .files = files,
+            .commands = @import("navigation.zig").enabled(app),
+            .pane_height = height,
+        })) |cmd| app.dispatchCommand(c, cmd);
     } else if (tab == .extensions) {
         _ = app.extensions.draw(c, locale);
     } else {

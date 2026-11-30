@@ -292,3 +292,18 @@ test "named theme catalog deduplicates and projects distinct palettes" {
     try t.expectEqual(@as(f32, 17), other.theme.font_size);
     try t.expect(config.projectNamedTheme("Unavailable") == null);
 }
+
+test "agent send shortcut follows settings layers" {
+    const modifier: settings.Layer = .{ .settings =
+        \\{"agent_chat":{"send_with":"modifier_enter"}}
+    };
+    var config = try settings.Config.fromLayers(gpa, &.{modifier});
+    defer config.deinit();
+    try t.expect(config.chat_modifier_enter);
+    var overridden = try settings.Config.fromLayers(gpa, &.{
+        modifier,
+        .{ .settings = "{\"agent_chat\":{\"send_with\":\"enter\"}}" },
+    });
+    defer overridden.deinit();
+    try t.expect(!overridden.chat_modifier_enter);
+}
