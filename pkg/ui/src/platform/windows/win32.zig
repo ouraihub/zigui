@@ -223,6 +223,7 @@ pub extern "user32" fn AdjustWindowRectExForDpi(*RECT, u32, BOOL, u32, u32) call
 pub extern "user32" fn GetSystemMetricsForDpi(i32, u32) callconv(.winapi) i32;
 pub extern "user32" fn IsZoomed(HWND) callconv(.winapi) BOOL;
 pub extern "user32" fn LoadCursorW(?HINSTANCE, usize) callconv(.winapi) ?HCURSOR;
+pub extern "user32" fn LoadIconW(?HINSTANCE, [*:0]const u16) callconv(.winapi) ?HANDLE;
 pub extern "user32" fn GetCursorPos(*POINT) callconv(.winapi) BOOL;
 pub extern "user32" fn SetCursor(?HCURSOR) callconv(.winapi) ?HCURSOR;
 pub extern "user32" fn SetCapture(HWND) callconv(.winapi) ?HWND;

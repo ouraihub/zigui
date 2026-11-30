@@ -237,6 +237,11 @@ pub fn addWorkbench(
             .{ .name = "autocode_language_contract", .module = language_contract },
         },
     }) });
+    const icon_dir = "app/autocode/platform/windows/";
+    exe.root_module.addWin32ResourceFile(.{
+        .file = b.path(icon_dir ++ "autocode.rc"),
+        .include_paths = &.{b.path(icon_dir)},
+    });
     const location_test = b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module }));
     test_workbench.dependOn(&location_test.step);
     b.step("test-autocode-integration", "Run desktop composition and adapter tests").dependOn(&location_test.step);
@@ -269,6 +274,7 @@ pub fn addWorkbench(
     b.installFile("third_party/tree-sitter/LICENSE", "licenses/tree-sitter.txt");
     b.installFile("third_party/tree-sitter-zig/LICENSE", "licenses/tree-sitter-zig.txt");
     b.installFile("third_party/pcre2/UPSTREAM-LICENSE", "licenses/pcre2.txt");
+    b.installFile(icon_dir ++ "LICENSE-GPL", "licenses/autocode-icon-gpl.txt");
     for ([_][]const u8{ "NOTICE.txt", "UPSTREAM-LICENSES.txt" }) |name| {
         b.installFile(
             b.fmt("app/autocode/shell/activity_icons/{s}", .{name}),

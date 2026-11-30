@@ -11,6 +11,11 @@ pub fn register(inst: ?w.HINSTANCE, proc: w.WndProc) error{WindowCreateFailed}!v
         .style = w.CS_HREDRAW | w.CS_VREDRAW,
         .lpfnWndProc = proc,
         .hInstance = inst,
+        // Optional executable resource. Windows derives the small icon from the same group.
+        .hIcon = if (inst != null)
+            w.LoadIconW(inst, std.unicode.utf8ToUtf16LeStringLiteral("ZIGUI_APP_ICON"))
+        else
+            null,
         .hCursor = w.LoadCursorW(null, w.IDC_ARROW),
         .lpszClassName = name,
     };
