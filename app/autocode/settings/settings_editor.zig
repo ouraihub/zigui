@@ -1,0 +1,141 @@
+//! JSONC projection for the editor page. Global values sit at the settings root; per-language
+//! overrides sit under `languages.<name>`. A present field replaces the previous layer.
+const std = @import("std");
+const contract = @import("autocode_settings_contract");
+const E = contract.editor;
+const json = @import("settings_json.zig");
+const Value = std.json.Value;
+const Allocator = std.mem.Allocator;
+pub const Error = Allocator.Error || error{InvalidSettings};
+
+/// Accumulates layers in order; `finish` publishes borrowed language names.
+pub const Merge = struct {
+    global: [E.count]?E.Value = @splat(null),
+    languages: std.ArrayList(E.Override) = .empty,
+
+    pub fn apply(self: *Merge, arena: Allocator, root: Value) Error!void {
+        try read(&self.global, root, .global);
+        const languages = json.field(root, "languages") orelse return;
+        if (languages == .null) return;
+        if (languages != .object) return error.InvalidSettings;
+        var it = languages.object.iterator();
+        while (it.next()) |entry| {
+            if (entry.value_ptr.* == .null) continue;
+            if (entry.value_ptr.* != .object) return error.InvalidSettings;
+            const slot = for (self.languages.items) |*item| {
+                if (std.mem.eql(u8, item.name, entry.key_ptr.*)) break item;
+            } else blk: {
+                try self.languages.append(arena, .{ .name = try arena.dupe(u8, entry.key_ptr.*) });
+                break :blk &self.languages.items[self.languages.items.len - 1];
+            };
+            try read(&slot.values, entry.value_ptr.*, .language);
+        }
+    }
+
+    pub fn finish(self: *Merge) E.Settings {
+        return .{ .global = self.global, .languages = self.languages.items };
+    }
+};
+
+fn read(out: *[E.count]?E.Value, root: Value, scope: E.Scope) Error!void {
+    inline for (E.fields, 0..) |f, i| {
+        if (scope == .global or f.scope == .language) {
+            if (try lookup(root, f.path)) |raw| out[i] = try decode(@fromBackingInt(i), raw);
+        }
+    }
+}
+
+fn lookup(root: Value, comptime path: []const u8) Error!?Value {
+    // Variant payloads: the parent object carries the variant name as its only key.
+    if (comptime std.mem.eql(u8, path, "autosave.after_delay.milliseconds")) {
+        const parent = json.field(root, "autosave") orelse return null;
+        if (parent != .object) return null;
+        const delay = json.field(parent, "after_delay") orelse return null;
+        return if (delay == .object) json.field(delay, "milliseconds") else error.InvalidSettings;
+    }
+    if (comptime std.mem.eql(u8, path, "gutter.git_gutter_width.custom")) {
+        const parent = json.field(json.field(root, "gutter") orelse return null, "git_gutter_width") orelse return null;
+        return if (parent == .object) json.field(parent, "custom") else null;
+    }
+    var current = root;
+    var parts = std.mem.splitScalar(u8, path, '.');
+    while (parts.next()) |part| {
+        if (current == .null) return null;
+        if (current != .object) return error.InvalidSettings;
+        current = json.field(current, part) orelse return null;
+    }
+    return current;
+}
+
+fn decode(comptime id: E.Id, raw: Value) Error!?E.Value {
+    if (raw == .null) return null;
+    const f = comptime E.field(id);
+    switch (f.kind) {
+        .json => return null,
+        .toggle => return if (raw == .bool) .{ .flag = raw.bool } else error.InvalidSettings,
+        .number => |n| {
+            const value: f32 = switch (raw) {
+                .integer => |v| @floatFromInt(v),
+                .float => |v| @floatCast(v),
+                else => return error.InvalidSettings,
+            };
+            if (!(value >= n.min and value <= n.max)) return error.InvalidSettings;
+            if (n.integer and value != @trunc(value)) return error.InvalidSettings;
+            return .{ .number = value };
+        },
+        .choice => |choices| {
+            // Variants with payloads are objects keyed by the variant name.
+            const name = switch (raw) {
+                .string => |text| text,
+                .object => |object| if (object.count() == 1) object.keys()[0] else return error.InvalidSettings,
+                else => return error.InvalidSettings,
+            };
+            const alias = if (id == .soft_wrap and std.mem.eql(u8, name, "preferred_line_length")) "bounded" else name;
+            for (choices, 0..) |choice, i| if (std.mem.eql(u8, choice.json, alias)) return .{ .choice = @intCast(i) };
+            return error.InvalidSettings;
+        },
+    }
+}
+
+/// Registry languages plus names that appear only in overrides, sorted for the picker.
+pub fn languageNames(arena: Allocator, registry: []const []const u8, settings: E.Settings) Allocator.Error![]const []const u8 {
+    var names: std.ArrayList([]const u8) = try .initCapacity(arena, registry.len + settings.languages.len);
+    names.appendSliceAssumeCapacity(registry);
+    for (settings.languages) |entry| for (names.items) |name| {
+        if (std.mem.eql(u8, name, entry.name)) break;
+    } else names.appendAssumeCapacity(entry.name);
+    std.mem.sort([]const u8, names.items, {}, struct {
+        fn less(_: void, a: []const u8, b: []const u8) bool {
+            return std.ascii.lessThanIgnoreCase(a, b);
+        }
+    }.less);
+    return names.items;
+}
+
+test "editor settings merge global values, variant payloads and language overrides" {
+    const t = std.testing;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var merge: Merge = .{};
+    try merge.apply(a, try json.parse(a, a,
+        \\{"tab_size": 2, "autosave": {"after_delay": {"milliseconds": 500}},
+        \\ "gutter": {"line_numbers": false, "git_gutter_width": {"custom": 5}},
+        \\ "soft_wrap": "preferred_line_length", "scrollbar": {"show": "never"},
+        \\ "languages": {"Zig": {"tab_size": 8, "hard_tabs": true, "scrollbar": {"show": "always"}}}}
+    ));
+    try merge.apply(a, try json.parse(a, a, "{\"languages\":{\"Zig\":{\"hard_tabs\":false}}}"));
+    const s = merge.finish();
+    try t.expectEqual(@as(f32, 8), s.number(.tab_size, "Zig"));
+    try t.expectEqual(@as(f32, 2), s.number(.tab_size, "Rust"));
+    try t.expect(!s.flag(.hard_tabs, "Zig"));
+    try t.expectEqual(E.Autosave.after_delay, s.choice(E.Autosave, .autosave, null));
+    try t.expectEqual(@as(f32, 500), s.number(.autosave_delay, null));
+    try t.expectEqual(@as(f32, 5), s.number(.git_gutter_custom_width, null));
+    try t.expect(!s.flag(.gutter_line_numbers, null));
+    try t.expectEqual(E.SoftWrap.bounded, s.choice(E.SoftWrap, .soft_wrap, null));
+    // Global-only fields ignore language sections.
+    try t.expectEqual(E.ShowScrollbar.never, s.choice(E.ShowScrollbar, .scrollbar_show, "Zig"));
+    try t.expectError(error.InvalidSettings, merge.apply(a, try json.parse(a, a, "{\"tab_size\":0}")));
+    try t.expectError(error.InvalidSettings, merge.apply(a, try json.parse(a, a, "{\"soft_wrap\":\"sideways\"}")));
+}

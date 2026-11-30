@@ -8,6 +8,7 @@ const theme_save = @import("theme_save.zig");
 const terminal_settings = @import("settings_terminal.zig");
 const general_settings = @import("settings_general.zig");
 const appearance_settings = @import("settings_appearance.zig");
+const editor_settings = @import("settings_editor.zig");
 /// Validates enabled theme contributions for `autocode_extensions` changes.
 pub const extension_themes = @import("extension_themes.zig");
 const extensions = @import("autocode_extensions");
@@ -45,6 +46,7 @@ pub const IconThemeSetting = @import("icon_theme_setting.zig").IconThemeSetting;
 pub const General = contract.General;
 pub const Profiles = general_settings.Profiles;
 pub const AppearanceSettings = contract.AppearanceSettings;
+pub const editor = contract.editor;
 pub const Typeface = contract.Typeface;
 
 /// One optional source per config kind. Sources need only live until `fromLayers` returns.
@@ -55,7 +57,7 @@ pub const Layer = struct {
 };
 
 /// A syntax error, invalid supported field/shape, or allocation failure.
-pub const ParseError = json.Error || themes.Error || keys.Error || server_settings.Error || terminal_settings.Error;
+pub const ParseError = json.Error || themes.Error || keys.Error || server_settings.Error || terminal_settings.Error || editor_settings.Error;
 /// Parse errors plus inventory, language compilation, and I/O errors.
 pub const LoadError = ParseError || Io.Dir.ReadFileAllocError || extensions.registry.ReadError || language_registry.Error;
 pub const ChangeError = LoadError || extensions.registry.Error;
@@ -82,6 +84,10 @@ pub const Config = struct {
     general: General = .{},
     profiles: Profiles = .{},
     appearance: AppearanceSettings = .{},
+    /// Editor page values; language override names borrow this snapshot.
+    editor: contract.editor.Settings = .{},
+    /// Languages offered by the editor page: registered ones plus override-only names.
+    editor_languages: []const []const u8 = &.{},
     /// Root font preferences used when the corresponding terminal override is null.
     buffer_font_family: ?[]const u8 = null,
     buffer_font_fallbacks: []const []const u8 = &.{},
@@ -141,6 +147,10 @@ pub const Config = struct {
         return saveSelection(gpa, io, dir, .{ .base_keymap = preset }, profile);
     }
 
+    pub fn saveEditor(gpa: Allocator, io: Io, dir: Io.Dir, change: contract.editor.Change, profile: ?[]const u8) SaveError!Config {
+        return saveSelection(gpa, io, dir, .{ .editor = change }, profile);
+    }
+
     pub fn saveKeymap(gpa: Allocator, io: Io, dir: Io.Dir, edit: contract.KeymapEdit, profile: ?[]const u8) SaveError!Config {
         var scratch: std.heap.ArenaAllocator = .init(gpa);
         defer scratch.deinit();
@@ -173,6 +183,7 @@ pub const Config = struct {
         general: General.Change,
         appearance: AppearanceSettings.Change,
         base_keymap: BaseKeymap,
+        editor: contract.editor.Change,
     };
 
     fn saveSelection(gpa: Allocator, io: Io, dir: Io.Dir, selection: SelectionEdit, profile: ?[]const u8) SaveError!Config {
@@ -188,6 +199,7 @@ pub const Config = struct {
             .general => |change| try theme_save.patchGeneral(arena, source, change),
             .appearance => |change| try theme_save.patchAppearance(arena, source, change),
             .base_keymap => |preset| try theme_save.patchBaseKeymap(arena, source, preset),
+            .editor => |change| try theme_save.patchEditor(arena, source, change),
         };
         var next = try loadWithSettings(gpa, io, dir, patch, null, profile);
         errdefer next.deinit();
@@ -199,7 +211,7 @@ pub const Config = struct {
                 if (!std.mem.eql(u8, wanted, actual.theme.name)) return error.ThemeUnavailable;
             } else if (next.icon_theme_setting.pick(icon.system) != null) return error.ThemeUnavailable,
             .appearance => |edit| try next.validateAppearanceSelection(edit),
-            .terminal, .general, .base_keymap => {},
+            .terminal, .general, .base_keymap, .editor => {},
         }
         if (before) |bytes| if (std.mem.eql(u8, bytes, patch)) return next;
 
@@ -339,6 +351,7 @@ pub const Config = struct {
         const arena = self.arena.allocator();
         var bindings: keys.Merge = .{};
         var profile: ?general_settings.Profile = null;
+        var editor_merge: editor_settings.Merge = .{};
         var settings_roots: std.ArrayList(std.json.Value) = .empty;
         var keymap_roots: std.ArrayList(std.json.Value) = .empty;
         for (layers) |layer| {
@@ -364,7 +377,7 @@ pub const Config = struct {
         for (keymap_roots.items) |root| try bindings.apply(arena, root);
         if (name != null and profile == null) return error.InvalidSettings;
         for (settings_roots.items) |root| {
-            if (profile == null or !profile.?.factory) try self.applyRoot(arena, root);
+            if (profile == null or !profile.?.factory) try self.applyRoot(arena, root, &editor_merge);
         }
         if (profile) |active| {
             // Authorization and launch preferences are user-scoped, never profile-scoped.
@@ -376,7 +389,7 @@ pub const Config = struct {
                 try terminal_settings.apply(&base_terminal, arena, root);
                 try base_lsp.apply(arena, root);
             }
-            try self.applyRoot(arena, active.settings);
+            try self.applyRoot(arena, active.settings, &editor_merge);
             self.general.trust_all_worktrees = baseline.trust_all_worktrees;
             self.general.private_files = baseline.private_files;
             self.general.redact_private_values = baseline.redact_private_values;
@@ -388,12 +401,17 @@ pub const Config = struct {
             self.profiles.active = try arena.dupe(u8, name.?);
         }
         self.bindings = bindings.finish();
+        self.editor = editor_merge.finish();
+        const registered = try arena.alloc([]const u8, self.languages.entries.len);
+        for (registered, self.languages.entries) |*item, entry| item.* = entry.definition.name;
+        self.editor_languages = try editor_settings.languageNames(arena, registered, self.editor);
         self.catalog = try self.theme_model.catalog(arena);
     }
 
-    fn applyRoot(self: *Config, arena: Allocator, root: std.json.Value) ParseError!void {
+    fn applyRoot(self: *Config, arena: Allocator, root: std.json.Value, editor_merge: *editor_settings.Merge) ParseError!void {
         try general_settings.apply(&self.general, arena, root);
         try appearance_settings.apply(&self.appearance, arena, root);
+        try editor_merge.apply(arena, root);
         try self.theme_model.applySettings(arena, root);
         try self.icon_theme_setting.apply(root);
         try self.lsp_settings.apply(arena, root);
@@ -514,4 +532,6 @@ test {
     _ = @import("terminal_settings_test.zig");
     _ = @import("general_settings_test.zig");
     _ = @import("appearance_settings_test.zig");
+    _ = @import("editor_settings_test.zig");
+    _ = editor_settings;
 }

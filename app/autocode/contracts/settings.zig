@@ -189,6 +189,8 @@ pub const BaseKeymap = enum {
 pub const KeymapEdit = struct { keys: []const u8, action: ?[]const u8 };
 
 pub const Shortcut = @import("shortcut.zig");
+/// Editor page metadata and effective values, including per-language overrides.
+pub const editor = @import("editor_settings.zig");
 
 /// An action identifier and its optional, borrowed read-only JSON input.
 pub const Action = struct {

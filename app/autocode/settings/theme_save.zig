@@ -202,6 +202,64 @@ pub fn patchAppearance(arena: Allocator, source: []const u8, change: contract.Ap
     return patchMember(arena, source, normalized, path, encoded);
 }
 
+/// Writes one editor value, or null to inherit, under the root or `languages.<name>`.
+pub fn patchEditor(arena: Allocator, source: []const u8, change: contract.editor.Change) (json.Error || error{InvalidSettings})![]const u8 {
+    const E = contract.editor;
+    const normalized = try json.normalize(arena, source);
+    const root = try json.parseNormalized(arena, normalized);
+    if (root != .object) return error.InvalidSettings;
+    const f = E.field(change.id);
+    const language = if (f.scope == .language) change.language else null;
+    var path: std.ArrayList([]const u8) = .empty;
+    if (language) |name| {
+        // Path parts are written verbatim as JSON keys.
+        if (name.len == 0 or std.mem.indexOfAny(u8, name, "\"\\") != null) return error.InvalidSettings;
+        for (name) |byte| if (byte < 0x20) return error.InvalidSettings;
+        try path.appendSlice(arena, &.{ "languages", name });
+    }
+    // Variant payloads replace their parent value with a single-key object.
+    const target = switch (change.id) {
+        .autosave_delay => "autosave",
+        .git_gutter_custom_width => "gutter.git_gutter_width",
+        else => f.path,
+    };
+    var parts = std.mem.splitScalar(u8, target, '.');
+    while (parts.next()) |part| try path.append(arena, part);
+    const scope = if (language) |name| json.field(json.field(root, "languages") orelse .null, name) orelse .null else root;
+    const value = change.value orelse return patchMember(arena, source, normalized, path.items, "null");
+    const encoded = switch (change.id) {
+        .autosave => if (value.choice == 1)
+            try std.fmt.allocPrint(arena, "{{\"after_delay\": {{\"milliseconds\": {d}}}}}", .{existing(scope, &.{ "autosave", "after_delay", "milliseconds" }) orelse 1000})
+        else
+            try std.json.Stringify.valueAlloc(arena, f.kind.choice[value.choice].json, .{}),
+        .autosave_delay => try std.fmt.allocPrint(arena, "{{\"after_delay\": {{\"milliseconds\": {d}}}}}", .{value.number}),
+        .gutter_git_gutter_width => if (value.choice == 1)
+            try std.fmt.allocPrint(arena, "{{\"custom\": {d}}}", .{existing(scope, &.{ "gutter", "git_gutter_width", "custom" }) orelse 3})
+        else
+            "\"default\"",
+        .git_gutter_custom_width => try std.fmt.allocPrint(arena, "{{\"custom\": {d}}}", .{value.number}),
+        else => switch (value) {
+            .flag => |b| if (b) "true" else "false",
+            .choice => |i| try std.json.Stringify.valueAlloc(arena, f.kind.choice[i].json, .{}),
+            .number => |n| try std.fmt.allocPrint(arena, "{d}", .{n}),
+        },
+    };
+    return patchMember(arena, source, normalized, path.items, encoded);
+}
+
+fn existing(root: std.json.Value, path: []const []const u8) ?f64 {
+    var current = root;
+    for (path) |part| {
+        if (current != .object) return null;
+        current = json.field(current, part) orelse return null;
+    }
+    return switch (current) {
+        .integer => |v| @floatFromInt(v),
+        .float => |v| v,
+        else => null,
+    };
+}
+
 /// Appends a user-scoped global override while retaining existing JSONC bytes.
 pub fn patchKeymap(arena: Allocator, source: []const u8, edit: contract.KeymapEdit) (json.Error || error{InvalidKeymap})![]const u8 {
     const normalized = try json.normalize(arena, source);

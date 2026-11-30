@@ -57,10 +57,11 @@ pub fn run(
                 !app.shell.settings_menu.keymap_open) return error.KeymapEditorMissing;
             return;
         },
-        .terminal_settings, .general_settings, .appearance_settings => |page| {
+        .terminal_settings, .general_settings, .appearance_settings, .editor_settings => |page| {
             const terminal = page == .terminal_settings;
             const appearance = page == .appearance_settings;
-            app.shell.preferences.show(if (terminal) .terminal else if (appearance) .appearance else .general);
+            const editor = page == .editor_settings;
+            app.shell.preferences.show(if (terminal) .terminal else if (appearance) .appearance else if (editor) .editor else .general);
             try settings_window.open(app, false, .{ .w = 900, .h = 743 });
             if ((terminal or appearance) and app.shell.preferences.terminal_families.len == 0)
                 return error.TerminalFontCatalogMissing;
@@ -68,13 +69,15 @@ pub fn run(
             // Windows can limit HWND height to the monitor; use the same native text
             // system and view in an offscreen viewport for the full scrolling page.
             var capture = try ui.Tester.initWith(app.allocator, settings.ctx.text, .{
-                .size = .{ .w = 900, .h = if (appearance) 3700 else if (terminal) 2580 else 1620 },
+                .size = .{ .w = 900, .h = if (editor) 16000 else if (appearance) 3700 else if (terminal) 2580 else 1620 },
                 .theme = settings.ctx.theme,
             });
             defer capture.deinit();
             capture.frame(settings.view);
             const zh = app.shell.locale == .zh_cn;
-            const last = if (appearance)
+            const last = if (editor)
+                (if (zh) "LSP 文档颜色" else "LSP Document Colors")
+            else if (appearance)
                 (if (zh) "在 settings.json 中编辑：换行参考线" else "Edit in settings.json: Wrap guides")
             else if (terminal)
                 (if (zh) "显示滚动条" else "Show Scrollbar")

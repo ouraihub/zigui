@@ -8,6 +8,7 @@ const terminal_view = @import("settings_terminal.zig");
 const general_view = @import("settings_general.zig");
 const keymap_view = @import("settings_keymap.zig");
 const appearance_view = @import("settings_appearance.zig");
+const editor_view = @import("settings_editor.zig");
 const ThemeChoice = settings.ThemeChoice;
 pub const ModelServices = @import("zigui_model_services_view").Page;
 pub const CodingPartners = @import("coding_partners.zig").Page;
@@ -31,6 +32,7 @@ pub const Change = union(enum) {
     edit_keymap_settings,
     reload_keymap_settings,
     base_keymap: settings.BaseKeymap,
+    editor: settings.editor.Change,
 };
 
 /// Retains page visibility and the workbench's current density; no config or I/O ownership.
@@ -70,6 +72,12 @@ pub const Page = struct {
     appearance_save_failed: bool = false,
     appearance_font_target: ?appearance_view.FontTarget = null,
     appearance_font_picker: @import("terminal_font_picker.zig").Picker = .{ .terminal = false },
+    /// Confirmed editor values; language names borrow the config snapshot.
+    editor_settings: settings.editor.Settings = .{},
+    /// Languages offered for overrides; null selects the global defaults.
+    editor_languages: []const []const u8 = &.{},
+    editor_language: ?[]const u8 = null,
+    editor_save_failed: bool = false,
     /// Confirmed user preferences and the size inherited when no override is set.
     terminal_settings: settings.Terminal = .{},
     terminal_buffer_font_size: f32 = 15,
@@ -237,6 +245,7 @@ pub const Page = struct {
             .partners => self.partners.draw(c, locale),
             .services => if (self.services) |*services| services.draw(c, if (locale == .zh_cn) .zh_cn else .en, if (tree_size) |size| @max(0, size.w - nav_width - m.stroke) else @max(0, controls_width)) else drawUnavailable(c, locale, page, entry),
             .keymap, .keybindings, .base_keymap => keymap_view.draw(self, c, locale, page, entry, pane_width),
+            .editor => editor_view.draw(self, c, locale, page, entry, pane_width),
             .terminal, .terminal_environment, .terminal_font, .terminal_display, .terminal_behavior, .terminal_layout, .terminal_advanced, .terminal_toolbar, .terminal_scrollbar => terminal_view.drawTerminal(self, c, locale, page, entry, pane_width),
             .agent_chat => self.drawAgentSettings(c, locale, page, entry),
             .unavailable => drawUnavailable(c, locale, page, entry),
@@ -293,5 +302,6 @@ fn drawUnavailable(c: *ui.Context, locale: i18n.Locale, page: ui.Div, entry: nav
 test {
     _ = @import("settings_page_test.zig");
     _ = @import("keymap_editor.zig");
+    _ = @import("settings_editor_test.zig");
     _ = settings.Shortcut;
 }

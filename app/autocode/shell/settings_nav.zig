@@ -56,6 +56,8 @@ pub const Content = enum {
     keymap,
     keybindings,
     base_keymap,
+    /// The whole editor page; a topic index selects one generated group.
+    editor,
     agent_chat,
     partners,
     services,
@@ -107,28 +109,7 @@ const categories = std.EnumArray(Section, Category).init(.{
         .{ .title = title("Keybindings", "快捷键"), .content = .keybindings },
         .{ .title = title("Base Keymap", "基础键位映射"), .content = .base_keymap },
     } },
-    .editor = .{ .title = title("Editor", "编辑器"), .topics = &.{
-        topic("Auto Save", "自动保存"),
-        topic("Multibuffer", "多缓冲区"),
-        topic("Scrolling", "滚动"),
-        topic("Signature Help", "签名帮助"),
-        topic("Hover Popover", "悬停弹窗"),
-        topic("Drag And Drop Selection", "拖放选区"),
-        topic("Gutter", "装订线"),
-        topic("Scrollbar", "滚动条"),
-        topic("Minimap", "缩略图"),
-        topic("Toolbar", "工具栏"),
-        topic("Indentation", "缩进"),
-        topic("Wrapping", "换行"),
-        topic("Indent Guides", "缩进参考线"),
-        topic("Formatting", "格式化"),
-        topic("Autoclose", "自动闭合"),
-        topic("Whitespace", "空白字符"),
-        topic("Completions", "补全"),
-        topic("Inlay Hints", "内嵌提示"),
-        topic("Tasks", "任务"),
-        topic("Miscellaneous", "其他"),
-    } },
+    .editor = .{ .title = title("Editor", "编辑器"), .content = .editor, .topics = &editor_topics },
     .languages_tools = .{ .title = title("Languages & Tools", "语言和工具"), .topics = &.{
         topic("LSP", "LSP"),
         topic("LSP Completions", "LSP 补全"),
@@ -213,6 +194,13 @@ const disclosures = blk: {
         names[i] = .{ title("Expand " ++ label.en, "展开 " ++ label.zh), title("Collapse " ++ label.en, "折叠 " ++ label.zh) };
     }
     break :blk names;
+};
+
+const editor_topics = blk: {
+    const groups = @import("autocode_settings_contract").editor.groups;
+    var items: [groups.len]Topic = undefined;
+    for (groups, &items) |group, *item| item.* = .{ .title = title(group.en, group.zh), .content = .editor };
+    break :blk items;
 };
 
 fn title(en: []const u8, zh: []const u8) Title {

@@ -31,6 +31,13 @@ pub fn projectAppearance(self: *Workbench, buffer_size: f32) void {
     page.appearance_theme = self.config.theme_model.describe();
     page.appearance_icons = self.config.icon_theme_setting.describe();
     page.appearance_themes = self.config.themeCatalog();
+    page.editor_settings = self.config.editor;
+    page.editor_languages = self.config.editor_languages;
+    if (page.editor_language) |name| {
+        page.editor_language = for (page.editor_languages) |item| {
+            if (std.mem.eql(u8, item, name)) break item;
+        } else null;
+    }
     const space = &self.shell.workspace;
     space.editor_appearance = a.editor;
     space.buffer_typeface = a.buffer;
@@ -267,6 +274,7 @@ pub fn afterFrame(self: *Workbench) void {
             .appearance => |edit| saveAppearance(self, edit),
             .edit_appearance_json => applyAppearanceJson(self, false),
             .reload_appearance_json => applyAppearanceJson(self, true),
+            .editor => |edit| saveEditor(self, edit),
             .open_keymap => {
                 page.open = false;
                 close(self);
@@ -341,6 +349,19 @@ fn saveAppearance(self: *Workbench, edit: settings.AppearanceSettings.Change) vo
     } else |_| {
         page.appearance_save_failed = true;
         self.log.warn("app.appearance.save_failed", .{ .code = base.Code.storage });
+    }
+}
+
+fn saveEditor(self: *Workbench, edit: settings.editor.Change) void {
+    const page = &self.shell.preferences;
+    defer wakeSettings(self);
+    const next = if (self.config_dir) |dir| settings.Config.saveEditor(self.allocator, self.io, dir, edit, self.config.profiles.active) else error.ConfigUnavailable;
+    if (next) |config| {
+        self.replaceConfig(config);
+        page.editor_save_failed = false;
+    } else |_| {
+        page.editor_save_failed = true;
+        self.log.warn("app.editor.save_failed", .{ .code = base.Code.storage });
     }
 }
 

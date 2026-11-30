@@ -1,0 +1,95 @@
+//! Editor page settings from the Rust reference: field metadata and effective values.
+//! Language-scoped fields read a per-language override, then the global value, then the default.
+const std = @import("std");
+const data = @import("editor_settings_data.zig");
+
+pub const Id = data.Id;
+pub const groups = data.groups;
+pub const fields = data.fields;
+pub const count = fields.len;
+
+pub const Autosave = data.Autosave;
+pub const ScrollBeyondLastLine = data.ScrollBeyondLastLine;
+pub const RelativeLineNumbers = data.RelativeLineNumbers;
+pub const ShowScrollbar = data.ShowScrollbar;
+pub const AutoIndent = data.AutoIndent;
+pub const SoftWrap = data.SoftWrap;
+pub const LineEnding = data.LineEnding;
+pub const ShowWhitespace = data.ShowWhitespace;
+
+pub const Title = struct { en: []const u8, zh: []const u8 };
+pub const Choice = struct { json: []const u8, title: Title };
+pub const Number = struct { min: f32, max: f32, step: f32, integer: bool };
+/// `json` fields are edited in settings.json only, as in the reference.
+pub const Kind = union(enum) { toggle, choice: []const Choice, number: Number, json };
+pub const Value = union(enum) { flag: bool, choice: u8, number: f32 };
+pub const Scope = enum { global, language };
+/// Shown only while the parent choice field has this value (variant payloads).
+pub const When = struct { id: Id, choice: u8 };
+
+pub const Field = struct {
+    group: u8,
+    /// Dotted JSON path. Global and default language values live at the settings root;
+    /// overrides live under `languages.<name>`.
+    path: []const u8,
+    scope: Scope,
+    kind: Kind,
+    /// Null inherits another setting (for example the minimap's line highlight).
+    default: ?Value,
+    title: Title,
+    detail: Title,
+    when: ?When = null,
+};
+
+pub fn field(id: Id) *const Field {
+    return &fields[@backingInt(id)];
+}
+
+/// Settings with a native runtime in this build. The page shows the others as not yet
+/// supported (still editable in settings.json) instead of implying they take effect.
+pub const available: std.EnumSet(Id) = .initMany(&.{});
+
+/// A null value clears the setting at its scope so it inherits again.
+pub const Change = struct { id: Id, language: ?[]const u8 = null, value: ?Value };
+
+pub const Override = struct { name: []const u8, values: [count]?Value = @splat(null) };
+
+/// Borrows language names from the config that owns it.
+pub const Settings = struct {
+    global: [count]?Value = @splat(null),
+    languages: []const Override = &.{},
+
+    /// The explicit value at this scope, without inheritance.
+    pub fn explicit(self: *const Settings, id: Id, language: ?[]const u8) ?Value {
+        if (language) |name| {
+            if (field(id).scope == .global) return self.global[@backingInt(id)];
+            const values = self.override(name) orelse return null;
+            return values[@backingInt(id)];
+        }
+        return self.global[@backingInt(id)];
+    }
+
+    pub fn get(self: *const Settings, id: Id, language: ?[]const u8) ?Value {
+        if (language) |name| if (field(id).scope == .language) if (self.override(name)) |values| {
+            if (values[@backingInt(id)]) |value| return value;
+        };
+        return self.global[@backingInt(id)] orelse field(id).default;
+    }
+
+    pub fn flag(self: *const Settings, id: Id, language: ?[]const u8) bool {
+        return self.get(id, language).?.flag;
+    }
+
+    pub fn number(self: *const Settings, id: Id, language: ?[]const u8) f32 {
+        return self.get(id, language).?.number;
+    }
+
+    pub fn choice(self: *const Settings, comptime E: type, id: Id, language: ?[]const u8) E {
+        return @fromBackingInt(@intCast(self.get(id, language).?.choice));
+    }
+
+    fn override(self: *const Settings, name: []const u8) ?*const [count]?Value {
+        for (self.languages) |*entry| if (std.mem.eql(u8, entry.name, name)) return &entry.values;
+        return null;
+    }
+};
