@@ -10,6 +10,7 @@ pub const TerminalPane = struct {
     /// Host-owned label for the running or exited shell.
     shell_name: []const u8 = "cmd.exe",
     font_size: ?f32 = null,
+    font: ui.text_system.Font = .{},
     command: ui.EditBuffer,
     focus_input: bool = false,
     command_requested: bool = false,
@@ -28,7 +29,7 @@ pub const TerminalPane = struct {
     pub fn view(self: *TerminalPane, c: *ui.Context, locale: Locale, height: f32) bool {
         const th = c.theme;
         const font_size = self.font_size orelse th.font_size;
-        const line_height = c.text.lineHeight(.{ .size = font_size, .mono = true });
+        const line_height = c.text.lineHeight(.{ .size = font_size, .mono = true, .font = self.font });
         c.key("terminal-dock");
         const pane = ui.div(c).wFull().h(height).shrink(0).clip()
             .bg(th.content_background orelse th.background);
@@ -69,7 +70,7 @@ pub const TerminalPane = struct {
             while (lines.next()) |line| {
                 const row = ui.div(c).wFull().h(line_height).shrink(0).clip();
                 defer row.end();
-                ui.text(c, line, .{ .size = font_size, .mono = true, .truncate = true });
+                ui.text(c, line, .{ .size = font_size, .mono = true, .font = self.font, .truncate = true });
             }
             transcript.end();
         }
@@ -83,6 +84,7 @@ pub const TerminalPane = struct {
                 .placeholder = label,
                 .font_size = font_size,
                 .mono = true,
+                .font = self.font,
             });
             if (self.focus_input and !hidden) {
                 self.focus_input = false;
@@ -135,6 +137,7 @@ test "terminal renders the projected shell name and font size" {
     pane.status = .running;
     pane.shell_name = "pwsh.exe";
     pane.font_size = 22;
+    pane.font = .{ .family = "Cascadia Mono", .fallbacks = &.{"Segoe UI Symbol"} };
     pane.text = "hello from the terminal";
     var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 600, .h = 300 } });
     defer tester.deinit();
@@ -144,5 +147,26 @@ test "terminal renders the projected shell name and font size" {
         const node = try tester.node(label);
         try t.expectEqual(@as(f32, 22), node.content.text.style.size);
         try t.expect(node.content.text.style.mono);
+        try t.expectEqualStrings("Cascadia Mono", node.content.text.style.font.family.?);
+        try t.expectEqualStrings("Segoe UI Symbol", node.content.text.style.font.fallbacks[0]);
     }
+    const view = ui.View.init(&pane, View.draw);
+    try tester.click(Locale.en.text(.run_command));
+    tester.typeText("unsent command");
+    pane.font = .{ .family = "Consolas", .fallbacks = &.{"Segoe UI Emoji"} };
+    tester.frame(view);
+    const field = try tester.node(Locale.en.text(.run_command));
+    try t.expectEqual(field.id, tester.ctx.focus);
+    try t.expectEqualStrings("unsent command", field.semantic.textbox.value.?);
+    try t.expectEqualStrings("Consolas", (try tester.node(pane.text)).content.text.style.font.family.?);
+    for (tester.ctx.nodes.items) |node| {
+        if (node.content != .canvas) continue;
+        for (node.content.canvas.shapes.items) |shape| {
+            if (shape != .text or !std.mem.eql(u8, shape.text.str, "unsent command")) continue;
+            try t.expectEqualStrings("Consolas", shape.text.style.font.family.?);
+            try t.expectEqualStrings("Segoe UI Emoji", shape.text.style.font.fallbacks[0]);
+            return;
+        }
+    }
+    return error.MissingTerminalInput;
 }

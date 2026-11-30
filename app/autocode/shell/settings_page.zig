@@ -55,11 +55,15 @@ pub const Page = struct {
     terminal_settings: settings.Terminal = .{},
     terminal_buffer_font_size: f32 = 15,
     terminal_save_failed: bool = false,
+    terminal_font: ui.text_system.Font = .{},
+    terminal_families: []const []const u8 = &.{},
+    terminal_font_picker: @import("terminal_font_picker.zig").Picker = .{},
 
     pub fn deinit(self: *Page) void {
         if (self.services) |*services| services.deinit();
         self.partners.deinit();
         if (self.nav_query) |*query| query.deinit();
+        self.terminal_font_picker.deinit();
     }
 
     pub fn show(self: *Page, section: Section) void {
@@ -97,6 +101,7 @@ pub const Page = struct {
     }
 
     fn applySelection(self: *Page, entry: nav.Entry, focus_content: bool) void {
+        self.terminal_font_picker.open = false;
         if (self.section == .services and entry.section != .services) {
             if (self.services) |*services| services.hide();
         }
@@ -126,6 +131,7 @@ pub const Page = struct {
         else
             .{ .w = @max(0, c.size.w - 24), .h = @max(0, c.size.h - 60) };
         const dialog = ui.dialog(c, "workbench-settings", &self.open, size) orelse {
+            self.terminal_font_picker.open = false;
             if (self.services) |*services| services.hide();
             self.pending_section = null;
             self.all_categories = false;
@@ -143,6 +149,7 @@ pub const Page = struct {
                 .variant = .ghost,
                 .truncate = true,
             }).clicked) {
+                self.terminal_font_picker.open = false;
                 dialog.dismiss();
                 return;
             }

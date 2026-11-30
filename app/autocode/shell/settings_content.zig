@@ -35,7 +35,8 @@ pub fn drawTerminal(self: *Page, c: *ui.Context, locale: i18n.Locale, page: ui.D
     }
     if (content != .terminal_environment) {
         if (content == .terminal) heading(c, localized(locale, "Font", "字体"));
-        drawTerminalFont(self, c, locale);
+        const font_focus = drawTerminalFont(self, c, locale, width);
+        if (first == header) first = font_focus;
     }
     if (ui.button(c, localized(locale, "Reload terminal settings from JSON", "从 JSON 重新加载终端设置"), .{
         .key = "reload-terminal-json",
@@ -92,20 +93,70 @@ fn drawTerminalEnvironment(self: *Page, c: *ui.Context, locale: i18n.Locale, wid
     return shell.id;
 }
 
-fn drawTerminalFont(self: *Page, c: *ui.Context, locale: i18n.Locale) void {
+fn drawTerminalFont(self: *Page, c: *ui.Context, locale: i18n.Locale, width: f32) ui.Id {
     const Terminal = settings.Terminal;
     const size = self.terminal_settings.font_size orelse self.terminal_buffer_font_size;
     const override = self.terminal_settings.font_size != null;
     heading(c, localized(locale, "Terminal font size", "终端字号"));
-    const row = ui.div(c).row().wFull().gap(c.theme.controls.gap).itemsCenter().shrink(0);
-    defer row.end();
-    if (ui.iconButton(c, "terminal-font-decrease", localized(locale, "Decrease terminal font size", "减小终端字号"), .minus, .{ .disabled = size <= Terminal.min_font_size }).clicked)
-        self.requested = .{ .terminal = .{ .font_size = std.math.clamp(size - 1, Terminal.min_font_size, Terminal.max_font_size) } };
-    ui.textf(c, .{}, "{d}", .{size});
-    if (ui.iconButton(c, "terminal-font-increase", localized(locale, "Increase terminal font size", "增大终端字号"), .plus, .{ .disabled = size >= Terminal.max_font_size }).clicked)
-        self.requested = .{ .terminal = .{ .font_size = std.math.clamp(size + 1, Terminal.min_font_size, Terminal.max_font_size) } };
-    if (ui.button(c, localized(locale, "Reset", "重置"), .{ .key = "terminal-font-reset", .disabled = !override, .truncate = true }).clicked)
-        self.requested = .{ .terminal = .{ .font_size = null } };
+    {
+        const row = ui.div(c).row().wFull().gap(c.theme.controls.gap).itemsCenter().shrink(0);
+        defer row.end();
+        if (ui.iconButton(c, "terminal-font-decrease", localized(locale, "Decrease terminal font size", "减小终端字号"), .minus, .{ .disabled = size <= Terminal.min_font_size }).clicked)
+            self.requested = .{ .terminal = .{ .font_size = std.math.clamp(size - 1, Terminal.min_font_size, Terminal.max_font_size) } };
+        ui.textf(c, .{}, "{d}", .{size});
+        if (ui.iconButton(c, "terminal-font-increase", localized(locale, "Increase terminal font size", "增大终端字号"), .plus, .{ .disabled = size >= Terminal.max_font_size }).clicked)
+            self.requested = .{ .terminal = .{ .font_size = std.math.clamp(size + 1, Terminal.min_font_size, Terminal.max_font_size) } };
+        if (ui.button(c, localized(locale, "Reset", "重置"), .{ .key = "terminal-font-reset", .disabled = !override, .truncate = true }).clicked)
+            self.requested = .{ .terminal = .{ .font_size = null } };
+    }
+    ui.divider(c);
+    const family_label = localized(locale, "Terminal font family", "终端字体族");
+    const trigger = blk: {
+        const row = ui.div(c).row().wFull().itemsCenter().gap(c.theme.controls.gap);
+        defer row.end();
+        const label = ui.div(c).wFull().clip();
+        heading(c, family_label);
+        label.end();
+        c.key("terminal-font-family");
+        const button = ui.div(c).row().w(width).shrink(0).px(8).py(4).itemsCenter()
+            .rounded(c.theme.radius).bg(c.theme.surface).clip();
+        defer button.end();
+        const hit = button.interact(.{ .name = family_label });
+        c.node(button.index).semantic = .{ .button = .{} };
+        _ = button.border(if (hit.focused) c.theme.focus else c.theme.border, 1);
+        if (hit.hovered) _ = button.bg(c.theme.surface_hover);
+        const name = ui.div(c).wFull().clip();
+        ui.text(c, self.terminal_font.family orelse "Consolas", .{ .truncate = true });
+        name.end();
+        ui.icon(c, .chevron_down, null);
+        break :blk hit;
+    };
+    if (trigger.clicked) self.terminal_font_picker.open = true;
+    if (self.terminal_font_picker.draw(c, locale, self.terminal_families)) |family|
+        self.requested = .{ .terminal = .{ .font_family = family } };
+    if (ui.button(c, localized(locale, "Reset font family", "重置字体族"), .{
+        .key = "terminal-font-family-reset",
+        .disabled = self.terminal_settings.font_family == null,
+        .variant = .ghost,
+    }).clicked) self.requested = .{ .terminal = .{ .font_family = null } };
+
+    ui.divider(c);
+    heading(c, localized(locale, "Fallback fonts", "后备字体"));
+    if (self.terminal_font.fallbacks.len != 0) {
+        const names = std.mem.join(c.alloc(), ", ", self.terminal_font.fallbacks) catch
+            @panic("terminal font settings: out of memory");
+        ui.text(c, names, .{ .wrap = true, .color = c.theme.muted });
+    } else {
+        ui.text(c, localized(locale, "Windows default fallback", "Windows 默认后备字体"), .{
+            .color = c.theme.muted,
+            .wrap = true,
+        });
+    }
+    if (ui.button(c, localized(locale, "Edit fallback fonts in JSON", "在 JSON 中编辑后备字体"), .{
+        .key = "edit-terminal-fallbacks",
+        .truncate = true,
+    }).clicked) self.requested = .{ .edit_terminal_json = {} };
+    return trigger.id;
 }
 
 pub fn drawKeymap(bindings: []const settings.Binding, c: *ui.Context, locale: i18n.Locale, page: ui.Div, entry: nav.Entry) ui.Id {

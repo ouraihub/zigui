@@ -70,6 +70,9 @@ pub const Config = struct {
     language_servers: server_registry.Registry = .{},
     lsp_settings: server_settings.Settings = .{},
     terminal: Terminal = .{},
+    /// Root font preferences used when the corresponding terminal override is null.
+    buffer_font_family: ?[]const u8 = null,
+    buffer_font_fallbacks: []const []const u8 = &.{},
     /// Rust-compatible `agent_chat.send_with`: false uses Enter; true uses Ctrl+Enter.
     chat_modifier_enter: bool = false,
 
@@ -269,6 +272,12 @@ pub const Config = struct {
                 try self.icon_theme_setting.apply(root);
                 try self.lsp_settings.apply(arena, root);
                 try terminal_settings.apply(&self.terminal, arena, root);
+                if (json.field(root, "buffer_font_family")) |value| {
+                    self.buffer_font_family = try terminal_settings.fontFamily(value);
+                }
+                if (json.field(root, "buffer_font_fallbacks")) |value| {
+                    self.buffer_font_fallbacks = (try terminal_settings.fontFallbacks(arena, value)) orelse &.{};
+                }
                 if (json.field(root, "agent_chat")) |chat| {
                     if (json.field(chat, "send_with")) |send_with| {
                         if (send_with != .string) return error.InvalidJson;

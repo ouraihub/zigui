@@ -2,6 +2,7 @@
 const std = @import("std");
 const json = @import("settings_json.zig");
 const contract = @import("autocode_settings_contract");
+const terminal_settings = @import("settings_terminal.zig");
 const Appearance = contract.Appearance;
 const Terminal = contract.Terminal;
 const Allocator = std.mem.Allocator;
@@ -125,6 +126,18 @@ pub fn patchTerminal(
                 if (!(n >= Terminal.min_font_size and n <= Terminal.max_font_size)) return error.InvalidSettings;
             }
             break :blk std.json.Stringify.valueAlloc(arena, size, .{});
+        },
+        .font_family => |family| blk: {
+            const current = if (json.field(root, "terminal")) |terminal| json.field(terminal, key) else null;
+            if (family) |name| {
+                _ = try terminal_settings.fontFamily(.{ .string = name });
+                if (current) |value| {
+                    if (value == .string and std.mem.eql(u8, value.string, name)) return source;
+                }
+            } else if (current) |value| {
+                if (value == .null) return source;
+            }
+            break :blk std.json.Stringify.valueAlloc(arena, family, .{});
         },
     };
     const found = try fields(arena, normalized, .{ "terminal", "" });

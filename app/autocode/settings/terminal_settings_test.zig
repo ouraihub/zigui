@@ -14,6 +14,10 @@ test "terminal defaults and Rust-compatible fields merge independently" {
     try t.expect(defaults.terminal.working_directory == .current_project_directory);
     try t.expectEqual(@as(usize, 0), defaults.terminal.env.len);
     try t.expectEqual(null, defaults.terminal.font_size);
+    try t.expectEqual(null, defaults.terminal.font_family);
+    try t.expectEqual(null, defaults.terminal.font_fallbacks);
+    try t.expectEqual(null, defaults.buffer_font_family);
+    try t.expectEqual(@as(usize, 0), defaults.buffer_font_fallbacks.len);
 
     var config = try Config.fromLayers(gpa, &.{
         .{ .settings =
@@ -33,6 +37,45 @@ test "terminal defaults and Rust-compatible fields merge independently" {
     try t.expectEqualStrings("Path", config.terminal.env[0].name);
     try t.expectEqualStrings("", config.terminal.env[0].value);
     try t.expectEqual(null, config.terminal.font_size);
+}
+
+test "terminal font overrides merge independently and preserve fallback order" {
+    const base: @import("root.zig").Layer = .{ .settings =
+        \\{"buffer_font_family":"Buffer Mono","buffer_font_fallbacks":["Buffer Z","Buffer A"],
+        \\ "terminal":{"font_family":"Terminal Mono","font_fallbacks":["Terminal Z","Noto Sans CJK"]}}
+    };
+    const layer: @import("root.zig").Layer = .{
+        .settings = "{\"buffer_font_family\":\"Other Mono\",\"terminal\":{\"font_family\":null}}",
+    };
+    var merged = try Config.fromLayers(gpa, &.{ base, layer });
+    defer merged.deinit();
+    try t.expectEqual(null, merged.terminal.font_family);
+    try t.expectEqualStrings("Other Mono", merged.buffer_font_family.?);
+    try expectFonts(&.{ "Terminal Z", "Noto Sans CJK" }, merged.terminal.font_fallbacks.?);
+    try expectFonts(&.{ "Buffer Z", "Buffer A" }, merged.buffer_font_fallbacks);
+
+    var inherited = try Config.fromLayers(gpa, &.{ base, .{ .settings = "{\"terminal\":{\"font_fallbacks\":null}}" } });
+    defer inherited.deinit();
+    try t.expectEqualStrings("Terminal Mono", inherited.terminal.font_family.?);
+    try t.expectEqual(null, inherited.terminal.font_fallbacks);
+    try expectFonts(&.{ "Buffer Z", "Buffer A" }, inherited.terminal.font_fallbacks orelse inherited.buffer_font_fallbacks);
+
+    var empty = try Config.fromLayers(gpa, &.{ base, .{ .settings = "{\"terminal\":{\"font_fallbacks\":[]}}" } });
+    defer empty.deinit();
+    try expectFonts(&.{}, empty.terminal.font_fallbacks.?);
+}
+
+test "terminal and buffer font settings reject invalid values" {
+    for ([_][]const u8{
+        "{\"terminal\":{\"font_family\":[]}}",
+        "{\"terminal\":{\"font_family\":\"\"}}",
+        "{\"terminal\":{\"font_family\":\"A\\u0000B\"}}",
+        "{\"terminal\":{\"font_fallbacks\":\"A, B\"}}",
+        "{\"terminal\":{\"font_fallbacks\":[\"A\",null]}}",
+        "{\"buffer_font_family\":1}",
+        "{\"buffer_font_fallbacks\":[\"\"]}",
+        "{\"buffer_font_fallbacks\":[\"A\\u0000B\"]}",
+    }) |source| try t.expectError(error.InvalidSettings, parse(source));
 }
 
 test "terminal rejects malformed launch input and Windows case-insensitive env collisions" {
@@ -104,6 +147,49 @@ test "terminal save creates settings and leaves invalid sibling preferences unto
     try tmp.dir.writeFile(t.io, .{ .sub_path = "settings.json", .data = invalid });
     try t.expectError(error.InvalidSettings, Config.saveTerminal(gpa, t.io, tmp.dir, .{ .font_size = 18 }));
     try expectFile(tmp.dir, invalid);
+}
+
+test "terminal font family saves one JSONC member and resets to inheritance" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const prefix = "\xef\xbb\xbf" ++
+        \\// heading
+        \\{"buffer_font_family":"Buffer Mono","terminal":{"font\u005ffamily": /* keep */
+    ;
+    const suffix =
+        \\,"font_fallbacks":["Fallback Z", /* keep order */ "Fallback A",],},"unknown":1,}
+    ;
+    const original = prefix ++ "\"Terminal \\u004dono\"" ++ suffix;
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "settings.json", .data = original });
+
+    var unchanged = try Config.saveTerminal(gpa, t.io, tmp.dir, .{ .font_family = "Terminal Mono" });
+    defer unchanged.deinit();
+    try expectFile(tmp.dir, original);
+    for ([_][]const u8{ "", "A\x00B", "\xff" }) |invalid| {
+        try t.expectError(error.InvalidSettings, Config.saveTerminal(gpa, t.io, tmp.dir, .{ .font_family = invalid }));
+        try expectFile(tmp.dir, original);
+    }
+
+    const family = "Noto \"Mono\" 字";
+    var saved = try Config.saveTerminal(gpa, t.io, tmp.dir, .{ .font_family = family });
+    defer saved.deinit();
+    try t.expectEqualStrings(family, saved.terminal.font_family.?);
+    try expectFile(tmp.dir, prefix ++ "\"Noto \\\"Mono\\\" 字\"" ++ suffix);
+    var reloaded = try Config.load(gpa, t.io, tmp.dir);
+    defer reloaded.deinit();
+    try t.expectEqualStrings(family, reloaded.terminal.font_family.?);
+    try expectFonts(&.{ "Fallback Z", "Fallback A" }, reloaded.terminal.font_fallbacks.?);
+
+    var reset = try Config.saveTerminal(gpa, t.io, tmp.dir, .{ .font_family = null });
+    defer reset.deinit();
+    try t.expectEqual(null, reset.terminal.font_family);
+    try t.expectEqualStrings("Buffer Mono", reset.buffer_font_family.?);
+    try expectFile(tmp.dir, prefix ++ "null" ++ suffix);
+}
+
+fn expectFonts(expected: []const []const u8, actual: []const []const u8) !void {
+    try t.expectEqual(expected.len, actual.len);
+    for (expected, actual) |want, got| try t.expectEqualStrings(want, got);
 }
 
 fn expectFile(dir: std.Io.Dir, expected: []const u8) !void {

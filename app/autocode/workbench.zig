@@ -38,6 +38,10 @@ pub const Workbench = struct {
     terminal_env: ?*const std.process.Environ.Map = null,
     terminal_fixture: bool = false,
     terminal_buffer: [Terminal.snapshot_capacity]u8 = undefined,
+    terminal_font_source: ?struct {
+        text: *ui.platform.DirectWriteText,
+        arena: std.mem.Allocator,
+    } = null,
     shell: Shell = .{},
     /// Null only in tests that build a workbench without a page host.
     extensions: ?*ExtensionHost = null,

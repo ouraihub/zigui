@@ -1,5 +1,5 @@
 //! The DirectWrite methods zigui calls, by vtable slot. Slots, structs and constants follow
-//! mingw-w64's `dwrite.h` as shipped with Zig 0.17.1 (`lib/libc/include/any-windows-any`).
+//! `dwrite.h`, `dwrite_1.h`, and `dwrite_2.h` from Zig's mingw-w64 headers.
 //! Every call returns `error.DirectWrite` on a failed HRESULT; `last_hresult` keeps the code
 //! for the log.
 const std = @import("std");
@@ -12,6 +12,18 @@ pub const iid_factory: Guid = .{
     .b = 0xd838,
     .c = 0x4b5b,
     .d = .{ 0xa2, 0xe8, 0x1a, 0xdc, 0x7d, 0x93, 0xdb, 0x48 },
+};
+const iid_factory2: Guid = .{
+    .a = 0x0439fc60,
+    .b = 0xca44,
+    .c = 0x4994,
+    .d = .{ 0x8d, 0xee, 0x3a, 0x9a, 0xf7, 0xb7, 0x32, 0xec },
+};
+const iid_text_layout2: Guid = .{
+    .a = 0x1093c18f,
+    .b = 0x8d5e,
+    .c = 0x43f0,
+    .d = .{ 0xb0, 0x64, 0x09, 0x17, 0x31, 0x1b, 0x52, 0x5e },
 };
 pub const iid_unknown: Guid = .{
     .a = 0,
@@ -60,6 +72,7 @@ fn check(hr: HRESULT) Error!void {
 pub const Rect = extern struct { left: i32, top: i32, right: i32, bottom: i32 };
 pub const Matrix = extern struct { m11: f32, m12: f32, m21: f32, m22: f32, dx: f32, dy: f32 };
 pub const GlyphOffset = extern struct { advance: f32, ascender: f32 };
+const UnicodeRange = extern struct { first: u32, last: u32 };
 
 pub const GlyphRun = extern struct {
     face: *Com,
@@ -123,7 +136,28 @@ pub const Com = extern struct {
         _ = self.slot(2, *const fn (*Com) callconv(.winapi) u32)(self);
     }
 
+    fn queryInterface(self: *Com, iid: *const Guid) Error!*Com {
+        const F = *const fn (*Com, *const Guid, *?*Com) callconv(.winapi) HRESULT;
+        var out: ?*Com = null;
+        try check(self.slot(0, F)(self, iid, &out));
+        return out orelse error.DirectWrite;
+    }
+
+    fn getObject(self: *Com, comptime index: usize) Error!*Com {
+        const F = *const fn (*Com, *?*Com) callconv(.winapi) HRESULT;
+        var out: ?*Com = null;
+        try check(self.slot(index, F)(self, &out));
+        return out orelse error.DirectWrite;
+    }
+
     // IDWriteFactory
+
+    pub fn systemFontCollection(f: *Com) Error!*Com {
+        const F = *const fn (*Com, *?*Com, i32) callconv(.winapi) HRESULT;
+        var out: ?*Com = null;
+        try check(f.slot(3, F)(f, &out, 0));
+        return out orelse error.DirectWrite;
+    }
 
     pub fn createTextFormat(
         f: *Com,
@@ -204,6 +238,81 @@ pub const Com = extern struct {
             &out,
         ));
         return out orelse error.DirectWrite;
+    }
+
+    // IDWriteFontCollection / IDWriteFontFamily / IDWriteLocalizedStrings
+
+    pub fn fontFamilyCount(c: *Com) u32 {
+        return c.slot(3, *const fn (*Com) callconv(.winapi) u32)(c);
+    }
+
+    pub fn fontFamily(c: *Com, index: u32) Error!*Com {
+        const F = *const fn (*Com, u32, *?*Com) callconv(.winapi) HRESULT;
+        var out: ?*Com = null;
+        try check(c.slot(4, F)(c, index, &out));
+        return out orelse error.DirectWrite;
+    }
+
+    pub fn hasFamily(c: *Com, name: [*:0]const u16) Error!bool {
+        return (try c.findName(5, name)) != null;
+    }
+
+    pub fn familyNames(f: *Com) Error!*Com {
+        return f.getObject(6);
+    }
+
+    pub fn localizedName(s: *Com, a: std.mem.Allocator, buf: *std.ArrayList(u16), locale: [*:0]const u16) ListError![]const u16 {
+        const index = (try s.findName(4, locale)) orelse 0;
+        const Len = *const fn (*Com, u32, *u32) callconv(.winapi) HRESULT;
+        var len: u32 = 0;
+        try check(s.slot(7, Len)(s, index, &len));
+        try buf.resize(a, @as(usize, len) + 1);
+        const Copy = *const fn (*Com, u32, [*]u16, u32) callconv(.winapi) HRESULT;
+        try check(s.slot(8, Copy)(s, index, buf.items.ptr, len + 1));
+        return buf.items[0..len];
+    }
+
+    fn findName(c: *Com, comptime index: usize, name: [*:0]const u16) Error!?u32 {
+        const F = *const fn (*Com, [*:0]const u16, *u32, *i32) callconv(.winapi) HRESULT;
+        var found: u32 = 0;
+        var exists: i32 = 0;
+        try check(c.slot(index, F)(c, name, &found, &exists));
+        return if (exists != 0) found else null;
+    }
+
+    // IDWriteFactory2 / IDWriteFontFallbackBuilder / IDWriteTextLayout2
+
+    pub fn orderedFallback(f: *Com, c: *Com, families: []const [*:0]const u16) Error!*Com {
+        const f2 = try f.queryInterface(&iid_factory2);
+        defer f2.release();
+        const system = try f2.getObject(26); // GetSystemFontFallback
+        defer system.release();
+        const builder = try f2.getObject(27); // CreateFontFallbackBuilder
+        defer builder.release();
+        const AddMapping = *const fn (
+            *Com,
+            *const UnicodeRange,
+            u32,
+            [*]const [*:0]const u16,
+            u32,
+            ?*Com,
+            ?[*:0]const u16,
+            ?[*:0]const u16,
+            f32,
+        ) callconv(.winapi) HRESULT;
+        // Try the configured list on every missing glyph; then continue with system rules.
+        const unicode: UnicodeRange = .{ .first = 0, .last = 0x10ffff };
+        try check(builder.slot(3, AddMapping)(builder, &unicode, 1, families.ptr, @intCast(families.len), c, null, null, 1));
+        const AddMappings = *const fn (*Com, *Com) callconv(.winapi) HRESULT;
+        try check(builder.slot(4, AddMappings)(builder, system));
+        return builder.getObject(5); // CreateFontFallback
+    }
+
+    pub fn setFontFallback(l: *Com, fallback: *Com) Error!void {
+        const l2 = try l.queryInterface(&iid_text_layout2);
+        defer l2.release();
+        const F = *const fn (*Com, *Com) callconv(.winapi) HRESULT;
+        try check(l2.slot(78, F)(l2, fallback));
     }
 
     // IDWriteTextFormat (and IDWriteTextLayout, which inherits it)

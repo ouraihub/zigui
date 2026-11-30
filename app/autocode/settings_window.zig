@@ -43,7 +43,14 @@ pub fn projectTerminal(self: *Workbench, buffer_font_size: f32) void {
     const page = &self.shell.preferences;
     page.terminal_settings = self.config.terminal;
     page.terminal_buffer_font_size = buffer_font_size;
-    if (self.shell.terminal) |pane| pane.font_size = self.config.terminal.font_size orelse buffer_font_size;
+    page.terminal_font = .{
+        .family = self.config.terminal.font_family orelse self.config.buffer_font_family,
+        .fallbacks = self.config.terminal.font_fallbacks orelse self.config.buffer_font_fallbacks,
+    };
+    if (self.shell.terminal) |pane| {
+        pane.font_size = self.config.terminal.font_size orelse buffer_font_size;
+        pane.font = page.terminal_font;
+    }
 }
 
 /// Creates or activates the settings window; only newly visible windows are positioned.
@@ -109,6 +116,7 @@ fn settingsDestroyed(ptr: *anyopaque) void {
     const page = &self.shell.preferences;
     partners.dismissRemoval(self);
     page.open = false;
+    page.terminal_font_picker.open = false;
     page.pending_section = null;
     page.detached = false;
     if (page.services) |*service| service.hide();
@@ -127,6 +135,7 @@ fn drawSettingsWindow(self: *Workbench, c: *ui.Context) void {
 
 fn settingsBeforeFrame(ptr: *anyopaque) void {
     const self: *Workbench = @ptrCast(@alignCast(ptr));
+    loadTerminalFamilies(self);
     if (self.model_services) |host| host.beforeFrame(&self.shell.preferences);
 }
 
@@ -167,6 +176,7 @@ fn saveTheme(self: *Workbench, name: []const u8) void {
 pub fn afterFrame(self: *Workbench) void {
     const picker = &self.shell.theme_picker;
     const page = &self.shell.preferences;
+    loadTerminalFamilies(self);
     var update_appearance = false;
     var locale_changed = false;
     if (picker.requested) |choice| {
@@ -229,6 +239,19 @@ pub fn afterFrame(self: *Workbench) void {
         }
         partners.update(self, self.window.waker());
     }
+}
+
+fn loadTerminalFamilies(self: *Workbench) void {
+    const page = &self.shell.preferences;
+    if (!page.open or page.section != .terminal) return;
+    const source = self.terminal_font_source orelse return;
+    self.terminal_font_source = null;
+    page.terminal_families = source.text.fontFamilies(source.arena) catch {
+        self.log.warn("app.terminal.font_catalog_failed", .{ .code = base.Code.unavailable });
+        return;
+    };
+    self.window.waker().wake();
+    if (self.settings_window) |window| if (!window.closed) window.waker().wake();
 }
 
 const TerminalAction = union(enum) {

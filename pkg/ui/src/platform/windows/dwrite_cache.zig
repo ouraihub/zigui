@@ -28,14 +28,38 @@ pub const Cache = struct {
         param: u32,
         str: []const u8,
     ) Allocator.Error![]u8 {
-        const k = try scratch.alloc(u8, 12 + str.len);
+        const family = style.font.family orelse "";
+        const fallbacks = style.font.fallbacks;
+        const custom = family.len != 0 or fallbacks.len != 0;
+        const len_size = @sizeOf(usize);
+        var extra: usize = if (custom) 2 * len_size + family.len else 0;
+        for (fallbacks) |name| extra += len_size + name.len;
+        const k = try scratch.alloc(u8, 12 + extra + str.len);
         k[0] = @backingInt(kind);
-        k[1] = @as(u8, @intFromBool(style.mono)) | @as(u8, @intFromBool(style.wrap)) << 1;
+        k[1] = @as(u8, @intFromBool(style.mono)) | @as(u8, @intFromBool(style.wrap)) << 1 |
+            @as(u8, @intFromBool(custom)) << 2;
         std.mem.writeInt(u16, k[2..4], @backingInt(style.weight), .little);
         std.mem.writeInt(u32, k[4..8], @bitCast(style.size), .little);
         std.mem.writeInt(u32, k[8..12], param, .little);
-        @memcpy(k[12..], str);
+        var offset: usize = 12;
+        if (custom) {
+            // Length prefixes keep the primary, ordered list and text unambiguous, even
+            // if a caller supplies embedded NULs. StringHashMap compares all the bytes.
+            appendName(k, &offset, family);
+            std.mem.writeInt(usize, k[offset..][0..len_size], fallbacks.len, .little);
+            offset += len_size;
+            for (fallbacks) |name| appendName(k, &offset, name);
+        }
+        @memcpy(k[offset..], str);
         return k;
+    }
+
+    fn appendName(k: []u8, offset: *usize, name: []const u8) void {
+        const len_size = @sizeOf(usize);
+        std.mem.writeInt(usize, k[offset.*..][0..len_size], name.len, .little);
+        offset.* += len_size;
+        @memcpy(k[offset.*..][0..name.len], name);
+        offset.* += name.len;
     }
 
     pub fn find(c: *Cache, k: []const u8) ?Value {

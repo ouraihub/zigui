@@ -136,7 +136,11 @@ const categories = std.EnumArray(Section, Category).init(.{
     .debugger = .{ .title = title("Debugger", "调试器"), .topics = &.{topic("General", "常规")} },
     .terminal = .{ .title = title("Terminal", "终端"), .content = .terminal, .topics = &.{
         .{ .title = title("Environment", "环境"), .content = .terminal_environment, .terms = title("Shell System Default cmd PowerShell working directory environment variables JSON", "Shell 系统默认 工作目录 环境变量 JSON") },
-        .{ .title = title("Font", "字体"), .content = .terminal_font, .terms = title("font size reset", "字号 重置") },
+        .{
+            .title = title("Font", "字体"),
+            .content = .terminal_font,
+            .terms = title("font size family fallback reset", "字号 字体族 后备字体 重置"),
+        },
         topic("Display Settings", "显示设置"),
         topic("Behavior Settings", "行为设置"),
         topic("Layout Settings", "布局设置"),

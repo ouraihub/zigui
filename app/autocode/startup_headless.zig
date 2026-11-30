@@ -43,6 +43,8 @@ pub fn run(
         .terminal_settings => {
             app.shell.preferences.show(.terminal);
             try settings_window.open(app, false, .{ .w = 900, .h = 743 });
+            if (app.shell.preferences.terminal_families.len == 0)
+                return error.TerminalFontCatalogMissing;
             return captureFrame(app, app.settings_window.?, options.capture.?);
         },
         else => {},

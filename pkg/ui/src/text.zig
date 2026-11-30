@@ -6,10 +6,17 @@ const Allocator = std.mem.Allocator;
 
 pub const Weight = enum(u16) { regular = 400, medium = 500, semibold = 600, bold = 700 };
 
+/// Font selection borrowed for the call or frame. Missing glyphs use fallbacks in order.
+pub const Font = struct {
+    family: ?[]const u8 = null,
+    fallbacks: []const []const u8 = &.{},
+};
+
 pub const TextStyle = struct {
     size: f32 = 14,
     weight: Weight = .regular,
     mono: bool = false,
+    font: Font = .{},
     /// Break lines to fit the box's inner width.
     wrap: bool = false,
     /// One line cut to the box's inner width, ending in "…". Ignored when `wrap` is set.

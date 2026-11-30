@@ -78,6 +78,40 @@ pub const DirectWriteText = struct {
         d.* = undefined;
     }
 
+    /// One UTF-8 name per installed family (en-US when present), sorted with no duplicates.
+    /// Both the slice and names belong to `a`, typically a caller-owned arena.
+    pub fn fontFamilies(d: *DirectWriteText, a: Allocator) ![]const []const u8 {
+        const collection = try d.factory.systemFontCollection();
+        defer collection.release();
+        const names = try a.alloc([]const u8, collection.fontFamilyCount());
+        errdefer a.free(names);
+        var n: usize = 0;
+        errdefer for (names[0..n]) |name| a.free(name);
+        var wide: std.ArrayList(u16) = .empty;
+        defer wide.deinit(d.gpa);
+
+        for (names, 0..) |*name, i| {
+            const family = try collection.fontFamily(@intCast(i));
+            defer family.release();
+            const localized = try family.familyNames();
+            defer localized.release();
+            const name_wide = try localized.localizedName(d.gpa, &wide, std.unicode.utf8ToUtf16LeStringLiteral("en-us"));
+            name.* = try std.unicode.utf16LeToUtf8Alloc(a, name_wide);
+            n += 1;
+        }
+        std.mem.sortUnstable([]const u8, names, {}, familyLessThan);
+        n = 0;
+        for (names) |name| {
+            if (n > 0 and std.mem.eql(u8, names[n - 1], name)) {
+                a.free(name);
+            } else {
+                names[n] = name;
+                n += 1;
+            }
+        }
+        return if (n == names.len) names else try a.realloc(names, n);
+    }
+
     pub fn system(d: *DirectWriteText) text.TextSystem {
         return .{ .ptr = d, .vtable = &vtable };
     }
@@ -240,14 +274,48 @@ pub const DirectWriteText = struct {
     }
 
     fn layoutOf(d: *DirectWriteText, units: []const u16, style: TextStyle, max_w: f32) Fail!*Com {
-        const fmt = try d.format(style);
+        const collection = if (style.font.family != null or style.font.fallbacks.len != 0)
+            try d.factory.systemFontCollection()
+        else
+            null;
+        defer if (collection) |c| c.release();
+
+        const family = if (style.font.family) |name| try d.installedName(collection.?, name) else null;
+        // Custom formats live only for this layout; callers can discard their font names.
+        const fmt = if (family) |name| try d.createFormat(style, name) else try d.defaultFormat(style);
+        defer if (family != null) fmt.release();
         const l = try d.factory.createTextLayout(units, fmt, max_w, unbounded);
         errdefer l.release();
         if (!style.wrap or max_w >= unbounded) try l.setWordWrapping(api.word_wrapping_no_wrap);
+        if (style.font.fallbacks.len != 0) try d.applyFallback(l, collection.?, style.font.fallbacks);
         return l;
     }
 
-    fn format(d: *DirectWriteText, style: TextStyle) Fail!*Com {
+    fn installedName(d: *DirectWriteText, collection: *Com, name: []const u8) Fail!?[:0]const u16 {
+        if (name.len == 0 or std.mem.indexOfScalar(u8, name, 0) != null) return null;
+        const wide = std.unicode.utf8ToUtf16LeAllocZ(d.tmp.allocator(), name) catch |err| switch (err) {
+            error.InvalidUtf8 => return null,
+            error.OutOfMemory => return error.OutOfMemory,
+        };
+        return if (try collection.hasFamily(wide)) wide else null;
+    }
+
+    fn applyFallback(d: *DirectWriteText, layout: *Com, collection: *Com, names: []const []const u8) Fail!void {
+        const families = try d.tmp.allocator().alloc([*:0]const u16, names.len);
+        var n: usize = 0;
+        for (names) |name| {
+            if (try d.installedName(collection, name)) |wide| {
+                families[n] = wide.ptr;
+                n += 1;
+            }
+        }
+        if (n == 0) return;
+        const fallback = try d.factory.orderedFallback(collection, families[0..n]);
+        defer fallback.release();
+        try layout.setFontFallback(fallback);
+    }
+
+    fn defaultFormat(d: *DirectWriteText, style: TextStyle) Fail!*Com {
         const key: FormatKey = .{
             .size_bits = @bitCast(style.size),
             .weight = @backingInt(style.weight),
@@ -258,13 +326,19 @@ pub const DirectWriteText = struct {
             std.unicode.utf8ToUtf16LeStringLiteral("Consolas")
         else
             std.unicode.utf8ToUtf16LeStringLiteral("Segoe UI");
+        const f = try d.createFormat(style, family);
+        errdefer f.release();
+        try d.formats.put(d.gpa, key, f);
+        return f;
+    }
+
+    fn createFormat(d: *DirectWriteText, style: TextStyle, family: [*:0]const u16) Fail!*Com {
         const locale = std.unicode.utf8ToUtf16LeStringLiteral("zh-cn");
         const weight: u32 = @backingInt(style.weight);
         const f = try d.factory.createTextFormat(family, weight, style.size, locale);
         errdefer f.release();
         const line = style.size * line_height_em;
         try f.setLineSpacing(api.line_spacing_uniform, line, style.size * baseline_em);
-        try d.formats.put(d.gpa, key, f);
         return f;
     }
 
@@ -275,6 +349,10 @@ pub const DirectWriteText = struct {
         });
     }
 };
+
+fn familyLessThan(_: void, a: []const u8, b: []const u8) bool {
+    return std.mem.lessThan(u8, a, b);
+}
 
 /// What a width is guessed to be when DirectWrite cannot say: half an em per byte.
 fn estimate(str: []const u8, style: TextStyle) f32 {

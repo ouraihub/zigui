@@ -32,6 +32,7 @@ pub const Options = struct {
     read_only: bool = false,
     font_size: ?f32 = null,
     mono: bool = false,
+    font: @import("text.zig").Font = .{},
 };
 
 /// Enter policy for multiline fields. Shift+Enter always inserts a line break.
@@ -82,7 +83,11 @@ pub fn textField(c: *Context, label: []const u8, value: *editor.EditBuffer, opts
     const multiline = !opts.password and (rows > 1 or opts.max_rows != null);
     const wrap = multiline and opts.wrap;
     const m = c.theme.controls;
-    const metrics: visual.Metrics = .{ .text = c.text, .style = .{ .size = opts.font_size orelse c.theme.font_size, .mono = opts.mono } };
+    const metrics: visual.Metrics = .{ .text = c.text, .style = .{
+        .size = opts.font_size orelse c.theme.font_size,
+        .mono = opts.mono,
+        .font = opts.font,
+    } };
     const pad = opts.padding orelse m.gap;
     const line_height = metrics.lineHeight();
     c.key(opts.key orelse label);
@@ -172,7 +177,13 @@ pub fn textField(c: *Context, label: []const u8, value: *editor.EditBuffer, opts
     if (value.text().len == 0 and marked == null) if (opts.placeholder) |hint| {
         const overlay = widgets.div(c).absolute(0, 0).w(width).h(height);
         defer overlay.end();
-        widgets.text(c, hint, .{ .size = metrics.style.size, .mono = metrics.style.mono, .color = c.theme.muted, .truncate = true });
+        widgets.text(c, hint, .{
+            .size = metrics.style.size,
+            .mono = metrics.style.mono,
+            .font = metrics.style.font,
+            .color = c.theme.muted,
+            .truncate = true,
+        });
     };
     const layout = visual.draw(c, metrics, map, display, hit.focused and !opts.read_only, .{ .w = width, .h = height }, &s.scroll);
     // Password fields take committed Unicode only and never render raw preedit.

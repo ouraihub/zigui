@@ -76,6 +76,7 @@ pub fn main(init: std.process.Init) !void {
         .config_dir = config_dir,
         .terminal_env = init.environ_map,
         .terminal_fixture = smoke,
+        .terminal_font_source = .{ .text = &text, .arena = init.arena.allocator() },
         .recent = if (recent) |*history| .{ .history = history, .dir = config_dir } else null,
         .agent = .{ .env = if (smoke) null else init.environ_map, .config = config_dir },
         .language = .{ .runtime = if (smoke) null else .{

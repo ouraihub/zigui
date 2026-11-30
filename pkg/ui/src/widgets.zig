@@ -236,6 +236,7 @@ pub const TextOptions = struct {
     /// One line ending in "…" where it does not fit; ignored with `wrap`.
     truncate: bool = false,
     mono: bool = false,
+    font: text_mod.Font = .{},
 };
 
 /// Text in the current box. `str` must outlive the frame; use `textf` for formatted text.
@@ -244,6 +245,7 @@ pub fn text(c: *Context, str: []const u8, opts: TextOptions) void {
         .size = opts.size orelse c.theme.font_size,
         .weight = opts.weight,
         .mono = opts.mono,
+        .font = opts.font,
         .wrap = opts.wrap,
         .truncate = opts.truncate,
     };

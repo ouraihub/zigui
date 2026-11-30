@@ -14,6 +14,8 @@ pub fn apply(out: *Terminal, arena: Allocator, root: Value) Error!void {
     if (json.field(terminal, "working_directory")) |value| out.working_directory = try directory(value);
     if (json.field(terminal, "env")) |value| out.env = try environment(arena, value);
     if (json.field(terminal, "font_size")) |value| out.font_size = try fontSize(value);
+    if (json.field(terminal, "font_family")) |value| out.font_family = try fontFamily(value);
+    if (json.field(terminal, "font_fallbacks")) |value| out.font_fallbacks = try fontFallbacks(arena, value);
 }
 
 fn shell(arena: Allocator, value: Value) Error!Terminal.Shell {
@@ -47,6 +49,19 @@ fn text(value: Value, allow_empty: bool) Error![]const u8 {
         std.mem.findScalar(u8, value.string, 0) != null or
         !std.unicode.utf8ValidateSlice(value.string)) return error.InvalidSettings;
     return value.string;
+}
+
+pub fn fontFamily(value: Value) Error!?[]const u8 {
+    if (value == .null) return null;
+    return try text(value, false);
+}
+
+pub fn fontFallbacks(arena: Allocator, value: Value) Error!?[]const []const u8 {
+    if (value == .null) return null;
+    if (value != .array) return error.InvalidSettings;
+    const families = try arena.alloc([]const u8, value.array.items.len);
+    for (families, value.array.items) |*family, name| family.* = try text(name, false);
+    return families;
 }
 
 const EnvName = struct {

@@ -13,6 +13,110 @@ fn system() !DirectWriteText {
     return DirectWriteText.init(testing.allocator, .{});
 }
 
+fn requireFamilies(d: *DirectWriteText, a: std.mem.Allocator, required: []const []const u8) !void {
+    const installed = try d.fontFamilies(a);
+    for (required) |name| {
+        for (installed) |family| {
+            if (std.mem.eql(u8, family, name)) break;
+        } else return error.SkipZigTest;
+    }
+}
+
+test "DirectWrite enumerates installed font families as sorted unique UTF-8" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const families = blk: {
+        var d = try system();
+        defer d.deinit();
+        break :blk try d.fontFamilies(arena.allocator());
+    };
+    try testing.expect(families.len > 0);
+    for (families, 0..) |family, i| {
+        try testing.expect(family.len > 0 and std.unicode.utf8ValidateSlice(family));
+        if (i > 0) try testing.expect(std.mem.lessThan(u8, families[i - 1], family));
+    }
+}
+
+test "DirectWrite uses the primary family for width, wrapping and shaping" {
+    var d = try system();
+    defer d.deinit();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try requireFamilies(&d, a, &.{ "Segoe UI", "Consolas" });
+    const t = d.system();
+    const s = "iiii iiii";
+    const default: ui.text_system.TextStyle = .{ .size = 24, .wrap = true };
+    var family = "Consolas".*;
+    var custom = default;
+    custom.font.family = &family;
+    const default_width = t.width(s, default);
+    const custom_width = t.width(s, custom);
+    try testing.expect(custom_width > default_width + 1);
+    @memset(&family, 'x');
+    const hits = d.cache.hits;
+    try testing.expectEqual(default_width, t.width(s, custom)); // Missing family uses the default.
+    custom.font.family = "Consolas";
+    try testing.expectEqual(custom_width, t.width(s, custom));
+    try testing.expectEqual(hits + 1, d.cache.hits);
+
+    const w = (default_width + custom_width) / 2;
+    try testing.expectEqual(@as(usize, 1), (try t.wrap(a, s, default, w)).len);
+    try testing.expectEqual(@as(usize, 2), (try t.wrap(a, s, custom, w)).len);
+    const default_glyphs = try t.shapeLine(a, s, default, 1);
+    const custom_glyphs = try t.shapeLine(a, s, custom, 1);
+    try testing.expectEqual(@as(usize, 8), default_glyphs.len);
+    try testing.expectEqual(default_glyphs.len, custom_glyphs.len);
+    try testing.expect(custom_glyphs[7].x > default_glyphs[7].x);
+}
+
+test "DirectWrite tries configured fallbacks in order and caches each order separately" {
+    var d = try system();
+    defer d.deinit();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try requireFamilies(&d, a, &.{ "Consolas", "Segoe UI Symbol", "Cambria Math" });
+    const t = d.system();
+    // Consolas lacks U+2121; both fallback faces have it with distinct advances.
+    const s = "℡℡";
+    const symbol: ui.text_system.TextStyle = .{ .size = 24, .font = .{ .family = "Segoe UI Symbol" } };
+    var math = symbol;
+    math.font.family = "Cambria Math";
+    const symbol_width = t.width(s, symbol);
+    const math_width = t.width(s, math);
+    try testing.expect(math_width > symbol_width + 1);
+
+    var fallbacks = [_][]const u8{ "zigui-test-nonexistent-family", "Segoe UI Symbol", "Cambria Math" };
+    const fallback: ui.text_system.TextStyle = .{
+        .size = 24,
+        .font = .{ .family = "Consolas", .fallbacks = &fallbacks },
+    };
+    const hits = d.cache.hits;
+    const misses = d.cache.misses;
+    try testing.expectApproxEqAbs(symbol_width, t.width(s, fallback), 0.01);
+    try testing.expectApproxEqAbs(symbol_width, (try t.wrap(a, s, fallback, 1000))[0].width, 0.01);
+    const symbol_glyphs = try t.shapeLine(a, s, fallback, 1);
+    std.mem.swap([]const u8, &fallbacks[1], &fallbacks[2]);
+    try testing.expectApproxEqAbs(math_width, t.width(s, fallback), 0.01);
+    try testing.expectApproxEqAbs(math_width, (try t.wrap(a, s, fallback, 1000))[0].width, 0.01);
+    const math_glyphs = try t.shapeLine(a, s, fallback, 1);
+    try testing.expectEqual(@as(usize, 2), symbol_glyphs.len);
+    try testing.expectEqual(@as(usize, 2), math_glyphs.len);
+    try testing.expect(math_glyphs[1].x - math_glyphs[0].x > symbol_glyphs[1].x - symbol_glyphs[0].x);
+    try testing.expectEqual(misses + 6, d.cache.misses);
+
+    std.mem.swap([]const u8, &fallbacks[1], &fallbacks[2]);
+    try testing.expectApproxEqAbs(symbol_width, t.width(s, fallback), 0.01);
+    try testing.expectApproxEqAbs(symbol_width, (try t.wrap(a, s, fallback, 1000))[0].width, 0.01);
+    try testing.expectEqualSlices(ui.text_system.Glyph, symbol_glyphs, try t.shapeLine(a, s, fallback, 1));
+    try testing.expectEqual(hits + 3, d.cache.hits);
+
+    // Neither explicit fallback covers CJK. The appended system fallback still applies.
+    const native: ui.text_system.TextStyle = .{ .size = fallback.size, .font = .{ .family = "Consolas" } };
+    try testing.expectApproxEqAbs(t.width("中", native), t.width("中", fallback), 0.01);
+}
+
 test "Latin, CJK and emoji measure wider than nothing, and CJK wider than Latin" {
     var d = try system();
     defer d.deinit();

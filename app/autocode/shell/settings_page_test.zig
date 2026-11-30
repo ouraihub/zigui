@@ -227,6 +227,7 @@ test "terminal settings display custom values and request changes without mutati
         },
         .terminal_buffer_font_size = 18,
         .terminal_save_failed = true,
+        .terminal_families = &.{ "Consolas", "Cascadia Mono", "Segoe UI" },
     };
     defer page.deinit();
     page.show(.terminal);
@@ -269,4 +270,12 @@ test "terminal settings display custom values and request changes without mutati
     try t.expect((try tester.node("Increase terminal font size")).semantic.button.disabled);
     try tester.click("Reset");
     try t.expectEqual(@as(?f32, null), page.requested.?.terminal.font_size);
+    try tester.click("Terminal font family");
+    tester.typeText("cascadia");
+    try t.expect(!tester.has("Segoe UI"));
+    tester.key(.enter, .{});
+    try t.expectEqualStrings("Cascadia Mono", page.requested.?.terminal.font_family.?);
+    try t.expect(!tester.has("Search fonts"));
+    try tester.click("Edit fallback fonts in JSON");
+    try t.expect(page.requested.? == .edit_terminal_json);
 }

@@ -56,6 +56,7 @@ pub const Terminal = struct {
         shell: Shell,
         working_directory: Directory,
         font_size: ?f32,
+        font_family: ?[]const u8,
     };
 
     pub const min_font_size = 6;
@@ -65,6 +66,8 @@ pub const Terminal = struct {
     working_directory: Directory = .current_project_directory,
     env: []const Variable = &.{},
     font_size: ?f32 = null,
+    font_family: ?[]const u8 = null,
+    font_fallbacks: ?[]const []const u8 = null,
 };
 
 /// Borrowed immutable color layers in descending precedence, plus a built-in palette.
