@@ -7,8 +7,7 @@ test "Agent toolbar creates a separate OMP chat without an open project" {
     const t = std.testing;
     var chat = shell.Conversation.init(t.allocator);
     defer chat.deinit();
-    var terminal = shell.TerminalPane.init(t.allocator);
-    defer terminal.deinit();
+    var terminal: shell.TerminalPane = .{};
     var app: shell.Shell = .{ .locale = .en };
     defer app.deinit(t.allocator);
     app.showConversationWorkspace(&chat, &terminal);
@@ -33,8 +32,7 @@ test "completion replaces only the token and dispatches commands without sending
     const Entry = @import("autocode_project_contract").Entry;
     var chat = shell.Conversation.init(t.allocator);
     defer chat.deinit();
-    var terminal = shell.TerminalPane.init(t.allocator);
-    defer terminal.deinit();
+    var terminal: shell.TerminalPane = .{};
     var app: shell.Shell = .{ .locale = .en };
     defer app.deinit(t.allocator);
     app.showConversationWorkspace(&chat, &terminal);
@@ -94,8 +92,7 @@ test "a long draft leaves the send button visible in a short pane" {
     const t = std.testing;
     var chat = shell.Conversation.init(t.allocator);
     defer chat.deinit();
-    var terminal = shell.TerminalPane.init(t.allocator);
-    defer terminal.deinit();
+    var terminal: shell.TerminalPane = .{};
     var app: shell.Shell = .{ .locale = .en };
     defer app.deinit(t.allocator);
     app.showConversationWorkspace(&chat, &terminal);

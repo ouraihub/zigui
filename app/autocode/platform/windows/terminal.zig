@@ -1,34 +1,32 @@
-//! An explicitly opened Windows shell session. The UI exchanges bounded line input and
-//! text snapshots with the workers; it never reads or writes the pseudoconsole pipes.
+//! The UI exchanges input events and screen snapshots with the workers, never pipe I/O.
 const std = @import("std");
 const base = @import("zigui_base");
 const builtin = @import("builtin");
 const native = @import("terminal_win32.zig");
-const output = @import("terminal_output.zig");
-const contract = @import("autocode_settings_contract");
+const vt = @import("terminal_vt.zig");
+const contract = @import("autocode_terminal_contract");
+const settings = @import("autocode_settings_contract");
 const w = std.os.windows;
 
-pub const Snapshot = Terminal.Snapshot;
-
 pub const Terminal = struct {
-    pub const snapshot_capacity = output.capacity;
-    pub const max_line_bytes = 4095;
+    pub const max_input_bytes = 8 * 1024;
     pub const Options = struct {
+        size: contract.Size = .{},
         cwd: ?[]const u8 = null,
         /// The workspace tree is excluded from shell name lookup, even with a different child cwd.
         workspace_root: ?[]const u8 = null,
-        shell: contract.Terminal.Shell = .system,
-        env: []const contract.Terminal.Variable = &.{},
+        shell: settings.Terminal.Shell = .system,
+        env: []const settings.Terminal.Variable = &.{},
         /// If absent, inherit the process environment before applying overrides.
         base_env: ?*const std.process.Environ.Map = null,
     };
     pub const Snapshot = struct {
-        text: []const u8 = "",
-        running: bool = false,
+        screen: contract.Screen,
+        running: bool,
     };
 
-    const Command = struct { bytes: [max_line_bytes + 1]u8, len: usize };
-    const queue_capacity = 8;
+    const pipe_chunk_size = 4096;
+    const Work = union(enum) { resize: contract.Size, write: []const u8, idle };
 
     gpa: std.mem.Allocator,
     io: std.Io,
@@ -39,17 +37,17 @@ pub const Terminal = struct {
     /// Resolved executable basename; owned until deinit, even after the child exits.
     shell_name: []const u8,
 
-    // No pipe I/O, process operations, allocations or callbacks while holding this lock.
+    // Engine and writer FIFO share the lock; never hold it across pipe/process I/O or wakeups.
     mutex: std.Io.Mutex = .init,
-    history: output.Transcript = .{},
+    engine: vt.Engine,
     running: bool = true,
-    commands: [queue_capacity]Command = undefined,
-    head: usize = 0,
-    count: usize = 0,
+    wanted_size: contract.Size,
 
     /// Options only borrow their inputs during start. Keep `waker` and `io` live through deinit.
     pub fn start(gpa: std.mem.Allocator, io: std.Io, options: Options, waker: base.Waker) !*Terminal {
         if (comptime builtin.os.tag != .windows) return error.UnsupportedPlatform;
+        var launch = options;
+        launch.size = vt.normalizeSize(options.size);
         const self = try gpa.create(Terminal);
         errdefer gpa.destroy(self);
         const stop = try native.event(true);
@@ -57,7 +55,6 @@ pub const Terminal = struct {
         const request = try native.event(false);
         errdefer w.CloseHandle(request);
 
-        const session = try native.Session.start(gpa, io, options);
         self.* = .{
             .gpa = gpa,
             .io = io,
@@ -65,8 +62,13 @@ pub const Terminal = struct {
             .stop = stop,
             .request = request,
             .worker = undefined,
-            .shell_name = session.shell_name,
+            .shell_name = undefined,
+            .engine = try vt.Engine.init(launch.size),
+            .wanted_size = launch.size,
         };
+        errdefer self.engine.deinit();
+        const session = try native.Session.start(gpa, io, launch);
+        self.shell_name = session.shell_name;
         errdefer gpa.free(self.shell_name);
         var reader: ?std.Thread = null;
         errdefer {
@@ -75,7 +77,7 @@ pub const Terminal = struct {
             if (reader) |thread| thread.join();
         }
         reader = try std.Thread.spawn(.{}, readOutput, .{ self, session.output });
-        self.worker = try std.Thread.spawn(.{}, run, .{ self, session, reader.? });
+        self.worker = try std.Thread.spawn(.{}, run, .{ self, session, reader.?, launch.size });
         return self;
     }
 
@@ -85,80 +87,108 @@ pub const Terminal = struct {
         self.worker.join();
         w.CloseHandle(self.request);
         w.CloseHandle(self.stop);
+        self.engine.deinit();
         self.gpa.free(self.shell_name);
         self.gpa.destroy(self);
     }
 
-    /// Copies the most recent plain UTF-8 text into caller-owned storage. The result
-    /// borrows `buffer`; prior snapshots remain unchanged when new output arrives.
-    pub fn snapshot(self: *Terminal, buffer: []u8) Terminal.Snapshot {
+    /// Copies the screen into caller storage (use contract.max_cells for any size).
+    pub fn snapshot(self: *Terminal, buffer: []contract.Cell) Snapshot {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        return .{ .text = self.history.copyTail(buffer), .running = self.running };
+        return .{ .screen = self.engine.snapshot(buffer, null), .running = self.running };
     }
 
-    /// Queues exactly one UTF-8 line, with Enter supplied by the worker. Empty input
-    /// sends Enter. Pasted control characters and multiline input are rejected.
-    pub fn send(self: *Terminal, line: []const u8) error{ TerminalLineTooLong, InvalidTerminalInput, TerminalStopped, TerminalQueueFull }!void {
-        if (line.len > max_line_bytes) return error.TerminalLineTooLong;
-        const view = std.unicode.Utf8View.init(line) catch return error.InvalidTerminalInput;
-        var it = view.iterator();
-        while (it.nextCodepoint()) |cp| if (output.isControl(cp)) return error.InvalidTerminalInput;
+    /// Encode immediately using the current terminal modes, then write asynchronously.
+    /// Text and paste cannot submit a command; paste is single-line even in bracketed mode.
+    pub fn send(self: *Terminal, input: contract.Input) !void {
+        try validateInput(input);
         {
             self.mutex.lockUncancelable(self.io);
             defer self.mutex.unlock(self.io);
             if (!self.running) return error.TerminalStopped;
-            if (self.count == queue_capacity) return error.TerminalQueueFull;
-            const item = &self.commands[(self.head + self.count) % queue_capacity];
-            @memcpy(item.bytes[0..line.len], line);
-            item.bytes[line.len] = '\r';
-            item.len = line.len + 1;
-            self.count += 1;
+            self.engine.input(input) catch |err| switch (err) {
+                error.OutputFull => return error.TerminalQueueFull,
+                error.OutOfMemory => return error.OutOfMemory,
+            };
         }
         native.signal(self.request);
     }
 
-    fn take(self: *Terminal, buffer: *[max_line_bytes + 1]u8) []const u8 {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-        if (self.count == 0) return buffer[0..0];
-        const item = &self.commands[self.head];
-        @memcpy(buffer[0..item.len], item.bytes[0..item.len]);
-        self.head = (self.head + 1) % queue_capacity;
-        self.count -= 1;
-        return buffer[0..item.len];
-    }
-
-    fn publish(self: *Terminal, text: []const u8) void {
-        if (text.len == 0) return;
+    /// Coalesce requests on the worker; resize both the decoder and ConPTY.
+    pub fn resize(self: *Terminal, size: contract.Size) void {
+        const normalized = vt.normalizeSize(size);
         {
             self.mutex.lockUncancelable(self.io);
             defer self.mutex.unlock(self.io);
-            self.history.append(text);
+            if (!self.running or std.meta.eql(self.wanted_size, normalized)) return;
+            self.wanted_size = normalized;
+        }
+        native.signal(self.request);
+    }
+
+    /// Positive deltas move toward older lines.
+    pub fn scroll(self: *Terminal, delta: i32) void {
+        if (delta == 0) return;
+        {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            self.engine.scroll(delta);
         }
         self.waker.wake();
     }
 
-    fn readOutput(self: *Terminal, pipe: w.HANDLE) void {
-        defer w.CloseHandle(pipe);
-        var decoder: output.Decoder = .{};
-        var raw: [output.read_size]u8 = undefined;
-        var clean: output.Decoder.Buffer = undefined;
-        while (native.read(pipe, &raw)) |bytes| self.publish(decoder.decode(bytes, &clean));
-        self.publish(decoder.finish());
+    fn take(self: *Terminal, applied: contract.Size, buffer: []u8) Work {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (!std.meta.eql(self.wanted_size, applied)) {
+            // ConPTY may repaint before ResizePseudoConsole returns. Decode at the new size first.
+            self.engine.resize(self.wanted_size);
+            return .{ .resize = self.wanted_size };
+        }
+        const pending = self.engine.output();
+        const len = @min(buffer.len, pending.len);
+        if (len == 0) return .idle;
+        @memcpy(buffer[0..len], pending[0..len]);
+        self.engine.consumeOutput(len);
+        return .{ .write = buffer[0..len] };
     }
 
-    fn run(self: *Terminal, session: native.Session, reader: std.Thread) void {
+    fn feed(self: *Terminal, bytes: []const u8) !bool {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        try self.engine.feed(bytes);
+        return self.engine.output().len != 0;
+    }
+
+    fn readOutput(self: *Terminal, pipe: w.HANDLE) void {
+        defer w.CloseHandle(pipe);
+        var raw: [pipe_chunk_size]u8 = undefined;
+        while (native.read(pipe, &raw)) |bytes| {
+            // If replies cannot be queued, terminate rather than strand the shell waiting for them.
+            if (self.feed(bytes) catch break) native.signal(self.request);
+            self.waker.wake();
+        }
+    }
+
+    fn run(self: *Terminal, session: native.Session, reader: std.Thread, initial_size: contract.Size) void {
         const read_thread = reader.getHandle();
         const conditions = [_]w.HANDLE{ self.stop, session.process, read_thread, self.request };
-        var buffer: [max_line_bytes + 1]u8 = undefined;
+        var buffer: [pipe_chunk_size]u8 = undefined;
+        var applied = initial_size;
         input: while (native.wait(&conditions, native.infinite) == 3) {
             while (true) {
-                const bytes = self.take(&buffer);
-                if (bytes.len == 0) break;
-                // A flood of queued lines must not starve exit or shutdown.
-                if (native.wait(conditions[0..3], 0) != native.wait_timeout or
-                    !session.write(bytes, self.stop, read_thread)) break :input;
+                // Neither a flood of writes nor resize requests may starve shutdown.
+                if (native.wait(conditions[0..3], 0) != native.wait_timeout) break :input;
+                switch (self.take(applied, &buffer)) {
+                    .resize => |size| {
+                        if (!session.resize(size)) break :input;
+                        self.waker.wake();
+                        applied = size;
+                    },
+                    .write => |bytes| if (!session.write(bytes, self.stop, read_thread)) break :input,
+                    .idle => break,
+                }
             }
         }
         // Keep draining while ClosePseudoConsole flushes its last output. Joining the
@@ -169,13 +199,49 @@ pub const Terminal = struct {
             self.mutex.lockUncancelable(self.io);
             defer self.mutex.unlock(self.io);
             self.running = false;
-            self.count = 0;
+            self.engine.consumeOutput(self.engine.output().len);
         }
         self.waker.wake();
     }
 };
 
-test "Windows terminal uses child cwd and isolated env, runs commands, and observes shell exit" {
+fn validateInput(input: contract.Input) !void {
+    switch (input) {
+        .text, .paste => |text| {
+            if (text.len > Terminal.max_input_bytes) return error.TerminalInputTooLong;
+            const view = std.unicode.Utf8View.init(text) catch return error.InvalidTerminalInput;
+            var it = view.iterator();
+            while (it.nextCodepoint()) |cp| if (isControl(cp)) return error.InvalidTerminalInput;
+        },
+        .character => |char| {
+            const cp = char.value;
+            if (!std.unicode.utf8ValidCodepoint(cp) or isControl(cp)) return error.InvalidTerminalInput;
+        },
+        .key => {},
+    }
+}
+
+fn isControl(cp: u21) bool {
+    return cp <= 0x1f or (cp >= 0x7f and cp <= 0x9f) or
+        cp == 0x061c or cp == 0x200e or cp == 0x200f or
+        (cp >= 0x2028 and cp <= 0x202e) or (cp >= 0x2066 and cp <= 0x2069);
+}
+
+fn screenContains(screen: contract.Screen, text: []const u8) bool {
+    const cols: usize = screen.size.cols;
+    if (text.len > cols) return false;
+    for (0..screen.size.rows) |row| {
+        const cells = screen.cells[row * cols ..][0..cols];
+        for (0..cols - text.len + 1) |col| {
+            for (cells[col..][0..text.len], text) |cell, byte| {
+                if (cell.chars[0] != byte) break;
+            } else return true;
+        }
+    }
+    return false;
+}
+
+test "Windows terminal edits live input, resizes, runs commands in an isolated cwd and env, and observes shell exit" {
     if (comptime builtin.os.tag != .windows) return error.SkipZigTest;
     const t = std.testing;
     const Wake = struct {
@@ -193,7 +259,11 @@ test "Windows terminal uses child cwd and isolated env, runs commands, and obser
     var env: std.process.Environ.Map = .init(t.allocator);
     defer env.deinit();
     try env.put("ZIGUI_CONPTY_TEST", "original");
+    try env.put("PROMPT", "$G");
+    const initial_size: contract.Size = .{ .cols = 80, .rows = 24 };
+    const resized: contract.Size = .{ .cols = 92, .rows = 28 };
     const terminal = try Terminal.start(t.allocator, t.io, .{
+        .size = initial_size,
         .cwd = cwd,
         .shell = .{ .program = .{ .program = "CMD", .args = &.{ "/d", "/v:on" } } },
         .base_env = &env,
@@ -205,30 +275,55 @@ test "Windows terminal uses child cwd and isolated env, runs commands, and obser
     defer terminal.deinit();
     try t.expectEqualStrings("cmd.exe", terminal.shell_name);
     try t.expectEqualStrings("original", env.get("ZIGUI_CONPTY_TEST").?);
-    try t.expectError(error.InvalidTerminalInput, terminal.send("echo one\recho two"));
-    try t.expectError(error.InvalidTerminalInput, terminal.send("\x1b[A"));
-    // The expected output is not a substring of the submitted text, which cmd echoes.
-    try terminal.send("for %i in (zigui-conpty) do @echo %i-echo-ok");
-    try terminal.send("type cwd-probe.txt");
-    try terminal.send("echo !ZIGUI_CONPTY_TEST!");
-    const deadline = std.Io.Timestamp.now(t.io, .awake).nanoseconds + 7 * std.time.ns_per_s;
-    var echo_seen = false;
-    var buffer: [Terminal.snapshot_capacity]u8 = undefined;
+    var buffer: [@as(usize, resized.cols) * resized.rows]contract.Cell = undefined;
+    try t.expectEqual(initial_size, terminal.snapshot(&buffer).screen.size);
+    try t.expectError(error.InvalidTerminalInput, terminal.send(.{ .paste = "echo one\recho two" }));
+    try t.expectError(error.InvalidTerminalInput, terminal.send(.{ .text = "\x1b[A" }));
+
+    // The expected output is not a substring of the command, which cmd echoes.
+    const command = "for %i in (zigui-conpty) do @echo %i-echo-ok";
+    const marker = "zigui-conpty-echo-ok";
+    const enter: contract.Input = .{ .key = .{ .value = .enter, .mods = .{} } };
+    try terminal.send(.{ .text = command });
+    try terminal.send(.{ .character = .{ .value = 'x', .mods = .{} } });
+    const deadline = std.Io.Timestamp.now(t.io, .awake).nanoseconds + 10 * std.time.ns_per_s;
+    var phase: enum { typing, editing, command_output, resizing, exiting } = .typing;
     while (true) {
         const result = terminal.snapshot(&buffer);
-        if (!echo_seen and std.mem.find(u8, result.text, "zigui-conpty-echo-ok") != null and
-            std.mem.find(u8, result.text, "zigui-cwd-ok") != null and
-            std.mem.find(u8, result.text, "zigui-env-ok") != null)
-        {
-            echo_seen = true;
-            try terminal.send("exit");
-        }
         if (!result.running) {
-            try t.expect(echo_seen);
+            try t.expect(phase == .exiting);
             try t.expectEqualStrings("cmd.exe", terminal.shell_name);
-            try t.expect(std.unicode.utf8ValidateSlice(result.text));
-            try t.expectError(error.TerminalStopped, terminal.send("echo should not run"));
+            try t.expectError(error.TerminalStopped, terminal.send(.{ .text = "echo should not run" }));
             break;
+        }
+        switch (phase) {
+            .typing => if (screenContains(result.screen, command ++ "x")) {
+                try t.expect(!screenContains(result.screen, marker));
+                try terminal.send(.{ .key = .{ .value = .backspace, .mods = .{} } });
+                phase = .editing;
+            },
+            .editing => if (screenContains(result.screen, command) and !screenContains(result.screen, command ++ "x")) {
+                try t.expect(!screenContains(result.screen, marker));
+                try terminal.send(enter);
+                try terminal.send(.{ .paste = "type cwd-probe.txt" });
+                try terminal.send(enter);
+                try terminal.send(.{ .text = "echo !ZIGUI_CONPTY_TEST!" });
+                try terminal.send(enter);
+                phase = .command_output;
+            },
+            .command_output => if (screenContains(result.screen, marker) and
+                screenContains(result.screen, "zigui-cwd-ok") and screenContains(result.screen, "zigui-env-ok"))
+            {
+                terminal.resize(resized);
+                phase = .resizing;
+            },
+            .resizing => if (std.meta.eql(result.screen.size, resized)) {
+                try t.expectEqual(@as(usize, resized.cols) * resized.rows, result.screen.cells.len);
+                try terminal.send(.{ .text = "exit" });
+                try terminal.send(enter);
+                phase = .exiting;
+            },
+            .exiting => {},
         }
         const remaining = deadline - std.Io.Timestamp.now(t.io, .awake).nanoseconds;
         if (remaining <= 0 or native.wait(&.{ready}, @intCast(@divTrunc(remaining + std.time.ns_per_ms - 1, std.time.ns_per_ms))) != 0)
@@ -237,6 +332,6 @@ test "Windows terminal uses child cwd and isolated env, runs commands, and obser
 }
 
 test {
-    _ = output;
     _ = native;
+    _ = vt;
 }

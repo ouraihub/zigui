@@ -1,43 +1,52 @@
-//! The lower dock renders a borrowed shell transcript and reports launch and command intents.
+//! Bottom dock for a VT screen. The host owns the process and consumes input between frames.
 const std = @import("std");
 const ui = @import("zigui_ui");
-const Locale = @import("autocode_i18n").Locale;
+const i18n = @import("autocode_i18n");
+const vt = @import("autocode_terminal_contract");
+const grid = @import("terminal_grid.zig");
 
 pub const TerminalPane = struct {
     pub const Status = enum { idle, starting, failed, running, exited };
+    const Request = union(enum) { send: vt.Input, paste };
     status: Status = .idle,
-    text: []const u8 = "",
-    /// Host-owned label for the running or exited shell.
+    screen: vt.Screen = .{},
+    size: vt.Size = .{},
     shell_name: []const u8 = "cmd.exe",
     font_size: ?f32 = null,
     font: ui.text_system.Font = .{},
-    command: ui.EditBuffer,
     focus_input: bool = false,
-    command_requested: bool = false,
     send_failed: bool = false,
+    requests: [ui.input.max_keys + 1]Request = undefined,
+    request_count: usize = 0,
+    text_buffer: [8192]u8 = undefined,
+    scroll: i32 = 0,
 
-    pub fn init(gpa: std.mem.Allocator) TerminalPane {
-        return .{ .command = .init(gpa) };
-    }
-
-    /// Releases the command field and its undo history.
-    pub fn deinit(self: *TerminalPane) void {
-        self.command.deinit();
-    }
-
-    /// Returns true when the user asks to hide the dock; hiding does not exit the shell.
-    pub fn view(self: *TerminalPane, c: *ui.Context, locale: Locale, height: f32) bool {
+    /// Returns true when the user hides the dock. The shell keeps running.
+    pub fn view(self: *TerminalPane, c: *ui.Context, locale: i18n.Locale, height: f32) bool {
         const th = c.theme;
-        const font_size = self.font_size orelse th.font_size;
-        const line_height = c.text.lineHeight(.{ .size = font_size, .mono = true, .font = self.font });
+        const style: ui.text_system.TextStyle = .{
+            .size = self.font_size orelse th.font_size,
+            .mono = true,
+            .font = self.font,
+        };
+        const metrics: grid.Metrics = .{
+            .cell_w = @max(1, c.text.width("M", style)),
+            .cell_h = @max(1, c.text.lineHeight(style)),
+            .pad = th.controls.gap,
+        };
+        const bar_height: f32 = 32;
         c.key("terminal-dock");
         const pane = ui.div(c).wFull().h(height).shrink(0).clip()
             .bg(th.content_background orelse th.background);
         defer pane.end();
         c.node(pane.index).name = locale.text(.terminal_pane);
         c.node(pane.index).semantic = .group;
+        const width = if (c.rectOf(pane.id())) |rect| rect.w else c.size.w;
+        c.node(pane.index).built_width = width;
+        const screen_h = @max(0, height - bar_height - th.controls.stroke);
+        self.size = metrics.size(width, screen_h);
         const hidden = blk: {
-            const bar = ui.div(c).row().wFull().h(32).px(th.controls.inset)
+            const bar = ui.div(c).row().wFull().h(bar_height).px(th.controls.inset)
                 .shrink(0).itemsCenter().gap(th.controls.inset)
                 .bg(th.title_background orelse th.surface);
             defer bar.end();
@@ -50,51 +59,20 @@ pub const TerminalPane = struct {
                 locale.text(.terminal);
             ui.text(c, title, .{ .truncate = true });
             tab.end();
+            if (self.send_failed)
+                ui.text(c, locale.text(.terminal_send_failed), .{ .color = th.muted, .truncate = true });
             ui.spacer(c);
             break :blk ui.iconButton(c, "hide", locale.text(.close_terminal), .close, .{
                 .size = 26,
             }).clicked;
         };
         ui.divider(c);
-        if (self.status == .running or self.status == .exited) {
-            const transcript = ui.div(c).wFull().h(0).grow(1).clip().p(th.controls.gap);
-            // Show the most recent lines even when the output exceeds the viewport.
-            const reserved = if (self.status == .running)
-                32 + th.controls.stroke + 4 * th.controls.gap + 2 * th.controls.inset + line_height +
-                    (if (self.send_failed) c.text.lineHeight(.{ .size = th.font_size }) else 0)
-            else
-                100;
-            const visible: usize = @intFromFloat(@max(1, (height - reserved) / line_height));
-            const text = tailLines(self.text, visible);
-            var lines = std.mem.splitScalar(u8, text, '\n');
-            while (lines.next()) |line| {
-                const row = ui.div(c).wFull().h(line_height).shrink(0).clip();
-                defer row.end();
-                ui.text(c, line, .{ .size = font_size, .mono = true, .font = self.font, .truncate = true });
-            }
-            transcript.end();
-        }
-        if (self.status == .running) {
-            const inputs = ui.div(c).wFull().px(th.controls.gap).py(th.controls.inset).shrink(0);
-            defer inputs.end();
-            if (self.send_failed) ui.text(c, locale.text(.terminal_send_failed), .{ .color = th.muted });
-            const label = locale.text(.terminal_input);
-            const input = ui.textField(c, locale.text(.run_command), &self.command, .{
-                .key = "terminal-command",
-                .placeholder = label,
-                .font_size = font_size,
-                .mono = true,
-                .font = self.font,
-            });
-            if (self.focus_input and !hidden) {
-                self.focus_input = false;
-                c.setFocus(input.id);
-            }
-            if (input.submitted and self.command.text().len != 0) self.command_requested = true;
-        } else {
+        if (self.status == .running or self.status == .exited)
+            self.drawScreen(c, locale, style, metrics, hidden);
+        if (self.status != .running) {
             const actions = ui.div(c).wFull().p(th.controls.gap).itemsStart().gap(th.controls.inset);
             defer actions.end();
-            const message: @import("autocode_i18n").Message = switch (self.status) {
+            const message: i18n.Message = switch (self.status) {
                 .idle, .starting => .terminal_starting,
                 .failed => .terminal_start_failed,
                 .exited => .terminal_closed,
@@ -110,63 +88,112 @@ pub const TerminalPane = struct {
         }
         return hidden;
     }
-};
 
-fn tailLines(src: []const u8, limit: usize) []const u8 {
-    var remaining = limit;
-    var i = src.len;
-    while (i > 0) {
-        i -= 1;
-        if (src[i] == '\n') {
-            remaining -= 1;
-            if (remaining == 0) return src[i + 1 ..];
+    fn drawScreen(self: *TerminalPane, c: *ui.Context, locale: i18n.Locale, style: ui.text_system.TextStyle, metrics: grid.Metrics, hidden: bool) void {
+        const running = self.status == .running and !hidden;
+        c.key("terminal-screen");
+        const box = ui.div(c).wFull().h(0).grow(1).clip();
+        defer box.end();
+        const hit = box.interact(.{ .name = locale.text(.terminal_screen), .focusable = running, .cursor = .text });
+        c.node(box.index).semantic = .group;
+        if (running) {
+            c.keyboard_owner = hit.id;
+            if (self.focus_input) {
+                self.focus_input = false;
+                c.setFocus(hit.id);
+            }
+            if (c.keyboard_target == hit.id and c.focus == hit.id) self.capture(c, hit.id);
+        }
+        if (c.input.wheel.y != 0 and hit.hovered and c.modal_scope == std.math.maxInt(u32)) {
+            self.scroll += @intFromFloat(std.math.clamp(@round(-c.input.wheel.y / metrics.cell_h), -100, 100));
+        }
+        grid.draw(c, box.index, self.screen, style, metrics, running and c.focus == hit.id);
+    }
+
+    fn append(self: *TerminalPane, request: Request) void {
+        if (self.request_count == self.requests.len) return;
+        self.requests[self.request_count] = request;
+        self.request_count += 1;
+    }
+
+    fn capture(self: *TerminalPane, c: *ui.Context, id: ui.Id) void {
+        const text = c.input.text();
+        if (text.len != 0) {
+            if (text.len > self.text_buffer.len) {
+                self.send_failed = true;
+                c.changed = true;
+            } else {
+                @memcpy(self.text_buffer[0..text.len], text);
+                self.append(.{ .send = .{ .text = self.text_buffer[0..text.len] } });
+            }
+        }
+        if (c.preedit(id) != null or c.input.ime_commit != null) return;
+        for (c.input.keys()) |event| {
+            if (event.mods.super) continue;
+            if ((event.key == .v and event.mods.ctrl and event.mods.shift and !event.mods.alt) or
+                (event.key == .insert and event.mods == (ui.input.Mods{ .shift = true })))
+            {
+                self.append(.paste);
+                continue;
+            }
+            if (event.key == .tab and event.mods.ctrl and !event.mods.alt) continue;
+            const mods: vt.Mods = .{ .shift = event.mods.shift, .alt = event.mods.alt, .ctrl = event.mods.ctrl };
+            if (std.meta.stringToEnum(vt.Key, @tagName(event.key))) |key| {
+                self.append(.{ .send = .{ .key = .{ .value = key, .mods = mods } } });
+            } else if (mods.ctrl or mods.alt) {
+                const char = switch (event.key) {
+                    .character => event.character,
+                    .space => ' ',
+                    .comma => ',',
+                    else => if (@tagName(event.key).len == 1) @tagName(event.key)[0] else 0,
+                };
+                if (char != 0) self.append(.{ .send = .{ .character = .{ .value = char, .mods = mods } } });
+            }
         }
     }
-    return src;
-}
+};
 
-test "terminal renders the projected shell name and font size" {
+test "terminal sends text before Enter and owns Tab without a command textbox" {
     const t = std.testing;
     const View = struct {
         fn draw(pane: *TerminalPane, c: *ui.Context) void {
             _ = pane.view(c, .en, 280);
         }
     };
-    var pane = TerminalPane.init(t.allocator);
-    defer pane.deinit();
-    pane.status = .running;
-    pane.shell_name = "pwsh.exe";
-    pane.font_size = 22;
-    pane.font = .{ .family = "Cascadia Mono", .fallbacks = &.{"Segoe UI Symbol"} };
-    pane.text = "hello from the terminal";
+    var pane: TerminalPane = .{ .status = .running, .focus_input = true };
+    const cells = [_]vt.Cell{
+        .{ .chars = .{ '>', 0, 0, 0, 0, 0 }, .fg = @fromBackingInt(@as(u32, 0x40cc80)) },
+        .{},
+    };
+    pane.screen = .{ .size = .{ .cols = 2, .rows = 1 }, .cells = &cells, .cursor = .{ .col = 1 } };
+    pane.font = .{ .family = "Consolas", .fallbacks = &.{"Segoe UI Symbol"} };
     var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 600, .h = 300 } });
     defer tester.deinit();
     tester.frame(ui.View.init(&pane, View.draw));
-    try tester.expectText("pwsh.exe");
-    for ([_][]const u8{ pane.text, Locale.en.text(.terminal_input) }) |label| {
-        const node = try tester.node(label);
-        try t.expectEqual(@as(f32, 22), node.content.text.style.size);
-        try t.expect(node.content.text.style.mono);
-        try t.expectEqualStrings("Cascadia Mono", node.content.text.style.font.family.?);
-        try t.expectEqualStrings("Segoe UI Symbol", node.content.text.style.font.fallbacks[0]);
-    }
-    const view = ui.View.init(&pane, View.draw);
-    try tester.click(Locale.en.text(.run_command));
-    tester.typeText("unsent command");
-    pane.font = .{ .family = "Consolas", .fallbacks = &.{"Segoe UI Emoji"} };
-    tester.frame(view);
-    const field = try tester.node(Locale.en.text(.run_command));
-    try t.expectEqual(field.id, tester.ctx.focus);
-    try t.expectEqualStrings("unsent command", field.semantic.textbox.value.?);
-    try t.expectEqualStrings("Consolas", (try tester.node(pane.text)).content.text.style.font.family.?);
+    const control = try tester.node("Terminal screen");
+    try t.expectEqual(control.id, tester.ctx.focus);
+    try t.expect(tester.ctx.ime_caret.?.rect.x > control.rect.x);
+    var glyph_seen = false;
     for (tester.ctx.nodes.items) |node| {
         if (node.content != .canvas) continue;
         for (node.content.canvas.shapes.items) |shape| {
-            if (shape != .text or !std.mem.eql(u8, shape.text.str, "unsent command")) continue;
+            if (shape != .text or !std.mem.eql(u8, shape.text.str, ">")) continue;
+            try t.expectEqual(ui.Color.hex(0x40cc80), shape.text.color);
             try t.expectEqualStrings("Consolas", shape.text.style.font.family.?);
-            try t.expectEqualStrings("Segoe UI Emoji", shape.text.style.font.fallbacks[0]);
-            return;
+            glyph_seen = true;
         }
     }
-    return error.MissingTerminalInput;
+    try t.expect(glyph_seen);
+    try t.expect(!tester.has("Run command"));
+    tester.typeText("echo 中");
+    try t.expectEqual(@as(usize, 1), pane.request_count);
+    try t.expectEqualStrings("echo 中", pane.requests[0].send.text);
+    tester.key(.tab, .{});
+    try t.expectEqual(control.id, tester.ctx.focus);
+    try t.expectEqual(vt.Key.tab, pane.requests[1].send.key.value);
+    tester.key(.enter, .{});
+    try t.expectEqual(vt.Key.enter, pane.requests[2].send.key.value);
+    tester.key(.tab, .{ .ctrl = true });
+    try t.expect(tester.ctx.focus != control.id);
+    try t.expectEqual(@as(usize, 3), pane.request_count);
 }

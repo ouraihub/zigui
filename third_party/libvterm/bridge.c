@@ -1,0 +1,144 @@
+#include "bridge.h"
+#include "src/vterm_internal.h"
+
+#include <string.h>
+
+/* libvterm's internal allocation sites assume allocations succeed. Do not
+ * return NULL to its parser. Zig-owned allocations still report errors. */
+static void *zero_alloc(size_t size, void *user)
+{
+  (void)user;
+  void *ptr = calloc(1, size);
+  if(!ptr)
+    abort();
+  return ptr;
+}
+
+static void zero_free(void *ptr, void *user)
+{
+  (void)user;
+  free(ptr);
+}
+
+VTerm *zig_vt_new(int rows, int cols)
+{
+  static VTermAllocatorFunctions alloc = {zero_alloc, zero_free};
+  return vterm_new_with_allocator(rows, cols, &alloc, NULL);
+}
+
+static int push_line(int cols, const VTermScreenCell *cells, void *user)
+{
+  ZigVtHistoryCallbacks *cb = user;
+  return cb->push(cols, cells, cb->user);
+}
+
+static int pop_line(int cols, VTermScreenCell *cells, void *user)
+{
+  ZigVtHistoryCallbacks *cb = user;
+  return cb->pop(cols, cells, cb->user);
+}
+
+static int clear_history(void *user)
+{
+  ZigVtHistoryCallbacks *cb = user;
+  return cb->clear(cb->user);
+}
+
+void zig_vt_setup(VTermScreen *screen, ZigVtHistoryCallbacks *callbacks)
+{
+  static const VTermScreenCallbacks screen_callbacks = {
+    .sb_pushline = push_line,
+    .sb_popline = pop_line,
+    .sb_clear = clear_history,
+  };
+  /* Deliberately no title, bell, host action, or OSC 52 selection callbacks. */
+  vterm_screen_set_callbacks(screen, &screen_callbacks, callbacks);
+  vterm_screen_enable_altscreen(screen, 1);
+  vterm_screen_enable_reflow(screen, true);
+  vterm_screen_reset(screen, 1);
+}
+
+void zig_vt_view(const VTerm *vt, ZigVtView *view)
+{
+  const VTermState *state = vt->state;
+  vterm_state_get_cursorpos(state, &view->pos);
+  view->shape = state->mode.cursor_shape;
+  view->visible = state->mode.cursor_visible;
+  view->alternate = state->mode.alt_screen;
+}
+
+static uint32_t color(const VTermScreen *screen, VTermColor c)
+{
+  if(VTERM_COLOR_IS_DEFAULT_FG(&c))
+    return 0x1000000;
+  if(VTERM_COLOR_IS_DEFAULT_BG(&c))
+    return 0x1000001;
+  vterm_screen_convert_color_to_rgb(screen, &c);
+  return (uint32_t)c.rgb.red << 16 | (uint32_t)c.rgb.green << 8 | c.rgb.blue;
+}
+
+static void export_cell(const VTermScreen *screen, const VTermScreenCell *cell,
+                        bool flip, ZigVtCell *out)
+{
+  *out = (ZigVtCell){
+    .fg = color(screen, cell->fg),
+    .bg = color(screen, cell->bg),
+    .width = cell->chars[0] == UINT32_MAX ? 0 : cell->width,
+    .bold = cell->attrs.bold,
+    .underline = cell->attrs.underline != 0,
+    .reverse = cell->attrs.reverse ^ flip,
+    .strike = cell->attrs.strike,
+    .conceal = cell->attrs.conceal,
+  };
+  if(out->width)
+    for(size_t i = 0; i < VTERM_MAX_CHARS_PER_CELL && cell->chars[i]; i++)
+      out->chars[i] = cell->chars[i];
+}
+
+void zig_vt_get_cell(const VTermScreen *screen, VTermPos pos, ZigVtCell *out)
+{
+  VTermScreenCell cell = {0};
+  if(vterm_screen_get_cell(screen, pos, &cell))
+    export_cell(screen, &cell, false, out);
+}
+
+void *zig_vt_alloc_history(size_t cells)
+{
+  return malloc(sizeof(VTermScreenCell) * cells);
+}
+
+void zig_vt_store_line(const VTerm *vt, void *history, size_t offset, int cols, const void *cells)
+{
+  VTermScreenCell *dest = (VTermScreenCell *)history + offset;
+  memcpy(dest, cells, cols * sizeof(*dest));
+  for(int i = 0; i < cols; i++)
+    dest[i].attrs.reverse ^= vt->state->mode.screen;
+}
+
+void zig_vt_restore_line(const VTerm *vt, const void *history, size_t offset,
+                         int stored_cols, int cols, void *cells)
+{
+  const VTermScreenCell *src = (const VTermScreenCell *)history + offset;
+  VTermScreenCell *dest = cells;
+  int copy = stored_cols < cols ? stored_cols : cols;
+  memcpy(dest, src, copy * sizeof(*dest));
+  for(int col = 0; col < copy; col++)
+    dest[col].attrs.reverse ^= vt->state->mode.screen;
+  if(copy && dest[copy - 1].width == 2) {
+    /* The wide glyph's continuation was truncated. */
+    dest[copy - 1].chars[0] = 0;
+    dest[copy - 1].width = 1;
+  }
+  for(int col = copy; col < cols; col++) {
+    dest[col] = (VTermScreenCell){.width = 1};
+    dest[col].attrs.reverse = vt->state->mode.screen;
+    vterm_state_get_default_colors(vt->state, &dest[col].fg, &dest[col].bg);
+  }
+}
+
+void zig_vt_history_cell(const VTerm *vt, const VTermScreen *screen, const void *history,
+                         size_t offset, ZigVtCell *out)
+{
+  const VTermScreenCell *cells = history;
+  export_cell(screen, &cells[offset], vt->state->mode.screen, out);
+}

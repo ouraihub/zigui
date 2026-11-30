@@ -90,7 +90,8 @@ pub const Menu = struct {
                 // Pointer-down focuses the trigger before the click is delivered on release.
                 if (!(c.input.pressed and c.focus == trigger_id) and
                     !(c.input.released and c.focus == trigger_id)) self.closed_focus = c.focus;
-                const keyboard_open = !blocked and keys and c.input.keyPressed(.f10, .{});
+                const keyboard_open = !blocked and keys and c.keyboard_target == 0 and
+                    c.input.keyPressed(.f10, .{});
                 if (trigger.clicked or keyboard_open) {
                     if (c.input.released) c.focus = self.closed_focus;
                     self.open = true;

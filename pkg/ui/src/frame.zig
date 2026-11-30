@@ -66,6 +66,7 @@ fn build(c: *Context, view: context.View) void {
     c.animating = false;
     c.frame_after_ms = null;
     c.ime_caret = null;
+    c.keyboard_owner = 0;
     c.completion_owner = 0;
     c.completion_anchor = null;
     c.regions.clearRetainingCapacity();
@@ -115,12 +116,16 @@ fn answerInput(c: *Context) void {
     if (c.focus != 0 and c.focus == c.completion_owner and
         std.mem.indexOfScalar(types.Id, c.focus_order.items, c.focus) != null)
         c.completion_target = c.focus;
+    c.keyboard_target = if (c.focus == c.keyboard_owner and
+        std.mem.indexOfScalar(types.Id, c.focus_order.items, c.focus) != null) c.focus else 0;
     for (in.keys()) |e| switch (e.key) {
-        .tab => if (in.preedit == null and in.ime_commit == null and !e.mods.ctrl and
-            !e.mods.alt and !(c.focus == c.completion_target and c.completion_target != 0 and
-            e.mods == input_mod.Mods{})) moveFocus(c, e.mods.shift),
+        .tab => if (in.preedit == null and in.ime_commit == null and !e.mods.alt and
+            (if (c.keyboard_target != 0) e.mods.ctrl else !e.mods.ctrl and
+                !(c.focus == c.completion_target and c.completion_target != 0 and
+                    e.mods == input_mod.Mods{}))) moveFocus(c, e.mods.shift),
         .enter, .space => if (e.mods == input_mod.Mods{} and c.focus != 0 and
             in.preedit == null and in.ime_commit == null and
+            c.keyboard_target == 0 and
             !(e.key == .enter and c.focus == c.completion_target))
         {
             c.clicked = c.focus;

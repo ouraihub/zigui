@@ -62,8 +62,7 @@ pub fn main(init: std.process.Init) !void {
         chat.showReplayFailure();
         log.warn("app.replay.import_failed", .{});
     };
-    var terminal = shell.TerminalPane.init(init.gpa);
-    defer terminal.deinit();
+    var terminal: shell.TerminalPane = .{};
     var window: ui.platform.Window = undefined;
     var engines = EngineManager.init(init.gpa, io, config_dir, init.environ_map);
     defer engines.deinit();

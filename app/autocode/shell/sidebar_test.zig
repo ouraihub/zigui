@@ -37,8 +37,7 @@ test "rail switches views without navigating; choosing a file or conversation na
     const gpa = t.allocator;
     var chat = shell_module.Conversation.init(gpa);
     defer chat.deinit();
-    var terminal = shell_module.TerminalPane.init(gpa);
-    defer terminal.deinit();
+    var terminal: shell_module.TerminalPane = .{};
     var cache = ui.SvgCache.init(gpa);
     defer cache.deinit();
     var shell: Shell = .{ .locale = .en, .activity_icons = &cache };
@@ -130,8 +129,7 @@ test "project focus shortcut leaves the dock open on return and does not interru
     const gpa = t.allocator;
     var chat = shell_module.Conversation.init(gpa);
     defer chat.deinit();
-    var terminal = shell_module.TerminalPane.init(gpa);
-    defer terminal.deinit();
+    var terminal: shell_module.TerminalPane = .{};
     var shell: Shell = .{ .locale = .en };
     defer shell.deinit(gpa);
     shell.showConversationWorkspace(&chat, &terminal);
@@ -161,9 +159,7 @@ test "translated workbench fields retain focus and edit in place" {
     const gpa = t.allocator;
     var chat = shell_module.Conversation.init(gpa);
     defer chat.deinit();
-    var terminal = shell_module.TerminalPane.init(gpa);
-    defer terminal.deinit();
-    terminal.status = .running;
+    var terminal: shell_module.TerminalPane = .{};
     var shell: Shell = .{ .locale = .en };
     defer shell.deinit(gpa);
     shell.showConversationWorkspace(&chat, &terminal);
@@ -171,12 +167,10 @@ test "translated workbench fields retain focus and edit in place" {
     defer tester.deinit();
     const view = ui.View.init(&shell, Shell.view);
     tester.frame(view);
-    try tester.click("Terminal");
 
     for ([_][2][]const u8{
         .{ "Search conversations…", "搜索会话…" },
         .{ "Write a message…", "输入消息…" },
-        .{ "Run command", "运行命令" },
     }) |names| {
         try tester.click(names[0]);
         tester.typeText("abc");
@@ -213,8 +207,7 @@ test "terminal opens on demand, focuses commands and hides without losing the se
     const gpa = t.allocator;
     var chat = shell_module.Conversation.init(gpa);
     defer chat.deinit();
-    var terminal = shell_module.TerminalPane.init(gpa);
-    defer terminal.deinit();
+    var terminal: shell_module.TerminalPane = .{};
     var shell: Shell = .{ .locale = .en };
     defer shell.deinit(gpa);
     shell.showConversationWorkspace(&chat, &terminal);
@@ -233,9 +226,10 @@ test "terminal opens on demand, focuses commands and hides without losing the se
     try tester.click("Restart terminal");
     try tester.expectText("Starting terminal…");
     terminal.status = .running;
-    terminal.text = "kept terminal output";
+    const cells = [_]@import("autocode_terminal_contract").Cell{.{ .chars = .{ '>', 0, 0, 0, 0, 0 } }};
+    terminal.screen = .{ .size = .{ .cols = 1, .rows = 1 }, .cells = &cells };
     tester.frame(view);
-    try expectFocus(&tester, "Run command");
+    try expectFocus(&tester, "Terminal screen");
     tester.typeText("kept input");
     const left = try tester.find("Resize left pane");
     const bottom = try tester.find("Terminal panel");
@@ -246,9 +240,9 @@ test "terminal opens on demand, focuses commands and hides without losing the se
     try t.expectEqual(left, try tester.find("Resize left pane"));
     try expectFocus(&tester, "Write a message…");
     try tester.click("Terminal");
-    try expectFocus(&tester, "Run command");
-    try tester.expectText("kept terminal output");
-    try t.expectEqualStrings("kept input", terminal.command.text());
+    try expectFocus(&tester, "Terminal screen");
+    try t.expectEqual(@as(u21, '>'), terminal.screen.cells[0].chars[0]);
+    try t.expectEqualStrings("kept input", terminal.requests[0].send.text);
     try t.expectEqual(.running, terminal.status);
     try tester.click("Terminal");
     try t.expect(!tester.has("Terminal panel"));

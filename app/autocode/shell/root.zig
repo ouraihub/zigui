@@ -150,7 +150,8 @@ pub const Shell = struct {
             s.dispatchMenu(c, cmd);
         }
         if (s.menu.shortcut(&c.input, menu_was_open or s.menu.open or
-            s.center.split_menu or s.settingsOpen() or chat_menu_open)) |cmd| s.dispatchMenu(c, cmd);
+            s.center.split_menu or s.settingsOpen() or chat_menu_open or
+            c.keyboard_target != 0)) |cmd| s.dispatchMenu(c, cmd);
         ui.divider(c);
         const manage_anchor = dock.drawBody(s, c);
         ui.divider(c);
@@ -301,7 +302,7 @@ pub const Shell = struct {
         }
 
         // Focus shortcuts leave the sidebar open; clicking its active icon closes it.
-        if (s.menu.open or s.center.split_menu or s.settingsOpen() or
+        if (s.menu.open or s.center.split_menu or s.settingsOpen() or c.keyboard_target != 0 or
             c.input.preedit != null or
             !c.input.keyPressed(.e, .{ .ctrl = true, .shift = true })) return;
         const in_sidebar = if (sidebar) |id| c.focusWithin(id) else false;

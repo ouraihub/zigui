@@ -49,7 +49,7 @@ pub const Translator = struct {
             },
             w.WM_KEYDOWN, w.WM_SYSKEYDOWN => {
                 const vk: u8 = @truncate(wp);
-                const k = keyOf(vk) orelse if (mods.ctrl) switch (vk) {
+                const k = keyOf(vk) orelse if (mods.ctrl and !mods.alt) switch (vk) {
                     'A' => input.Key.a,
                     'C' => input.Key.c,
                     'E' => input.Key.e,
@@ -67,9 +67,17 @@ pub const Translator = struct {
                     'V' => input.Key.v,
                     'X' => input.Key.x,
                     'Z' => input.Key.z,
+                    'B', 'D', 'H'...'J', 'L'...'N', 'U', 'Y' => .character,
                     else => return false,
-                } else return false;
-                in.pushKey(.{ .key = k, .mods = mods });
+                } else if (mods.alt and !mods.ctrl and vk >= 'A' and vk <= 'Z')
+                    input.Key.character
+                else
+                    return false;
+                in.pushKey(.{
+                    .key = k,
+                    .mods = mods,
+                    .character = if (k != .character) 0 else if (mods.shift) vk else std.ascii.toLower(vk),
+                });
             },
             w.WM_CHAR => return t.char(in, @truncate(wp)),
             else => return false,
@@ -118,8 +126,21 @@ pub fn keyOf(vk: u8) ?input.Key {
         0x28 => .down,
         0x24 => .home,
         0x23 => .end,
+        0x2D => .insert,
+        0x21 => .page_up,
+        0x22 => .page_down,
         0x70 => .f1,
+        0x71 => .f2,
+        0x72 => .f3,
+        0x73 => .f4,
+        0x74 => .f5,
+        0x75 => .f6,
+        0x76 => .f7,
+        0x77 => .f8,
+        0x78 => .f9,
         0x79 => .f10,
+        0x7A => .f11,
+        0x7B => .f12,
         else => null,
     };
 }

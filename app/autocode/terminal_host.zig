@@ -3,6 +3,7 @@ const std = @import("std");
 const base = @import("zigui_base");
 const Workbench = @import("workbench.zig").Workbench;
 const Terminal = @import("platform/windows/terminal.zig").Terminal;
+const vt = @import("autocode_terminal_contract");
 
 /// Consumes pending UI intents without restarting an existing session on hide/show.
 pub fn applyIntents(self: *Workbench) void {
@@ -11,7 +12,7 @@ pub fn applyIntents(self: *Workbench) void {
         pane.shell_name = "cmd.exe";
         if (self.terminal) |terminal| terminal.deinit();
         self.terminal = null;
-        pane.text = "";
+        pane.screen = .{};
         pane.send_failed = false;
         self.terminal = start(self) catch {
             pane.status = .failed;
@@ -23,20 +24,34 @@ pub fn applyIntents(self: *Workbench) void {
         pane.status = .running;
         self.window.waker().wake();
     }
-    if (pane.command_requested) {
-        pane.command_requested = false;
-        const terminal = self.terminal orelse return;
-        pane.send_failed = false;
-        if (terminal.send(pane.command.text())) {
-            pane.command.setText("") catch unreachable; // Clearing valid text cannot allocate.
-        } else |_| {
+    defer pane.request_count = 0;
+    defer pane.scroll = 0;
+    const terminal = self.terminal orelse return;
+    if (self.shell.bottom.open and pane.status == .running) terminal.resize(pane.size);
+    if (pane.scroll != 0) terminal.scroll(pane.scroll);
+    if (pane.request_count == 0) return;
+    pane.send_failed = false;
+    for (pane.requests[0..pane.request_count]) |request| {
+        const input: vt.Input = switch (request) {
+            .send => |value| value,
+            .paste => blk: {
+                if (self.terminal_fixture) continue;
+                const clipboard = self.window.ctx.clipboard orelse continue;
+                const text = clipboard.read(self.window.ctx.alloc()) orelse continue;
+                break :blk .{ .paste = text };
+            },
+        };
+        terminal.send(input) catch {
             pane.send_failed = true;
-        }
-        self.window.waker().wake();
+            break;
+        };
     }
+    self.window.waker().wake();
 }
 
 fn start(self: *Workbench) !*Terminal {
+    if (self.terminal_buffer == null)
+        self.terminal_buffer = try self.allocator.alloc(vt.Cell, vt.max_cells);
     var scratch: std.heap.ArenaAllocator = .init(self.allocator);
     defer scratch.deinit();
     const prefs = self.config.terminal;
@@ -50,6 +65,7 @@ fn start(self: *Workbench) !*Terminal {
     );
     return Terminal.start(self.allocator, self.io, .{
         .cwd = cwd,
+        .size = self.shell.terminal.?.size,
         .workspace_root = self.workspace_path,
         .shell = if (self.terminal_fixture) .{ .program = .{ .program = "cmd" } } else prefs.shell,
         .env = if (self.terminal_fixture) &.{} else prefs.env,

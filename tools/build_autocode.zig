@@ -101,6 +101,11 @@ pub fn addWorkbench(
         .target = target,
         .optimize = optimize,
     });
+    const terminal_contract = b.createModule(.{
+        .root_source_file = b.path("app/autocode/contracts/terminal.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
     const shell = b.createModule(.{
         .root_source_file = b.path("app/autocode/shell/root.zig"),
         .target = target,
@@ -116,6 +121,7 @@ pub fn addWorkbench(
             .{ .name = "autocode_language_contract", .module = language_contract },
             .{ .name = "zigui_model_services_view", .module = model_services_view },
             .{ .name = "zigui_package_install_view", .module = package_install_view },
+            .{ .name = "autocode_terminal_contract", .module = terminal_contract },
         },
     });
     const test_workbench = b.step(
@@ -180,6 +186,7 @@ pub fn addWorkbench(
     b.step("test-agent-backends", "Exercise Pi, OMP and DSH over Windows pipes").dependOn(&run_agent_tests.step);
     test_workbench.dependOn(&run_agent_tests.step);
     all.dependOn(&run_agent_tests.step);
+    const vterm = @import("build_terminal_vt.zig").createModule(b, target, optimize);
     const terminal_test = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("app/autocode/platform/windows/terminal.zig"),
         .target = target,
@@ -188,6 +195,8 @@ pub fn addWorkbench(
             .{ .name = "zigui_base", .module = base },
             .{ .name = "zigui_proc", .module = proc },
             .{ .name = "autocode_settings_contract", .module = settings_contract },
+            .{ .name = "autocode_terminal_contract", .module = terminal_contract },
+            .{ .name = "vterm_c", .module = vterm },
         },
     }) }));
     b.step("test-autocode-terminal", "Exercise the Windows ConPTY terminal").dependOn(&terminal_test.step);
@@ -241,6 +250,8 @@ pub fn addWorkbench(
             .{ .name = "autocode_model_services", .module = model_services },
             .{ .name = "zigui_package_install", .module = package_install },
             .{ .name = "autocode_language_contract", .module = language_contract },
+            .{ .name = "autocode_terminal_contract", .module = terminal_contract },
+            .{ .name = "vterm_c", .module = vterm },
         },
     }) });
     const icon_dir = "app/autocode/platform/windows/";
@@ -280,6 +291,7 @@ pub fn addWorkbench(
     b.installFile("third_party/tree-sitter/LICENSE", "licenses/tree-sitter.txt");
     b.installFile("third_party/tree-sitter-zig/LICENSE", "licenses/tree-sitter-zig.txt");
     b.installFile("third_party/pcre2/UPSTREAM-LICENSE", "licenses/pcre2.txt");
+    b.installFile("third_party/libvterm/LICENSE", "licenses/libvterm.txt");
     b.installFile(icon_dir ++ "LICENSE-GPL", "licenses/autocode-icon-gpl.txt");
     for ([_][]const u8{ "NOTICE.txt", "UPSTREAM-LICENSES.txt" }) |name| {
         b.installFile(

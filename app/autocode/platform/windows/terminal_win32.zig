@@ -2,6 +2,7 @@
 //! and uses an overlapped input handle so shutdown can interrupt a stalled write.
 const std = @import("std");
 const Terminal = @import("terminal.zig").Terminal;
+const contract = @import("autocode_terminal_contract");
 const command_line = @import("zigui_proc").windows_command_line;
 const Environ = std.process.Environ;
 const w = std.os.windows;
@@ -73,7 +74,7 @@ pub const Session = struct {
         defer w.CloseHandle(console_output);
         errdefer w.CloseHandle(output);
         var hpc: Handle = undefined;
-        if (CreatePseudoConsole(.{ .X = 120, .Y = 32 }, input.console, console_output, 0, &hpc) < 0)
+        if (CreatePseudoConsole(coord(options.size), input.console, console_output, 0, &hpc) < 0)
             return error.CreatePseudoConsoleFailed;
         console = hpc;
 
@@ -135,6 +136,10 @@ pub const Session = struct {
         ClosePseudoConsole(self.console);
     }
 
+    pub fn resize(self: Session, size: contract.Size) bool {
+        return ResizePseudoConsole(self.console, coord(size)) >= 0;
+    }
+
     pub fn write(self: Session, bytes: []const u8, stop: Handle, reader: Handle) bool {
         var remaining = bytes;
         while (remaining.len != 0) {
@@ -157,6 +162,10 @@ pub const Session = struct {
         return true;
     }
 };
+
+fn coord(size: contract.Size) w.COORD {
+    return .{ .X = @intCast(size.cols), .Y = @intCast(size.rows) };
+}
 
 fn childEnvironment(gpa: std.mem.Allocator, options: Terminal.Options) !?Environ.WindowsBlock {
     if (options.env.len == 0) {
@@ -450,6 +459,7 @@ extern "shell32" fn SHGetKnownFolderPath(*const w.GUID, u32, ?Handle, *?w.LPWSTR
 extern "ole32" fn CoTaskMemFree(?*anyopaque) callconv(.winapi) void;
 extern "kernel32" fn GetFileAttributesW(w.LPCWSTR) callconv(.winapi) u32;
 extern "kernel32" fn CreatePseudoConsole(w.COORD, Handle, Handle, u32, *Handle) callconv(.winapi) i32;
+extern "kernel32" fn ResizePseudoConsole(Handle, w.COORD) callconv(.winapi) i32;
 extern "kernel32" fn ClosePseudoConsole(Handle) callconv(.winapi) void;
 extern "kernel32" fn CreateJobObjectW(?*const w.SECURITY_ATTRIBUTES, ?w.LPCWSTR) callconv(.winapi) ?Handle;
 extern "kernel32" fn SetInformationJobObject(Handle, u32, *const anyopaque, u32) callconv(.winapi) w.BOOL;

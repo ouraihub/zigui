@@ -13,8 +13,7 @@ test "application menu takes keyboard focus and dispatches only the chosen comma
     const gpa = t.allocator;
     var chat = shell_module.Conversation.init(gpa);
     defer chat.deinit();
-    var terminal = shell_module.TerminalPane.init(gpa);
-    defer terminal.deinit();
+    var terminal: shell_module.TerminalPane = .{};
     var shell: shell_module.Shell = .{ .locale = .en };
     defer shell.deinit(gpa);
     shell.showConversationWorkspace(&chat, &terminal);
@@ -140,8 +139,7 @@ test "theme picker restores the composer or gear and preserves the draft" {
     };
     var chat = shell_module.Conversation.init(gpa);
     defer chat.deinit();
-    var terminal = shell_module.TerminalPane.init(gpa);
-    defer terminal.deinit();
+    var terminal: shell_module.TerminalPane = .{};
     var shell: shell_module.Shell = .{ .locale = .en };
     defer shell.deinit(gpa);
     shell.theme_picker.catalog = catalog;
@@ -313,8 +311,7 @@ test "settings use both entries and keep the workbench and focus intact" {
     const gpa = t.allocator;
     var chat = shell_module.Conversation.init(gpa);
     defer chat.deinit();
-    var terminal = shell_module.TerminalPane.init(gpa);
-    defer terminal.deinit();
+    var terminal: shell_module.TerminalPane = .{};
     var shell: shell_module.Shell = .{ .locale = .en };
     defer shell.deinit(gpa);
     shell.showConversationWorkspace(&chat, &terminal);

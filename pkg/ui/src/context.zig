@@ -175,6 +175,9 @@ pub const Context = struct {
     active: Id = 0,
     released_active: Id = 0,
     focus: Id = 0,
+    /// A surface that owns Tab, Enter and Space instead of keyboard navigation/activation.
+    keyboard_owner: Id = 0,
+    keyboard_target: Id = 0,
     /// Completion owner published by the last build, and the recipient in this input frame.
     completion_owner: Id = 0,
     completion_target: Id = 0,

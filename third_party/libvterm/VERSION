@@ -1,0 +1,25 @@
+libvterm v0.3.3
+Upstream: https://github.com/neovim/libvterm/tree/v0.3.3
+Git revision: 9d6d2112335080312ef8c36667fa717ded4f7daf
+License: MIT (LICENSE); unicode.c also carries its original license notice.
+
+Vendored: LICENSE, include/*.h, src/*.{c,h,inc}, src/encoding/*.tbl,
+and tbl2inc_c.pl. src/fullwidth.inc is tracked upstream. Generate the two
+encoding .inc files using upstream's Makefile recipe from this directory:
+
+  for table in src/encoding/*.tbl; do
+    perl -CSD tbl2inc_c.pl "$table" > "${table%.tbl}.inc"
+  done
+
+Local integration: bridge.c and bridge.h expose native cell attributes without
+translating C bitfields and register only scrollback and PTY output callbacks.
+Public upstream headers, encoding tables, generated includes, and license are
+unchanged. The in-place downstream fixes are limited to:
+
+* src/parser.c and src/vterm_internal.h: bound CSI parameter count and numeric
+  values, keep OSC command arithmetic bounded, and bound string fragments.
+* src/pen.c and src/encoding.c: bound SGR parameter and UTF-8 output reads/writes.
+* src/screen.c, src/state.c and src/vterm_internal.h: keep wide/combining cells
+  and resize state in bounds, wrap wide glyphs without splitting them, preserve
+  primary scrollback on full-screen scroll and alternate-screen resize, and
+  restore visible cursor/mode state consistently on reset.

@@ -36,6 +36,20 @@ pub const Key = enum {
     comma,
     f1,
     f10,
+    insert,
+    page_up,
+    page_down,
+    f2,
+    f3,
+    f4,
+    f5,
+    f6,
+    f7,
+    f8,
+    f9,
+    f11,
+    f12,
+    character,
 };
 
 pub const Mods = packed struct(u4) {
@@ -48,6 +62,8 @@ pub const Mods = packed struct(u4) {
 pub const KeyEvent = struct {
     key: Key,
     mods: Mods = .{},
+    /// Printable scalar for modified keys that do not have a named shortcut key.
+    character: u21 = 0,
 };
 
 pub const max_keys = 16;

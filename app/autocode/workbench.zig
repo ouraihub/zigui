@@ -10,6 +10,7 @@ const coding_partners = @import("coding_partners_host.zig");
 const markdown = @import("zigui_markdown");
 const Terminal = @import("platform/windows/terminal.zig").Terminal;
 const terminal_host = @import("terminal_host.zig");
+const terminal_contract = @import("autocode_terminal_contract");
 const ExtensionHost = @import("extension_host.zig").Host;
 const file_icons = @import("icon_provider.zig");
 const lsp = @import("lsp/controller.zig");
@@ -37,7 +38,7 @@ pub const Workbench = struct {
     terminal: ?*Terminal = null,
     terminal_env: ?*const std.process.Environ.Map = null,
     terminal_fixture: bool = false,
-    terminal_buffer: [Terminal.snapshot_capacity]u8 = undefined,
+    terminal_buffer: ?[]terminal_contract.Cell = null,
     terminal_font_source: ?struct {
         text: *ui.platform.DirectWriteText,
         arena: std.mem.Allocator,
@@ -80,6 +81,7 @@ pub const Workbench = struct {
         self.agent.closeCatalog();
         locations.close(self);
         if (self.terminal) |terminal| terminal.deinit();
+        if (self.terminal_buffer) |buffer| self.allocator.free(buffer);
         self.shell.deinit(self.allocator);
         if (self.retired_config) |*old| old.deinit();
     }
@@ -105,9 +107,8 @@ pub const Workbench = struct {
         if (self.settings_window == null) if (self.model_services) |host| host.beforeFrame(&self.shell.preferences);
         if (self.terminal) |terminal| {
             const pane = self.shell.terminal.?;
-            const state = terminal.snapshot(&self.terminal_buffer);
-            // Frame text may borrow this read buffer only until the next frame.
-            pane.text = state.text;
+            const state = terminal.snapshot(self.terminal_buffer.?);
+            pane.screen = state.screen;
             if (pane.status != .starting) pane.status = if (state.running) .running else .exited;
         }
         const worker = self.worker orelse return;

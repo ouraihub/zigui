@@ -19,8 +19,7 @@ test "history restores sessions and requests the original file, then branches" {
     const gpa = t.allocator;
     var chat = shell.Conversation.init(gpa);
     defer chat.deinit();
-    var terminal = shell.TerminalPane.init(gpa);
-    defer terminal.deinit();
+    var terminal: shell.TerminalPane = .{};
     var app: shell.Shell = .{ .locale = .en };
     defer app.deinit(gpa);
     app.showConversationWorkspace(&chat, &terminal);
@@ -63,8 +62,7 @@ test "directional splits, zoom and join preserve the live document and composer"
     const gpa = t.allocator;
     var chat = shell.Conversation.init(gpa);
     defer chat.deinit();
-    var terminal = shell.TerminalPane.init(gpa);
-    defer terminal.deinit();
+    var terminal: shell.TerminalPane = .{};
     var app: shell.Shell = .{ .locale = .en };
     defer app.deinit(gpa);
     app.showConversationWorkspace(&chat, &terminal);

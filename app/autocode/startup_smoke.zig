@@ -127,7 +127,8 @@ pub fn exerciseWorkbench(app: *Workbench, options: Options, original_theme: ui.T
     }
 }
 
-fn checkTerminal(app: *Workbench) !void {
+/// Checks a real local shell, including screen echo before Enter and session reuse.
+pub fn checkTerminal(app: *Workbench) !void {
     const window = app.window;
     const pane = app.shell.terminal.?;
     if (app.terminal != null or app.shell.bottom.open) return error.TerminalStartedTooEarly;
@@ -135,28 +136,47 @@ fn checkTerminal(app: *Workbench) !void {
     try clickWindow(window, toggle);
     const session = app.terminal orelse return error.TerminalDidNotStart;
     window.frame();
-    const field = app.shell.locale.text(.run_command);
+    const field = app.shell.locale.text(.terminal_screen);
     for (window.ctx.nodes.items) |node| {
         if (node.id == window.ctx.focus and std.mem.eql(u8, node.name orelse "", field)) break;
     } else return error.TerminalNotFocused;
 
     window.ctx.input.pushText("for %i in (zigui-terminal) do @echo %i-ready");
     window.frame();
+    try waitForTerminal(app, "for %i in (zigui-terminal)");
     window.ctx.input.pushKey(.{ .key = .enter });
     window.frame();
-    const deadline = std.Io.Timestamp.now(app.io, .awake).nanoseconds + 7 * std.time.ns_per_s;
-    while (std.mem.find(u8, pane.text, "zigui-terminal-ready") == null) {
-        if (std.Io.Timestamp.now(app.io, .awake).nanoseconds >= deadline)
-            return error.TerminalSmokeTimedOut;
-        try app.io.sleep(.fromMilliseconds(10), .awake);
-        window.frame();
-    }
+    try waitForTerminal(app, "zigui-terminal-ready");
     try clickWindow(window, toggle);
     if (app.shell.bottom.open or app.terminal != session) return error.TerminalDidNotHide;
     try clickWindow(window, toggle);
     if (!app.shell.bottom.open or app.terminal != session or pane.status != .running or
-        std.mem.find(u8, pane.text, "zigui-terminal-ready") == null) return error.TerminalNotReused;
+        !screenHas(pane.screen, "zigui-terminal-ready")) return error.TerminalNotReused;
     try clickWindow(window, toggle);
+}
+
+fn waitForTerminal(app: *Workbench, needle: []const u8) !void {
+    const deadline = std.Io.Timestamp.now(app.io, .awake).nanoseconds + 7 * std.time.ns_per_s;
+    while (!screenHas(app.shell.terminal.?.screen, needle)) {
+        if (std.Io.Timestamp.now(app.io, .awake).nanoseconds >= deadline)
+            return error.TerminalSmokeTimedOut;
+        try app.io.sleep(.fromMilliseconds(10), .awake);
+        app.window.frame();
+    }
+}
+
+fn screenHas(screen: @import("autocode_terminal_contract").Screen, needle: []const u8) bool {
+    const cols = screen.size.cols;
+    if (needle.len > cols or cols == 0) return false;
+    for (0..screen.cells.len / cols) |row| {
+        const line = screen.cells[row * cols ..][0..cols];
+        for (0..cols - needle.len + 1) |i| {
+            for (line[i..][0..needle.len], needle) |cell, ch| {
+                if (cell.chars[0] != ch) break;
+            } else return true;
+        }
+    }
+    return false;
 }
 
 fn checkSettingsWindow(app: *Workbench) !void {
