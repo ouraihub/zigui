@@ -8,6 +8,7 @@ const TextStyle = ui.text_system.TextStyle;
 pub const Typography = struct {
     prose: ?Typeface = null,
     code: ui.text_system.Font = .{},
+    max_width: ?f32 = null,
 
     fn proseOptions(self: Typography, c: *ui.Context, kind: markdown.Kind, level: u8) ui.TextOptions {
         var opts: ui.TextOptions = .{ .wrap = true };
@@ -47,7 +48,8 @@ pub fn render(c: *ui.Context, key: []const u8, doc: *const markdown.Document, he
     c.key(c.alloc().dupe(u8, key) catch @panic("Markdown preview: out of memory"));
     const outer = ui.div(c).wFull().itemsCenter();
     defer outer.end();
-    const page = ui.div(c).wFull().maxW(736);
+    const page = ui.div(c).wFull();
+    if (typography.max_width) |width| _ = page.maxW(width);
     defer page.end();
     const area = ui.scrollArea(c, "markdown-document", height);
     defer area.end();
@@ -262,10 +264,12 @@ test "Workspace Markdown uses projected prose and code fonts while default Markd
     const Model = struct {
         doc: *const markdown.Document,
         styled: bool = true,
+        max_width: ?f32 = 320,
         fn draw(model: *@This(), c: *ui.Context) void {
             if (model.styled) render(c, "readme.md", model.doc, 300, .{
                 .prose = .{ .font = .{ .family = "Prose face" }, .size = 20, .weight = .medium },
                 .code = font,
+                .max_width = model.max_width,
             }) else renderBlocks(c, model.doc);
         }
     };
@@ -281,6 +285,12 @@ test "Workspace Markdown uses projected prose and code fonts while default Markd
     try t.expect(fenced.mono);
     try t.expectEqual(.medium, fenced.weight);
     try t.expectEqualDeep(font, fenced.font);
+    const limited = try tester.find("Heading");
+    try t.expect(limited.w <= 320 and limited.x > 0);
+    model.max_width = null;
+    tester.frame(view);
+    const full = try tester.find("Heading");
+    try t.expect(full.w > limited.w and full.x < limited.x);
     try tester.expectText("Before inline after label.");
     var inline_code = false;
     for (tester.ctx.nodes.items) |node| if (node.content == .canvas) {

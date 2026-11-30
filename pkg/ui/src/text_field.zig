@@ -11,11 +11,15 @@ const Cursors = @import("editor_cursors.zig").Cursors;
 const motion = @import("text_field_motion.zig");
 const indentation = @import("text_field_indent.zig");
 const pairs = @import("text_field_pairs.zig");
+const clipboard = @import("text_field_clipboard.zig");
+const viewport = @import("text_field_viewport.zig");
 const Geometry = motion.Geometry;
 
 pub const Options = struct {
     pub const Appearance = @import("editor_appearance.zig").Appearance;
     pub const Indent = indentation.Indent;
+    pub const Viewport = viewport.Options;
+    pub const Decorations = @import("text_field_decorations.zig").Options;
     pub const max_cursors = editor.max_cursors;
 
     /// Stable structural identity. Defaults to `label` for static fields.
@@ -57,6 +61,8 @@ pub const Options = struct {
     /// Row height as a multiple of font size. Null uses natural font metrics.
     line_height: ?f32 = null,
     appearance: Appearance = .{},
+    viewport: Viewport = .{},
+    decorations: Decorations = .{},
 };
 
 /// Enter policy for multiline fields. Shift+Enter always inserts a line break.
@@ -89,6 +95,8 @@ const State = struct {
     preedit_signature: ?u64 = null,
     motion: visual.Motion = .{},
     paired_at: ?usize = null,
+    bars: viewport.Bars = .{},
+    was_focused: bool = false,
 };
 
 /// Builds an editable field. `label` is its accessible name, not its identity or value.
@@ -103,18 +111,7 @@ pub fn textField(c: *Context, label: []const u8, value: *editor.EditBuffer, opts
     const m = c.theme.controls;
     const appearance: Options.Appearance = if (multiline and !opts.read_only) opts.appearance else .{};
     const multi = appearance.multi_cursor_modifier != null;
-    var metrics: visual.Metrics = .{ .text = c.text, .style = c.theme.textStyle(.{
-        .size = opts.font_size,
-        .mono = opts.mono,
-        .font = opts.font,
-        .weight = opts.font_weight,
-    }), .line_height = opts.line_height, .clusters = multiline };
-    const advance = if (opts.indent != null or opts.wrap_column != null) metrics.width(" ", false) else 0;
-    if (multiline) if (opts.indent) |prefs| {
-        metrics.style.tab_stop = advance * @as(f32, @floatFromInt(@max(1, prefs.tab_size)));
-    };
     const pad = opts.padding orelse m.gap;
-    const line_height = metrics.lineHeight();
     c.key(opts.key orelse label);
     const field = widgets.div(c).wFull().p(pad).clip().rounded(c.theme.radius);
     if (!opts.inset) _ = field.bg(opts.background orelse c.theme.surface);
@@ -126,6 +123,20 @@ pub fn textField(c: *Context, label: []const u8, value: *editor.EditBuffer, opts
     const focused = hit.focused or middle_paste;
     if (multiline and !opts.read_only and opts.indent != null and focused) c.tab_owner = hit.id;
     const s = c.useState(State, hit.id);
+    var metrics: visual.Metrics = .{ .text = c.text, .style = c.theme.textStyle(.{
+        .size = opts.font_size,
+        .mono = opts.mono,
+        .font = opts.font,
+        .weight = opts.font_weight,
+    }), .line_height = opts.line_height, .clusters = multiline };
+    const base_line_height = metrics.lineHeight();
+    const zoomed = multiline and s.bars.zoom(c, hit.hovered, opts.viewport.scroll, &metrics.style.size);
+    if (zoomed) c.changed = true;
+    const advance = if (opts.indent != null or opts.wrap_column != null) metrics.width(" ", false) else 0;
+    if (multiline) if (opts.indent) |prefs| {
+        metrics.style.tab_stop = advance * @as(f32, @floatFromInt(@max(1, prefs.tab_size)));
+    };
+    const line_height = metrics.lineHeight();
     const before = value.revision;
     if (s.revision != before) {
         s.cursors.reset(value.text().len);
@@ -147,7 +158,10 @@ pub fn textField(c: *Context, label: []const u8, value: *editor.EditBuffer, opts
     const previous = primary.*;
     var reply: Response = .{ .id = hit.id, .composing = marked != null or c.input.ime_commit != null };
     const rect = c.rectOf(hit.id) orelse types.Rect{ .w = c.size.w };
-    const width = @max(0, rect.w - 2 * pad);
+    const display_opts = if (multiline) opts.viewport else Options.Viewport{};
+    const room = @max(0, rect.w - 2 * pad);
+    const gutter = viewport.gutterWidth(metrics, value.text(), display_opts, room);
+    const width = room - gutter;
     const inner_width = @max(0, width - m.stroke);
     const wrap_width = if (opts.wrap_column) |col| @min(inner_width, advance * @as(f32, @floatFromInt(col))) else inner_width;
     if (wrap) c.node(field.index).built_width = rect.w;
@@ -178,7 +192,7 @@ pub fn textField(c: *Context, label: []const u8, value: *editor.EditBuffer, opts
             const p = c.input.pointer;
             const y = @max(0, p.y - rect.y - pad + s.scroll.y);
             const row: usize = @intFromFloat(@min(@floor(y / line_height), @as(f32, @floatFromInt(map.rows.len - 1))));
-            const caret = map.hit(metrics, row, p.x - rect.x - pad + s.scroll.x, opts.password);
+            const caret = map.hit(metrics, row, p.x - rect.x - pad - gutter + s.scroll.x, opts.password);
             if (middle_paste) {
                 s.cursors.reset(caret.at);
                 s.drag = false;
@@ -235,7 +249,7 @@ pub fn textField(c: *Context, label: []const u8, value: *editor.EditBuffer, opts
         std.math.clamp(map.rows.len, rows, @max(rows, opts.max_rows.?))
     else
         rows;
-    const height = line_height * @as(f32, @floatFromInt(visible));
+    const height = (if (opts.viewport.scroll != null) base_line_height else line_height) * @as(f32, @floatFromInt(visible));
     _ = field.h(height + 2 * pad);
     if (value.text().len == 0 and marked == null) if (opts.placeholder) |hint| {
         const overlay = widgets.div(c).absolute(0, 0).w(width).h(height);
@@ -251,20 +265,49 @@ pub fn textField(c: *Context, label: []const u8, value: *editor.EditBuffer, opts
     };
     const secondary = c.alloc().alloc(visual.Secondary, s.cursors.len - 1) catch @import("context.zig").oom();
     for (secondary, s.cursors.slice()[1..]) |*item, cur| item.* = .{ .caret = cur.visualCaret(), .selection = cur.range() };
-    const layout = visual.draw(c, metrics, map, display, .{
-        .focused = hit.focused and !opts.read_only,
-        .viewport = .{ .w = width, .h = height },
+    const size: types.Size = .{ .w = width, .h = height };
+    const reset = !std.meta.eql(previous, primary.*) or reply.changed or reply.composing;
+    if (display_opts.scroll) |prefs| {
+        const reveal = focused and (!s.was_focused or reply.changed or reply.composing or
+            zoomed or
+            (reset and (!c.input.pressed or prefs.click_reveal)) or
+            (prefs.click_reveal and hit.hovered and c.input.pressed));
+        s.bars.layout(c, metrics, map, display, size, prefs, &s.scroll, .{
+            .hovered = hit.hovered,
+            .reveal = reveal,
+            .wrapped = wrap,
+            .revision = if (marked == null) value.revision else null,
+        });
+    }
+    s.was_focused = focused;
+    const paint: visual.Paint = .{
+        .focused = focused and !opts.read_only,
+        .viewport = size,
         .appearance = appearance,
-        .background = if (opts.inset) opts.background orelse c.theme.background else opts.background orelse c.theme.surface,
+        .background = opts.background orelse if (opts.inset) c.theme.background else c.theme.surface,
         .secondary = secondary,
         .motion = &s.motion,
-        .reset_blink = !std.meta.eql(previous, primary.*) or reply.changed or c.input.pressed or reply.composing or c.input.text().len != 0,
-    }, &s.scroll);
+        .reset_blink = reset or c.input.pressed or c.input.text().len != 0,
+        .manual_scroll = display_opts.scroll != null,
+        .ornaments = if (multiline) opts.decorations else .{},
+    };
+    const layout = if (display_opts.scroll == null and gutter == 0)
+        visual.draw(c, metrics, map, display, paint, &s.scroll)
+    else blk: {
+        const row = widgets.div(c).row().wFull().h(height).gap(0);
+        defer row.end();
+        viewport.drawGutter(c, metrics, map, display, display_opts, gutter, height, s.scroll.y, focused);
+        const content = widgets.div(c).size(width, height).clip();
+        defer content.end();
+        const pos = visual.draw(c, metrics, map, display, paint, &s.scroll);
+        if (display_opts.scroll) |prefs| s.bars.draw(c, size, prefs, &s.scroll, hit.hovered, map, display, secondary);
+        break :blk pos;
+    };
     if (c.pointer_hidden_owner == hit.id and (appearance.hide_mouse == .never or !hit.focused)) c.pointer_hidden_owner = 0;
     // Password fields take committed Unicode only and never render raw preedit.
-    if (hit.focused and !opts.password and !opts.read_only) c.reportCaret(field.index, .{
-        .x = pad + layout.x,
-        .y = pad + layout.y,
+    if (focused and !opts.password and !opts.read_only) c.reportCaret(field.index, .{
+        .x = pad + gutter + std.math.clamp(layout.x, 0, width),
+        .y = pad + std.math.clamp(layout.y, 0, @max(0, height - line_height)),
         .w = m.stroke,
         .h = metrics.lineHeight(),
     });
@@ -397,26 +440,8 @@ fn edit(
             },
             .c, .x => {
                 if (!mods.ctrl or password) continue;
-                const clip = c.clipboard orelse continue;
-                var selections: [editor.max_cursors]editor.Range = undefined;
-                var n: usize = 0;
-                for (cursors.slice()) |cur| {
-                    const r = cur.range();
-                    if (r.start != r.end) {
-                        selections[n] = r;
-                        n += 1;
-                    }
-                }
-                if (n == 0) continue;
-                std.mem.sortUnstable(editor.Range, selections[0..n], {}, struct {
-                    fn lessThan(_: void, a: editor.Range, b: editor.Range) bool {
-                        return a.start < b.start;
-                    }
-                }.lessThan);
-                var pieces: [editor.max_cursors][]const u8 = undefined;
-                for (selections[0..n], pieces[0..n]) |r, *piece| piece.* = text[r.start..r.end];
-                const copied = if (n == 1) pieces[0] else try std.mem.join(c.alloc(), "\n", pieces[0..n]);
-                if (clip.write(copied) and event.key == .x) try replaceSelections(value, cursors, "", multiline);
+                if (try clipboard.copy(c, cursors, text) and event.key == .x)
+                    try replaceSelections(value, cursors, "", multiline);
             },
             .v => {
                 if (!mods.ctrl) continue;
@@ -454,8 +479,8 @@ fn replaceSelections(value: *editor.EditBuffer, cursors: *Cursors, text: []const
 }
 
 fn pasteClipboard(c: *Context, value: *editor.EditBuffer, cursors: *Cursors, indent: ?Options.Indent, multiline: bool) editor.Error!void {
-    const clipboard = c.clipboard orelse return;
-    const raw = clipboard.read(c.alloc()) orelse return;
+    const clip = c.clipboard orelse return;
+    const raw = clip.read(c.alloc()) orelse return;
     const src = try normalize(c, raw, multiline);
     if (src.len == 0) return;
     if (indent) |prefs| try indentation.apply(c.alloc(), value, cursors, prefs, .{ .paste = src }) else try replaceSelections(value, cursors, src, multiline);

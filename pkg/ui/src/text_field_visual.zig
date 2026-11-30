@@ -8,6 +8,7 @@ const Range = @import("edit_buffer.zig").Range;
 const Preedit = @import("input.zig").Preedit;
 const grapheme = @import("editor_grapheme.zig");
 const Appearance = @import("editor_appearance.zig").Appearance;
+const decorations = @import("text_field_decorations.zig");
 const contrast = @import("contrast.zig");
 const Color = types.Color;
 const Canvas = @import("canvas.zig").Canvas;
@@ -216,6 +217,8 @@ pub const Paint = struct {
     secondary: []const Secondary,
     motion: *Motion,
     reset_blink: bool,
+    manual_scroll: bool = false,
+    ornaments: decorations.Options = .{},
 };
 
 const CursorBox = struct { row: usize, point: types.Point, advance: f32, has_text: bool };
@@ -241,15 +244,16 @@ pub fn draw(c: *context.Context, m: Metrics, lines: Lines, d: Display, p: Paint,
     const stroke = c.theme.controls.stroke;
     const shape = if (d.mark == null) a.cursor_shape else .bar;
     const primary = cursorBox(m, lines, d.caret, shape);
-    const x = reveal(scroll.x, primary.point.x, @max(0, viewport.w - @min(viewport.w, @max(stroke, primary.advance))));
-    const y = reveal(scroll.y, primary.point.y, @max(0, viewport.h - h));
+    const x = if (p.manual_scroll) scroll.x else reveal(scroll.x, primary.point.x, @max(0, viewport.w - @min(viewport.w, @max(stroke, primary.advance))));
+    const y = if (p.manual_scroll) scroll.y else reveal(scroll.y, primary.point.y, @max(0, viewport.h - h));
     scroll.* = .{ .x = x, .y = y };
     const pos: types.Point = .{ .x = primary.point.x - x, .y = primary.point.y - y };
     const cv = canvas(c, .{ .width = .{ .px = viewport.w }, .height = .{ .px = viewport.h } });
-    const first: usize = @intFromFloat(@floor(y / h));
+    const first = @min(lines.rows.len, @as(usize, @intFromFloat(@floor(y / h))));
     const last = @min(lines.rows.len, @as(usize, @intFromFloat(@ceil((y + viewport.h) / h))));
     const focus = p.focused and c.window_active;
     const line_mode = if (focus) a.current_line_highlight else .none;
+    const active_indent = if (focus and p.ornaments.indent != null) decorations.activeIndent(m, str, d.caret.at) else -1;
     const line_fill = if (line_mode != .none) contrastFill(c.theme.text, over(c.theme.focus.withAlpha(0.16), p.background), a.minimum_contrast_for_highlights) else p.background;
     if (line_mode != .none) {
         var positions: [@import("edit_buffer.zig").max_cursors]usize = undefined;
@@ -270,6 +274,17 @@ pub fn draw(c: *context.Context, m: Metrics, lines: Lines, d: Display, p: Paint,
                 cv.rect(.{ .x = guide_x, .w = stroke, .h = viewport.h }, c.theme.border, 0);
         }
     }
+    if (p.ornaments.indent != null) for (first..last) |row| {
+        const r = lines.range(row);
+        decorations.guides(cv, m, str[r.start..r.end], .{
+            .x = x,
+            .y = @as(f32, @floatFromInt(row)) * h - y,
+            .width = viewport.w,
+            .height = h,
+            .range = r,
+            .logical_start = r.start == 0 or str[r.start - 1] == '\n',
+        }, p.ornaments, active_indent);
+    };
     if (p.focused and first < last) {
         const radius = if (a.rounded_selection) @min(c.theme.radius, h / 4) else 0;
         if (focus and a.selection_highlight and d.mark == null and d.selection.start != d.selection.end)
@@ -286,10 +301,24 @@ pub fn draw(c: *context.Context, m: Metrics, lines: Lines, d: Display, p: Paint,
         for (p.secondary) |cur| highlight(cv, m, lines, cur.selection, first, last, scroll.*, selection_color, radius);
     }
     const text_top = if (m.line_height == null) 0 else (h - m.text.lineHeight(m.style)) / 2;
+    var brackets: decorations.Brackets = .{};
+    if (p.ornaments.brackets and first < last) brackets.scan(str[0..lines.rows[first].start]);
     for (first..last) |row| {
         const r = lines.range(row);
         const top = @as(f32, @floatFromInt(row)) * h - y;
-        cv.text(.{ .x = -x, .y = top + text_top }, str[r.start..r.end], m.style, c.theme.text);
+        const line = str[r.start..r.end];
+        if (p.ornaments.brackets) {
+            if (r.start != 0 and str[r.start - 1] == '\n') brackets.scan("\n");
+            brackets.draw(cv, m, line, -x, top + text_top);
+        } else cv.text(.{ .x = -x, .y = top + text_top }, line, m.style, c.theme.text);
+        decorations.spaces(cv, m, line, .{
+            .x = x,
+            .y = top,
+            .width = viewport.w,
+            .height = h,
+            .range = r,
+            .logical_start = false,
+        }, p.ornaments, d, p.secondary, p.focused);
         if (d.mark) |mark| if (mark.start < r.end and mark.end > r.start) {
             const left = m.width(str[r.start..@max(r.start, mark.start)], false);
             const right = m.width(str[r.start..@min(r.end, mark.end)], false);

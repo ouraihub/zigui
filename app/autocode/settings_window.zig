@@ -41,6 +41,7 @@ pub fn projectAppearance(self: *Workbench, buffer_size: f32) void {
     const space = &self.shell.workspace;
     space.editor_appearance = a.editor;
     space.editor_settings = self.config.editor;
+    space.system_auto_hide_scrollbars = @import("platform/windows/appearance.zig").autoHideScrollbars();
     space.buffer_typeface = a.buffer;
     var prose = a.ui;
     prose.size = a.markdown_size orelse buffer_size;

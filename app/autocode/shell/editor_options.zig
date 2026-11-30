@@ -1,8 +1,39 @@
+//! Projects settings into the document field and its scrollbar markers.
 const std = @import("std");
 const ui = @import("zigui_ui");
 const settings = @import("autocode_settings_contract");
 const E = settings.editor;
 const Options = ui.TextFieldOptions;
+
+pub fn diagnostics(c: *ui.Context, prefs: *const E.Settings, items: []const @import("autocode_language_contract").State.Diagnostic) []const Options.Viewport.Marker {
+    const mode = prefs.choice(E.ScrollbarDiagnostics, .scrollbar_diagnostics, null);
+    if (mode == .none or items.len == 0) return &.{};
+    const markers = c.alloc().alloc(Options.Viewport.Marker, items.len) catch @panic("out of memory");
+    var n: usize = 0;
+    for (items) |item| {
+        const severity = @backingInt(item.severity);
+        const threshold: u8 = switch (mode) {
+            .all => 0,
+            .information => 2,
+            .warning => 3,
+            .@"error" => 4,
+            .none => unreachable,
+        };
+        if (severity < threshold) continue;
+        markers[n] = .{ .line = item.line, .color = switch (item.severity) {
+            .@"error" => c.theme.accent_pressed,
+            .warning => c.theme.accent,
+            else => c.theme.muted,
+        } };
+        n += 1;
+    }
+    std.mem.sortUnstable(Options.Viewport.Marker, markers[0..n], {}, struct {
+        fn less(_: void, a: Options.Viewport.Marker, b: Options.Viewport.Marker) bool {
+            return a.line < b.line;
+        }
+    }.less);
+    return markers[0..n];
+}
 
 pub fn project(arena: std.mem.Allocator, opts: *Options, prefs: ?settings.EditorAppearance, editor: *const E.Settings, lang: ?[]const u8) void {
     const comment = if (editor.flag(.extend_comment_on_newline, lang)) lineCommentPrefix(lang) else null;
@@ -17,6 +48,45 @@ pub fn project(arena: std.mem.Allocator, opts: *Options, prefs: ?settings.Editor
     opts.auto_surround = editor.flag(.use_auto_surround, lang);
     opts.always_treat_brackets_as_autoclosed = editor.flag(.always_treat_brackets_as_autoclosed, lang);
     opts.middle_click_paste = editor.flag(.middle_click_paste, lang);
+    opts.viewport.line_numbers = if (editor.flag(.gutter_line_numbers, null)) switch (editor.choice(E.RelativeLineNumbers, .relative_line_numbers, null)) {
+        .disabled => .absolute,
+        .enabled => .relative,
+        .wrapped => .wrapped,
+    } else null;
+    opts.viewport.min_digits = @intFromFloat(editor.number(.gutter_min_line_number_digits, null));
+    opts.viewport.scroll = .{
+        .beyond = switch (editor.choice(E.ScrollBeyondLastLine, .scroll_beyond_last_line, null)) {
+            .off => .off,
+            .one_page => .one_page,
+            .vertical_scroll_margin => .margin,
+        },
+        .vertical_margin = editor.number(.vertical_scroll_margin, null),
+        .horizontal_margin = editor.number(.horizontal_scroll_margin, null),
+        .sensitivity = editor.number(.scroll_sensitivity, null),
+        .fast_sensitivity = editor.number(.fast_scroll_sensitivity, null),
+        .click_reveal = editor.flag(.autoscroll_on_clicks, null),
+        .wheel_zoom = editor.flag(.mouse_wheel_zoom, null),
+        .bars = switch (editor.choice(E.ShowScrollbar, .scrollbar_show, null)) {
+            .never => .never,
+            .always => .always,
+            .system, .auto => .auto,
+        },
+        .horizontal = editor.flag(.scrollbar_axes_horizontal, null),
+        .vertical = editor.flag(.scrollbar_axes_vertical, null),
+        .cursors = editor.flag(.scrollbar_cursors, null),
+        .selected_text = editor.flag(.scrollbar_selected_text, null),
+    };
+    opts.decorations = .{
+        .indent = if (editor.flag(.indent_guides_enabled, lang)) .{
+            .width = editor.number(.indent_guides_line_width, lang),
+            .active_width = editor.number(.indent_guides_active_line_width, lang),
+            .coloring = @fromBackingInt(@intCast(@backingInt(editor.choice(E.IndentGuideColoring, .indent_guides_coloring, lang)))),
+            .background = editor.choice(E.IndentGuideBackground, .indent_guides_background_coloring, lang) == .indent_aware,
+        } else null,
+        .whitespace = @fromBackingInt(@intCast(@backingInt(editor.choice(E.ShowWhitespace, .show_whitespaces, lang)))),
+        .brackets = editor.flag(.colorize_brackets, lang),
+        .tab_size = opts.indent.?.tab_size,
+    };
     const wrap = editor.choice(E.SoftWrap, .soft_wrap, lang);
     opts.wrap = wrap == .editor_width or wrap == .bounded;
     opts.wrap_column = if (wrap == .bounded) @intFromFloat(editor.number(.preferred_line_length, lang)) else null;

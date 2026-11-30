@@ -89,6 +89,7 @@ pub const Controller = struct {
     session: ?*lsp.Session = null,
     diagnostics: ?lsp.Update.Diagnostics = null,
     unnecessary: [@import("protocol.zig").max_diagnostics]View.Range = undefined,
+    diagnostic_lines: [@import("protocol.zig").max_diagnostics]View.Diagnostic = undefined,
     offered: ?*const settings.server_registry.Definition = null,
     synced: ?u64 = null,
 
@@ -126,6 +127,7 @@ pub const Controller = struct {
     fn clearDiagnostics(self: *Controller, view: *View) void {
         view.diagnostics = "";
         view.unnecessary = &.{};
+        view.diagnostic_lines = &.{};
         if (self.diagnostics) |*d| d.arena.deinit();
         self.diagnostics = null;
     }
@@ -204,7 +206,17 @@ pub const Controller = struct {
             update.diagnostics = null;
             if (event.items.len != 0) view.diagnostics = event.items[0].message;
             var count: usize = 0;
-            for (event.items) |item| {
+            for (event.items, 0..) |item, i| {
+                self.diagnostic_lines[i] = .{
+                    .line = item.range.start.line,
+                    .severity = switch (item.severity) {
+                        .@"error" => .@"error",
+                        .warning => .warning,
+                        .information => .information,
+                        .hint => .hint,
+                        .unknown => .unknown,
+                    },
+                };
                 if (!item.unnecessary) continue;
                 self.unnecessary[count] = .{
                     .start = .{ .line = item.range.start.line, .character = item.range.start.character },
@@ -213,6 +225,7 @@ pub const Controller = struct {
                 count += 1;
             }
             view.unnecessary = self.unnecessary[0..count];
+            view.diagnostic_lines = self.diagnostic_lines[0..event.items.len];
         };
         const event = update.definition orelse return null;
         if (event.generation != self.synced) return null;

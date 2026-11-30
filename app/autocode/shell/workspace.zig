@@ -75,6 +75,7 @@ pub const Workspace = struct {
     font_size: f32 = 15,
     editor_appearance: ?settings.EditorAppearance = null,
     editor_settings: settings.editor.Settings = .{},
+    system_auto_hide_scrollbars: bool = true,
     buffer_typeface: ?settings.Typeface = null,
     markdown_typeface: ?settings.Typeface = null,
     markdown_code_font: ui.text_system.Font = .{},
@@ -102,6 +103,7 @@ pub const Workspace = struct {
         const font_size = self.font_size;
         const editor_appearance = self.editor_appearance;
         const editor_settings = self.editor_settings;
+        const auto_hide_scrollbars = self.system_auto_hide_scrollbars;
         const buffer_typeface = self.buffer_typeface;
         const markdown_typeface = self.markdown_typeface;
         const markdown_code_font = self.markdown_code_font;
@@ -113,6 +115,7 @@ pub const Workspace = struct {
             .font_size = font_size,
             .editor_appearance = editor_appearance,
             .editor_settings = editor_settings,
+            .system_auto_hide_scrollbars = auto_hide_scrollbars,
             .buffer_typeface = buffer_typeface,
             .markdown_typeface = markdown_typeface,
             .markdown_code_font = markdown_code_font,
@@ -339,6 +342,15 @@ pub const Workspace = struct {
                 .read_only = self.edit_read_only,
             };
             @import("editor_options.zig").project(c.alloc(), &field_options, self.editor_appearance, &self.editor_settings, self.language_name);
+            if (field_options.viewport.scroll) |*scroll| {
+                const E = settings.editor;
+                if (self.editor_settings.choice(E.ShowScrollbar, .scrollbar_show, null) == .system and !self.system_auto_hide_scrollbars)
+                    scroll.bars = .always;
+                scroll.vertical_name = translated(lang, "编辑器垂直滚动条", "Vertical scrollbar");
+                scroll.horizontal_name = translated(lang, "编辑器水平滚动条", "Horizontal scrollbar");
+                if (!self.edit_dirty and self.preview == .lines)
+                    scroll.markers = @import("editor_options.zig").diagnostics(c, &self.editor_settings, self.lsp.diagnostic_lines);
+            }
             const reply = ui.textField(c, translated(lang, "文档编辑器", "Document editor"), edit, field_options);
             self.edit_field_id = reply.id;
             self.edit_composing = reply.composing;
@@ -376,7 +388,12 @@ pub const Workspace = struct {
                     toolbar.end();
                     viewport = @max(0, viewport - prefix - c.theme.controls.gap);
                     if (!self.show_source) {
-                        document_view.render(c, selection, doc, viewport, .{ .prose = self.markdown_typeface, .code = self.markdown_code_font });
+                        const prefs = &self.editor_settings;
+                        document_view.render(c, selection, doc, viewport, .{
+                            .prose = self.markdown_typeface,
+                            .code = self.markdown_code_font,
+                            .max_width = if (prefs.flag(.markdown_limit_width, null)) prefs.number(.markdown_max_width, null) else null,
+                        });
                         return;
                     }
                 }

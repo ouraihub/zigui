@@ -370,3 +370,72 @@ test "code field surrounds selection, skips its closer and continues line commen
     t.frame(view);
     try testing.expectEqualStrings("pasted   // note\n  // ", scene.value.text());
 }
+
+test "document gutter and scrollbars follow preferences without editing the buffer" {
+    var scene: Scene = .{ .value = .init(testing.allocator), .options = .{
+        .rows = 4,
+        .mono = true,
+        .viewport = .{ .line_numbers = .relative, .scroll = .{ .bars = .always } },
+    } };
+    defer scene.value.deinit();
+    const src = "zero\none\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine";
+    try scene.value.setText(src);
+    var t = try ui.Tester.init(testing.allocator, .{});
+    defer t.deinit();
+    const view = ui.View.init(&scene, Scene.draw);
+    t.frame(view);
+    try testing.expect(t.has("Vertical scrollbar"));
+    try testing.expect(paintedText(&t, "1"));
+    try t.scroll("Field", .{ .y = 1000 });
+    try testing.expect(paintedText(&t, "nine"));
+    try testing.expect(!paintedText(&t, "zero"));
+    const track = try t.find("Vertical scrollbar");
+    t.clickAt(.{ .x = track.center().x, .y = track.y + 1 });
+    try testing.expect(paintedText(&t, "zero"));
+    scene.options.viewport.scroll.?.wheel_zoom = true;
+    t.ctx.input.pointer_mods = ctrl;
+    const bounds = try t.find("Field");
+    t.scrollAt(bounds.center(), .{ .y = ui.input.wheel_points_per_notch });
+    try testing.expectEqual(bounds.h, (try t.find("Field")).h);
+    try testing.expect(paintedText(&t, "zero"));
+    var scaled = false;
+    for (t.ctx.nodes.items) |node| if (node.content == .canvas) {
+        for (node.content.canvas.shapes.items) |shape| {
+            if (shape == .text and std.mem.eql(u8, shape.text.str, "zero"))
+                scaled = shape.text.style.size == t.ctx.theme.font_size + 1;
+        }
+    };
+    try testing.expect(scaled);
+    scene.options.viewport.line_numbers = null;
+    scene.options.viewport.scroll.?.vertical = false;
+    t.frame(view);
+    try testing.expect(!t.has("Vertical scrollbar"));
+    try testing.expect(!paintedText(&t, "1"));
+    try testing.expectEqualStrings(src, scene.value.text());
+}
+
+fn paintedText(t: *ui.Tester, str: []const u8) bool {
+    for (t.ctx.nodes.items) |node| if (node.content == .canvas) {
+        for (node.content.canvas.shapes.items) |shape| {
+            if (shape == .text and std.mem.eql(u8, shape.text.str, str)) return true;
+        }
+    };
+    return false;
+}
+
+test "bracket and whitespace paint does not change text or selection" {
+    var scene: Scene = .{ .value = .init(testing.allocator), .options = .{ .rows = 3, .mono = true } };
+    defer scene.value.deinit();
+    const src = "    ( [ x ] )\t ";
+    try scene.value.setText(src);
+    var t = try ui.Tester.init(testing.allocator, .{});
+    defer t.deinit();
+    const view = ui.View.init(&scene, Scene.draw);
+    t.frame(view);
+    try testing.expect(paintedText(&t, src));
+    scene.options.decorations = .{ .brackets = true, .whitespace = .all, .indent = .{} };
+    t.frame(view);
+    try testing.expect(paintedText(&t, "("));
+    try testing.expect(paintedText(&t, "["));
+    try testing.expectEqualStrings(src, scene.value.text());
+}

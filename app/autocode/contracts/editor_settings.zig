@@ -12,10 +12,13 @@ pub const Autosave = data.Autosave;
 pub const ScrollBeyondLastLine = data.ScrollBeyondLastLine;
 pub const RelativeLineNumbers = data.RelativeLineNumbers;
 pub const ShowScrollbar = data.ShowScrollbar;
+pub const ScrollbarDiagnostics = data.ScrollbarDiagnostics;
 pub const AutoIndent = data.AutoIndent;
 pub const SoftWrap = data.SoftWrap;
 pub const LineEnding = data.LineEnding;
 pub const ShowWhitespace = data.ShowWhitespace;
+pub const IndentGuideColoring = data.IndentGuideColoring;
+pub const IndentGuideBackground = data.IndentGuideBackground;
 
 pub const Title = struct { en: []const u8, zh: []const u8 };
 pub const Choice = struct { json: []const u8, title: Title };
@@ -48,11 +51,17 @@ pub fn field(id: Id) *const Field {
 /// Settings with a native runtime in this build. The page shows the others as not yet
 /// supported (still editable in settings.json) instead of implying they take effect.
 pub const available: std.EnumSet(Id) = .initMany(&.{
-    .tab_size,           .hard_tabs,                          .auto_indent,                         .auto_indent_on_paste,
-    .soft_wrap,          .preferred_line_length,              .show_wrap_guides,                    .autosave,
-    .autosave_delay,     .remove_trailing_whitespace_on_save, .ensure_final_newline_on_save,        .line_ending,
-    .use_autoclose,      .use_auto_surround,                  .always_treat_brackets_as_autoclosed, .extend_comment_on_newline,
-    .middle_click_paste,
+    .tab_size,                 .hard_tabs,                          .auto_indent,                         .auto_indent_on_paste,
+    .soft_wrap,                .preferred_line_length,              .show_wrap_guides,                    .autosave,
+    .autosave_delay,           .remove_trailing_whitespace_on_save, .ensure_final_newline_on_save,        .line_ending,
+    .use_autoclose,            .use_auto_surround,                  .always_treat_brackets_as_autoclosed, .extend_comment_on_newline,
+    .middle_click_paste,       .gutter_line_numbers,                .relative_line_numbers,               .gutter_min_line_number_digits,
+    .scrollbar_show,           .scrollbar_axes_horizontal,          .scrollbar_axes_vertical,             .scrollbar_cursors,
+    .scrollbar_selected_text,  .scrollbar_diagnostics,              .scroll_beyond_last_line,             .vertical_scroll_margin,
+    .horizontal_scroll_margin, .scroll_sensitivity,                 .fast_scroll_sensitivity,             .autoscroll_on_clicks,
+    .mouse_wheel_zoom,         .indent_guides_enabled,              .indent_guides_line_width,            .indent_guides_active_line_width,
+    .indent_guides_coloring,   .indent_guides_background_coloring,  .show_whitespaces,                    .colorize_brackets,
+    .markdown_limit_width,     .markdown_max_width,
 });
 
 /// A null value clears the setting at its scope so it inherits again.
