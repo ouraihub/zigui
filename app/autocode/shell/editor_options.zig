@@ -36,16 +36,18 @@ pub fn diagnostics(c: *ui.Context, prefs: *const E.Settings, items: []const @imp
 }
 
 pub fn project(arena: std.mem.Allocator, opts: *Options, prefs: ?settings.EditorAppearance, editor: *const E.Settings, lang: ?[]const u8) void {
-    const comment = if (editor.flag(.extend_comment_on_newline, lang)) lineCommentPrefix(lang) else null;
     opts.indent = .{
         .tab_size = @intFromFloat(editor.number(.tab_size, lang)),
         .hard_tabs = editor.flag(.hard_tabs, lang),
         .auto_indent = @fromBackingInt(@intCast(@backingInt(editor.choice(E.AutoIndent, .auto_indent, lang)))),
         .on_paste = editor.flag(.auto_indent_on_paste, lang),
-        .line_comment_prefix = comment,
+        .line_comment_prefix = if (editor.flag(.extend_comment_on_newline, lang)) lineCommentPrefix(lang) else null,
     };
     opts.auto_close_brackets = editor.flag(.use_autoclose, lang);
     opts.auto_surround = editor.flag(.use_auto_surround, lang);
+    opts.drag_selection_delay = if (editor.flag(.drag_and_drop_selection_enabled, null)) @intFromFloat(editor.number(.drag_and_drop_selection_delay, null)) else null;
+    opts.bookmarks_label = if (editor.flag(.gutter_bookmarks, null)) "Bookmark" else null;
+    opts.folds_label = if (editor.flag(.gutter_folds, null)) "Fold" else null;
     opts.always_treat_brackets_as_autoclosed = editor.flag(.always_treat_brackets_as_autoclosed, lang);
     opts.middle_click_paste = editor.flag(.middle_click_paste, lang);
     opts.viewport.line_numbers = if (editor.flag(.gutter_line_numbers, null)) switch (editor.choice(E.RelativeLineNumbers, .relative_line_numbers, null)) {
@@ -76,6 +78,36 @@ pub fn project(arena: std.mem.Allocator, opts: *Options, prefs: ?settings.Editor
         .cursors = editor.flag(.scrollbar_cursors, null),
         .selected_text = editor.flag(.scrollbar_selected_text, null),
     };
+    opts.viewport.minimap = switch (editor.choice(E.ShowMinimap, .minimap_show, null)) {
+        .never => null,
+        .auto, .always => .{
+            .show = switch (editor.choice(E.ShowMinimap, .minimap_show, null)) {
+                .auto => .auto,
+                .always => .always,
+                .never => unreachable,
+            },
+            .display_in = switch (editor.choice(E.DisplayIn, .minimap_display_in, null)) {
+                .all_editors => .all_editors,
+                .active_editor => .active_editor,
+            },
+            .thumb = switch (editor.choice(E.MinimapThumb, .minimap_thumb, null)) {
+                .hover => .hover,
+                .always => .always,
+            },
+            .thumb_border = switch (editor.choice(E.MinimapThumbBorder, .minimap_thumb_border, null)) {
+                .full => .full,
+                .left_open => .left_open,
+                .right_open => .right_open,
+                .left_only => .left_only,
+                .none => .none,
+            },
+            .current_line_highlight = if (editor.get(.minimap_current_line_highlight, null)) |value|
+                @fromBackingInt(@intCast(value.choice))
+            else if (prefs) |p| @fromBackingInt(@intCast(@backingInt(p.current_line_highlight))) else .none,
+            .max_width_columns = @intFromFloat(editor.number(.minimap_max_width_columns, null)),
+        },
+    };
+    opts.viewport.sticky.enabled = editor.flag(.sticky_scroll_enabled, null);
     opts.decorations = .{
         .indent = if (editor.flag(.indent_guides_enabled, lang)) .{
             .width = editor.number(.indent_guides_line_width, lang),

@@ -90,6 +90,7 @@ pub const TextFieldResponse = @import("text_field.zig").Response;
 pub const TextFieldSubmit = @import("text_field.zig").Submit;
 pub const EditRange = @import("edit_buffer.zig").Range;
 pub const replaceCompletion = @import("text_field.zig").replaceCompletion;
+pub const selectTextField = @import("text_field.zig").selectTextField;
 pub const contrast = @import("contrast.zig");
 pub const completionPopup = @import("completion_popup.zig").draw;
 pub const completionPopupAt = @import("completion_popup.zig").drawAt;

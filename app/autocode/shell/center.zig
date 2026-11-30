@@ -358,6 +358,7 @@ fn pane(app: *shell.Shell, c: *ui.Context, tab: Tab, across: bool, split: bool, 
         app.active_tab = tab;
         c.changed = true;
     }
+    if (tab == .workspace and !split and !app.workspace.edit_enabled and app.workspace.edit == null) return null;
     return c.preferredFocusWithin(body.id());
 }
 

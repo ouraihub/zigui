@@ -66,6 +66,7 @@ pub const Workbench = struct {
     selected: ?[]u8 = null,
     bytes: ?[]u8 = null,
     lines: ?[][]const u8 = null,
+    image: ?ui.Pixmap = null,
     markdown_doc: ?markdown.Document = null,
     highlights: ?[]settings.HighlightSpan = null,
     language: lsp.Controller = .{},
@@ -190,6 +191,24 @@ pub const Workbench = struct {
                         error.TooLarge => .oversized,
                         else => .failed,
                     };
+                },
+                .binary => |bytes| {
+                    if (space.masked) {
+                        space.preview = .none;
+                        return;
+                    }
+                    const decoded = ui.png.decode(self.allocator, bytes) catch |err| {
+                        space.preview = switch (err) {
+                            error.TooLarge => .oversized,
+                            else => .failed,
+                        };
+                        return;
+                    };
+                    self.image = decoded;
+                    space.preview = .{ .image = .{
+                        .image = .{ .w = decoded.w, .h = decoded.h, .pixels = decoded.data },
+                        .file_bytes = bytes.len,
+                    } };
                 },
                 .bytes => |bytes| {
                     const lines = self.indexLines(bytes) catch {
@@ -375,7 +394,7 @@ pub const Workbench = struct {
         self.selected = path;
         self.clearHighlights();
         space.selection = path;
-        space.show_source = false;
+        space.show_source = !self.config.editor.flag(.open_markdown_in_preview, null);
         space.preview = .loading;
         self.shell.revealWorkspace();
         editor.selected(self);
@@ -520,6 +539,9 @@ pub const Workbench = struct {
         self.shell.workspace.markdown_doc = null;
         if (self.markdown_doc) |*doc| doc.deinit();
         self.markdown_doc = null;
+        if (self.image) |*image| image.deinit(self.allocator);
+        if (self.shell.workspace.preview == .image) self.shell.workspace.preview = .none;
+        self.image = null;
         if (self.lines) |lines| self.allocator.free(lines);
         if (self.bytes) |bytes| self.allocator.free(bytes);
         self.lines = null;

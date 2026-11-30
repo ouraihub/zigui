@@ -70,7 +70,9 @@ pub fn handle(app: *Workbench) void {
     picker.clearSearch();
     picker.search_revision = query.revision;
     const generation = app.search_generation.next();
-    if (worker.search(query.text(), generation)) {
+    const prefs = &app.config.editor;
+    const count: usize = @intFromFloat(prefs.number(.excerpt_context_lines, null) + prefs.number(.expand_excerpt_lines, null));
+    if (worker.search(query.text(), generation, .{ .context_lines = count })) {
         picker.search = .running;
     } else |_| {
         worker.cancelSearch();

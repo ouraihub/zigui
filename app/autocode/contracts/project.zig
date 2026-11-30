@@ -22,9 +22,11 @@ pub const SearchResult = struct {
     pub const Hit = struct {
         path: []const u8,
         line: usize,
+        /// The matching line, clipped to a small UTF-8-safe excerpt.
         excerpt: []const u8,
+        /// Optional bounded context window, including the matching line.
+        context: []const u8 = "",
     };
-
     arena: std.heap.ArenaAllocator,
     hits: []const Hit = &.{},
     /// Some text may not have been searched or some matching lines were omitted.

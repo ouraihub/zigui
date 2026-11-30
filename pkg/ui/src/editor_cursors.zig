@@ -4,6 +4,8 @@ const visual = @import("text_field_visual.zig");
 const grapheme = @import("editor_grapheme.zig");
 const Range = editor.Range;
 
+pub const SelectionCommand = enum { all, line, clear };
+
 pub const Cursor = struct {
     anchor: usize = 0,
     caret: usize = 0,
@@ -40,6 +42,20 @@ pub const Cursors = struct {
     pub fn reset(s: *Cursors, at: usize) void {
         s.len = 1;
         s.items[0] = .{ .anchor = at, .caret = at };
+    }
+
+    pub fn select(s: *Cursors, text: []const u8, command: SelectionCommand) void {
+        const caret = s.primary().caret;
+        const range: Range = switch (command) {
+            .all => .{ .start = 0, .end = text.len },
+            .clear => .{ .start = caret, .end = caret },
+            .line => .{
+                .start = if (std.mem.lastIndexOfScalar(u8, text[0..caret], '\n')) |i| i + 1 else 0,
+                .end = if (std.mem.indexOfScalarPos(u8, text, caret, '\n')) |i| i + 1 else text.len,
+            },
+        };
+        s.reset(range.start);
+        s.primary().move(range.end, true);
     }
 
     pub fn toggle(s: *Cursors, hit: visual.Caret) void {

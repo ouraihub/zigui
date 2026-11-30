@@ -11,6 +11,8 @@ const highlights = @import("highlight_preview.zig");
 pub const language_service = @import("language_service.zig");
 pub const FileIcons = @import("file_icons.zig").Icons;
 pub const FileIconsProvider = @import("file_icons.zig").Provider;
+const toolbar = @import("toolbar.zig");
+pub const ToolbarResult = toolbar.Result;
 
 pub const Workspace = struct {
     pub const Snapshot = struct {
@@ -41,6 +43,7 @@ pub const Workspace = struct {
     edit_memory_only: bool = false,
     edit_read_only: bool = false,
     edit_generation: usize = 0,
+    compare_draft: bool = false,
     edit_focus: bool = false,
     edit_field_id: ui.Id = 0,
     edit_composing: bool = false,
@@ -59,6 +62,7 @@ pub const Workspace = struct {
         none,
         loading,
         lines: []const []const u8,
+        image: struct { image: ui.Image, file_bytes: usize },
         invalid,
         oversized,
         failed,
@@ -88,6 +92,8 @@ pub const Workspace = struct {
     visible: std.ArrayList(usize) = .empty,
     // Index into entries, remapped on snapshot replacement while the selection survives.
     tree_reveal: ?struct { index: usize, selection_address: usize } = null,
+    toolbar_state: toolbar.State = .{},
+    toolbar_result: ToolbarResult = .{},
     dirty: bool = true,
 
     pub fn deinit(self: *Workspace, allocator: std.mem.Allocator) void {
@@ -319,12 +325,25 @@ pub const Workspace = struct {
                 selection, name,
             });
         } else ui.textf(c, .{ .truncate = true, .weight = .semibold }, "{s}", .{selection});
-        const reserved = self.draftBar(c, lang);
+        const prefs = &self.editor_settings;
+        const has_editor = self.edit != null and !self.masked and !(self.compare_draft and self.edit_dirty and self.preview == .lines);
+        const toolbar_visible = prefs.flag(.toolbar_breadcrumbs, null) or prefs.flag(.toolbar_quick_actions, null) or
+            (has_editor and !self.edit_read_only and prefs.flag(.toolbar_selections_menu, null));
+        self.toolbar_result = if (toolbar_visible)
+            toolbar.draw(&self.toolbar_state, c, lang, selection, prefs, has_editor, self.edit_read_only, self.canRevealSelection(), true, self.documentLines() != null)
+        else
+            .{};
+        const toolbar_height = if (toolbar_visible) 1.5 * c.theme.font_size + 2 * c.theme.controls.button_pad_y + c.theme.controls.gap else 0;
+        const reserved = self.draftBar(c, lang) + toolbar_height;
         if (self.masked) return ui.text(c, translated(lang, "私有文件内容已隐藏。", "Private file content is hidden."), opts);
         const face = self.buffer_typeface orelse settings.Typeface{ .size = self.font_size };
         const style: ui.text_system.TextStyle = .{ .mono = true, .size = face.size, .font = face.font, .weight = face.weight };
         const row_h = @max(1, face.size * face.line_height);
         if (self.edit) |edit| {
+            if (self.compare_draft and self.edit_dirty and self.preview == .lines) {
+                @import("editor_diff.zig").draw(c, self.preview.lines, edit.text(), &self.editor_settings, self.language_name, height - reserved, face.size);
+                return;
+            }
             c.key(selection);
             const slot = ui.div(c).wFull();
             defer slot.end();
@@ -342,6 +361,8 @@ pub const Workspace = struct {
                 .read_only = self.edit_read_only,
             };
             @import("editor_options.zig").project(c.alloc(), &field_options, self.editor_appearance, &self.editor_settings, self.language_name);
+            if (field_options.bookmarks_label != null) field_options.bookmarks_label = translated(lang, "书签", "Bookmark");
+            if (field_options.folds_label != null) field_options.folds_label = translated(lang, "折叠代码块", "Fold code block");
             if (field_options.viewport.scroll) |*scroll| {
                 const E = settings.editor;
                 if (self.editor_settings.choice(E.ShowScrollbar, .scrollbar_show, null) == .system and !self.system_auto_hide_scrollbars)
@@ -354,6 +375,13 @@ pub const Workspace = struct {
             if (!self.edit_read_only and !self.edit_private)
                 @import("editor_annotations.zig").options(c, field.id(), edit, &self.editor_settings, self.language_name, &self.lsp, &field_options);
             const reply = ui.textField(c, translated(lang, "文档编辑器", "Document editor"), edit, field_options);
+            if (self.toolbar_result.selection) |command| {
+                if (ui.selectTextField(c, reply, edit, switch (command) {
+                    .all => .all,
+                    .line => .line,
+                    .clear => .clear,
+                })) self.toolbar_result.selection = null;
+            }
             self.edit_field_id = reply.id;
             self.edit_composing = reply.composing;
             if (reply.id == c.focus and !reply.composing and !self.edit_read_only) for (c.input.keys()) |event| {
@@ -396,6 +424,7 @@ pub const Workspace = struct {
             .invalid => ui.text(c, lang.text(.invalid_text), opts),
             .oversized => ui.text(c, lang.text(.too_large), opts),
             .failed => ui.text(c, lang.text(.read_failed), opts),
+            .image => |preview| @import("image_viewer.zig").draw(c, lang, preview.image, preview.file_bytes, @max(0, height - reserved), self.editor_settings.choice(settings.editor.ImageUnit, .image_viewer_unit, null) == .decimal),
             .lines => |lines| {
                 if (lines.len == 0) {
                     _ = language_service.draw(&self.lsp, c, lang);
@@ -403,19 +432,19 @@ pub const Workspace = struct {
                 }
                 var viewport = @max(0, height - reserved - language_service.draw(&self.lsp, c, lang));
                 if (self.markdown_doc) |doc| {
-                    const toolbar = ui.div(c).row().wFull().gap(c.theme.controls.inset);
+                    const markdown_bar = ui.div(c).row().wFull().gap(c.theme.controls.inset);
                     const prefix = c.theme.font_size * 1.5 + 2 * c.theme.controls.button_pad_y;
-                    _ = toolbar.h(prefix).itemsCenter();
+                    _ = markdown_bar.h(prefix).itemsCenter();
                     if (ui.tabButton(c, "formatted", lang.text(.markdown_preview), !self.show_source).clicked) self.show_source = false;
                     if (ui.tabButton(c, "source", lang.text(.markdown_source), self.show_source).clicked) self.show_source = true;
-                    toolbar.end();
+                    markdown_bar.end();
                     viewport = @max(0, viewport - prefix - c.theme.controls.gap);
                     if (!self.show_source) {
-                        const prefs = &self.editor_settings;
+                        const preview_prefs = &self.editor_settings;
                         document_view.render(c, selection, doc, viewport, .{
                             .prose = self.markdown_typeface,
                             .code = self.markdown_code_font,
-                            .max_width = if (prefs.flag(.markdown_limit_width, null)) prefs.number(.markdown_max_width, null) else null,
+                            .max_width = if (preview_prefs.flag(.markdown_limit_width, null)) preview_prefs.number(.markdown_max_width, null) else null,
                         });
                         return;
                     }
@@ -478,6 +507,7 @@ pub const Workspace = struct {
             if (self.edit != null) {
                 const save_label = if (self.masked) translated(lang, "保存隐藏的修改", "Save hidden changes") else translated(lang, "保存", "Save");
                 if (ui.button(c, save_label, .{ .key = "save-document", .disabled = !self.edit_dirty or self.edit_read_only }).clicked) self.edit_action = .save;
+                if (!self.masked and self.edit_dirty and self.preview == .lines and ui.button(c, if (self.compare_draft) translated(lang, "返回编辑", "Back to editor") else translated(lang, "与磁盘比较", "Compare with disk"), .{ .key = "compare-draft" }).clicked) self.compare_draft = !self.compare_draft;
                 if (ui.button(c, if (self.confirm_discard)
                     translated(lang, "确认放弃修改", "Confirm discard changes")
                 else if (self.edit_dirty)

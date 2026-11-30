@@ -124,7 +124,14 @@ pub const Model = struct {
     /// allocator-owned preview. The returned bytes are read-only by convention and never cached.
     pub fn readPreview(self: *Model, relative_path: []const u8, max_bytes: usize) Error![]u8 {
         try validateRelative(relative_path);
-        return self.previewAt(self.root, relative_path, max_bytes);
+        return self.previewAt(self.root, relative_path, max_bytes, true);
+    }
+
+    /// Reads a bounded regular file below the selected root without interpreting its bytes.
+    /// The path is still checked beneath the opened root and symlinks are not followed.
+    pub fn readBinaryPreview(self: *Model, relative_path: []const u8, max_bytes: usize) Error![]u8 {
+        try validateRelative(relative_path);
+        return self.previewAt(self.root, relative_path, max_bytes, false);
     }
 
     /// Finds one literal match per line using ASCII case folding and UTF-8 text. The caller owns
@@ -133,13 +140,13 @@ pub const Model = struct {
         return text_search.find(self, query, cancel);
     }
 
-    fn previewAt(self: *Model, dir: Dir, path: []const u8, limit: usize) Error![]u8 {
+    fn previewAt(self: *Model, dir: Dir, path: []const u8, limit: usize, validate_utf8: bool) Error![]u8 {
         if (std.mem.indexOfScalar(u8, path, '/')) |end| {
             if (isIgnored(self.ignore_names, path[0..end])) return error.NotFile;
             const child = openDirectory(self.io, dir, path[0..end], false) catch
                 return error.ReadFailed;
             defer child.close(self.io);
-            return self.previewAt(child, path[end + 1 ..], limit);
+            return self.previewAt(child, path[end + 1 ..], limit, validate_utf8);
         }
         if (isIgnored(self.ignore_names, path)) return error.NotFile;
         const before = dir.statFile(self.io, path, .{ .follow_symlinks = false }) catch
@@ -162,7 +169,7 @@ pub const Model = struct {
                 error.ReadFailed => error.ReadFailed,
             };
         errdefer self.allocator.free(bytes);
-        if (!std.unicode.utf8ValidateSlice(bytes) or std.mem.indexOfScalar(u8, bytes, 0) != null)
+        if (validate_utf8 and (!std.unicode.utf8ValidateSlice(bytes) or std.mem.indexOfScalar(u8, bytes, 0) != null))
             return error.InvalidUtf8;
         return bytes;
     }

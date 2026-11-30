@@ -74,6 +74,7 @@ pub fn next(s: []const u8, at: usize) usize {
 pub const Lines = struct {
     text: []const u8,
     rows: []const txt.Line,
+    explicit_ends: bool = false,
 
     pub fn init(c: *context.Context, m: Metrics, str: []const u8, multi: bool, wrap: bool, w: f32) Lines {
         if (multi and wrap) {
@@ -111,6 +112,7 @@ pub const Lines = struct {
 
     pub fn range(l: Lines, row: usize) Range {
         const start = l.rows[row].start;
+        if (l.explicit_ends) return .{ .start = start, .end = l.rows[row].end };
         const end = if (row + 1 < l.rows.len) l.rows[row + 1].start else l.text.len;
         const content_end = if (end > start and l.text[end - 1] == '\n')
             (if (end > start + 1 and l.text[end - 2] == '\r') end - 2 else end - 1)

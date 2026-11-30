@@ -13,7 +13,12 @@ const indentation = @import("text_field_indent.zig");
 const pairs = @import("text_field_pairs.zig");
 const clipboard = @import("text_field_clipboard.zig");
 const viewport = @import("text_field_viewport.zig");
+const Drag = @import("text_field_drag.zig").Drag;
+const Bookmarks = @import("text_field_bookmarks.zig").Bookmarks;
+const Folds = @import("text_field_folds.zig").Folds;
 const Geometry = motion.Geometry;
+const replaceSelections = clipboard.replaceSelections;
+const pasteClipboard = clipboard.paste;
 
 pub const Options = struct {
     pub const Appearance = @import("editor_appearance.zig").Appearance;
@@ -41,6 +46,9 @@ pub const Options = struct {
     always_treat_brackets_as_autoclosed: bool = false,
     /// Paste clipboard text at the middle-button hit position.
     middle_click_paste: bool = false,
+    drag_selection_delay: ?u32 = null,
+    bookmarks_label: ?[]const u8 = null,
+    folds_label: ?[]const u8 = null,
     submit: Submit = .standard,
     password: bool = false,
     /// Hint shown only when the committed and composing values are both empty.
@@ -81,6 +89,7 @@ pub const Response = struct {
     /// Byte offset under the pointer, excluding the gutter and unoccupied text area.
     hover_offset: ?usize = null,
     composing: bool = false,
+    editable: bool = false,
     revision: u64 = 0,
     changed: bool = false,
     submitted: bool = false,
@@ -93,10 +102,12 @@ const State = struct {
     revision: ?u64 = null,
     multiline: bool = false,
     scroll: types.Point = .{},
-    drag: bool = false,
+    drag: Drag = .none,
     preedit_signature: ?u64 = null,
     motion: visual.Motion = .{},
     paired_at: ?usize = null,
+    bookmarks: Bookmarks = .{},
+    folds: Folds = .{},
     bars: viewport.Bars = .{},
     was_focused: bool = false,
 };
@@ -140,9 +151,10 @@ pub fn textField(c: *Context, label: []const u8, value: *editor.EditBuffer, opts
     };
     const line_height = metrics.lineHeight();
     const before = value.revision;
+    if (!multiline or opts.folds_label == null or s.revision != before) s.folds.len = 0;
     if (s.revision != before) {
         s.cursors.reset(value.text().len);
-        s.drag = false;
+        s.drag = .none;
         s.paired_at = null;
     }
     if (multiline and !s.multiline) {
@@ -156,68 +168,60 @@ pub fn textField(c: *Context, label: []const u8, value: *editor.EditBuffer, opts
     if (signature != null and signature != s.preedit_signature and !c.input.pointer_down) c.pointer_hidden_owner = hit.id;
     s.preedit_signature = signature;
     if (!focused or !multi or marked != null or c.input.ime_commit != null) s.cursors.len = 1;
+    if (!focused or !c.window_active or opts.read_only or marked != null or c.input.ime_commit != null or c.input.keys().len != 0) s.drag = .none;
     const primary = s.cursors.primary();
     const previous = primary.*;
-    var reply: Response = .{ .id = hit.id, .composing = marked != null or c.input.ime_commit != null };
+    var reply: Response = .{ .id = hit.id, .composing = marked != null or c.input.ime_commit != null, .editable = !opts.read_only and !opts.password };
     const rect = c.rectOf(hit.id) orelse types.Rect{ .w = c.size.w };
     const display_opts = if (multiline) opts.viewport else Options.Viewport{};
     const room = @max(0, rect.w - 2 * pad);
-    const gutter = viewport.gutterWidth(metrics, value.text(), display_opts, room);
-    const width = room - gutter;
+    const bookmark_width = Bookmarks.width(if (multiline) opts.bookmarks_label else null, room);
+    const fold_width = Bookmarks.width(if (multiline) opts.folds_label else null, room - bookmark_width);
+    const numbers = viewport.gutterWidth(metrics, value.text(), display_opts, room - bookmark_width - fold_width);
+    const gutter = bookmark_width + fold_width + numbers;
+    const minimap = viewport.visibleMinimap(display_opts.minimap, focused, value.text(), rows);
+    const minimap_width = @min((room - gutter) / 3, viewport.minimapWidth(metrics, minimap));
+    const width = room - gutter - minimap_width;
     const inner_width = @max(0, width - m.stroke);
     const wrap_width = if (opts.wrap_column) |col| @min(inner_width, advance * @as(f32, @floatFromInt(col))) else inner_width;
     if (wrap) c.node(field.index).built_width = rect.w;
     var lines: ?visual.Lines = null;
     var mapped_revision = before;
-    if (c.accessible_edit) |request| {
-        if (request.id == hit.id and !opts.password and !opts.read_only) {
-            c.accessible_edit = null;
-            const result: editor.Error!void = if (clipboard.normalize(c, request.text, multiline)) |src|
-                s.cursors.replace(value, &.{.{ .start = 0, .end = value.text().len }}, src, multiline)
-            else |err|
-                err;
-            request.result = result;
-            if (before != value.revision) c.changed = true;
-            result catch |err| {
-                reply.failure = err;
-            };
-        }
-    }
+    if (reply.editable) if (clipboard.applyAccessible(c, hit.id, value, &s.cursors, multiline)) |result| {
+        result catch |err| {
+            reply.failure = err;
+        };
+    };
+    const geometry: Geometry = .{ .metrics = metrics, .width = wrap_width, .multiline = multiline, .wrap = wrap, .revision = &mapped_revision, .lines = &lines, .folds = &s.folds };
     if (focused and !opts.read_only) {
         if (marked == null and s.revision == before and
             c.input.ime_commit == null and
             ((c.input.pressed or c.input.released or c.input.pointer_down) and
                 (c.active == hit.id or c.released_active == hit.id) or middle_paste))
         {
-            const map = visual.Lines.init(c, metrics, value.text(), multiline, wrap, wrap_width);
-            lines = map;
+            const map = geometry.map(c, value);
             const p = c.input.pointer;
             const y = @max(0, p.y - rect.y - pad + s.scroll.y);
             const row: usize = @intFromFloat(@min(@floor(y / line_height), @as(f32, @floatFromInt(map.rows.len - 1))));
             const caret = map.hit(metrics, row, p.x - rect.x - pad - gutter + s.scroll.x, opts.password);
             if (middle_paste) {
                 s.cursors.reset(caret.at);
-                s.drag = false;
+                s.drag = .none;
                 s.paired_at = null;
                 pasteClipboard(c, value, &s.cursors, opts.indent, multiline) catch |err| {
                     reply.failure = err;
                 };
             }
-            if (c.input.pressed) {
-                s.drag = !addCursor(appearance.multi_cursor_modifier, c.input.pointer_mods);
-                if (s.drag) s.cursors.reset(caret.at) else s.cursors.toggle(caret);
-            }
-            if (s.drag) {
-                primary.move(caret.at, !c.input.pressed);
-                primary.upstream = caret.upstream;
-                primary.preferred_x = null;
-            }
-            if (c.input.released) s.drag = false;
+            if (!middle_paste) s.drag.update(c, value, &s.cursors, caret, if (multiline) opts.drag_selection_delay else null, addCursor(appearance.multi_cursor_modifier, c.input.pointer_mods), rect) catch |err| {
+                reply.failure = err;
+            };
         }
-        edit(c, value, s, .{ .metrics = metrics, .width = wrap_width, .multiline = multiline, .wrap = wrap, .revision = &mapped_revision, .lines = &lines }, opts, appearance, &reply) catch |err| {
+        edit(c, value, s, geometry, opts, appearance, &reply) catch |err| {
             reply.failure = err;
         };
+        if (value.revision != before) s.drag = .none;
     }
+    if (value.revision != before or reply.composing) s.folds.len = 0;
     s.revision = value.revision;
     reply.changed = before != value.revision;
     reply.revision = value.revision;
@@ -231,7 +235,7 @@ pub fn textField(c: *Context, label: []const u8, value: *editor.EditBuffer, opts
         _ = field.border(if (hit.focused) c.theme.focus else c.theme.border, m.stroke);
     }
     c.node(field.index).semantic = .{ .textbox = .{
-        .value = if (opts.password) null else copyValue(c, value.text()),
+        .value = if (opts.password) null else c.alloc().dupe(u8, value.text()) catch @import("context.zig").oom(),
         .multiline = multiline,
         .read_only = opts.read_only,
     } };
@@ -243,10 +247,11 @@ pub fn textField(c: *Context, label: []const u8, value: *editor.EditBuffer, opts
         .password = opts.password,
         .multiline = multiline,
     });
-    const map: visual.Lines = if (!opts.password and marked == null and multiline and mapped_revision == value.revision and lines != null)
+    s.folds.reveal(primary.caret);
+    const map = s.folds.project(c, if (!opts.password and marked == null and multiline and mapped_revision == value.revision and lines != null)
         .{ .text = display.text, .rows = lines.?.rows }
     else
-        visual.Lines.init(c, metrics, display.text, multiline, wrap, wrap_width);
+        visual.Lines.init(c, metrics, display.text, multiline, wrap, wrap_width));
     const visible = if (opts.max_rows != null and !opts.password)
         std.math.clamp(map.rows.len, rows, @max(rows, opts.max_rows.?))
     else
@@ -297,16 +302,20 @@ pub fn textField(c: *Context, label: []const u8, value: *editor.EditBuffer, opts
             break :blk ornaments;
         } else .{},
     };
-    const layout = if (display_opts.scroll == null and gutter == 0)
+    const layout = if (display_opts.scroll == null and gutter == 0 and minimap_width == 0 and !display_opts.sticky.enabled)
         visual.draw(c, metrics, map, display, paint, &s.scroll)
     else blk: {
         const row = widgets.div(c).row().wFull().h(height).gap(0);
         defer row.end();
-        viewport.drawGutter(c, metrics, map, display, display_opts, gutter, height, s.scroll.y, focused);
+        if (opts.bookmarks_label) |name| s.bookmarks.draw(c, metrics, map, bookmark_width, height, s.scroll.y, name, !reply.composing);
+        if (opts.folds_label) |name| if (!reply.composing) s.folds.draw(c, metrics, map, fold_width, height, s.scroll.y, name, primary.caret);
+        viewport.drawGutter(c, metrics, map, display, display_opts, numbers, height, s.scroll.y, focused);
         const content = widgets.div(c).size(width, height).clip();
-        defer content.end();
         const pos = visual.draw(c, metrics, map, display, paint, &s.scroll);
+        if (!reply.composing) viewport.drawStickyScroll(c, metrics, map, display_opts.sticky, size, s.scroll, focused);
         if (display_opts.scroll) |prefs| s.bars.draw(c, size, prefs, &s.scroll, hit.hovered, map, display, secondary);
+        content.end();
+        if (minimap) |prefs| viewport.drawMinimap(c, metrics, map, display, prefs, .{ .w = minimap_width, .h = height }, &s.scroll, s.bars.max.y);
         break :blk pos;
     };
     if (multiline and hit.hovered and !reply.composing)
@@ -332,8 +341,21 @@ pub fn replaceCompletion(c: *Context, field: Response, value: *editor.EditBuffer
     if (s.multiline and (range.start > range.end or range.end > str.len or
         grapheme.floor(str, range.start) != range.start or grapheme.floor(str, range.end) != range.end)) return error.InvalidRange;
     try s.cursors.replace(value, &.{range}, text, s.multiline);
+    s.folds.len = 0;
     s.revision = value.revision;
     c.changed = true;
+}
+
+pub fn selectTextField(c: *Context, field: Response, value: *const editor.EditBuffer, command: @import("editor_cursors.zig").SelectionCommand) bool {
+    if (!field.editable or field.composing or field.revision != value.revision) return false;
+    const s = c.state.get(State, field.id) orelse return false;
+    if (s.revision != value.revision) return false;
+    s.cursors.select(value.text(), command);
+    s.drag = .none;
+    s.was_focused = false;
+    c.setFocus(field.id);
+    c.changed = true;
+    return true;
 }
 
 fn addCursor(modifier: ?Options.Appearance.MultiCursor, mods: input.Mods) bool {
@@ -443,8 +465,7 @@ fn edit(
             },
             .a => {
                 if (!mods.ctrl) continue;
-                cursors.reset(0);
-                cursors.primary().move(text.len, true);
+                cursors.select(text, .all);
             },
             .c, .x => {
                 if (!mods.ctrl or password) continue;
@@ -474,22 +495,4 @@ fn edit(
         }
         if (action and appearance.hide_mouse == .on_typing_and_action and !c.input.pointer_down) c.pointer_hidden_owner = reply.id;
     }
-}
-
-fn copyValue(c: *Context, value: []const u8) []const u8 {
-    return c.alloc().dupe(u8, value) catch @import("context.zig").oom();
-}
-
-fn replaceSelections(value: *editor.EditBuffer, cursors: *Cursors, text: []const u8, multi: bool) editor.Error!void {
-    var ranges: [editor.max_cursors]editor.Range = undefined;
-    for (cursors.slice(), 0..) |cur, i| ranges[i] = cur.range();
-    try cursors.replace(value, ranges[0..cursors.len], text, multi);
-}
-
-fn pasteClipboard(c: *Context, value: *editor.EditBuffer, cursors: *Cursors, indent: ?Options.Indent, multiline: bool) editor.Error!void {
-    const clip = c.clipboard orelse return;
-    const raw = clip.read(c.alloc()) orelse return;
-    const src = try clipboard.normalize(c, raw, multiline);
-    if (src.len == 0) return;
-    if (indent) |prefs| try indentation.apply(c.alloc(), value, cursors, prefs, .{ .paste = src }) else try replaceSelections(value, cursors, src, multiline);
 }

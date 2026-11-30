@@ -13,6 +13,11 @@ pub const ScrollBeyondLastLine = data.ScrollBeyondLastLine;
 pub const RelativeLineNumbers = data.RelativeLineNumbers;
 pub const ShowScrollbar = data.ShowScrollbar;
 pub const ScrollbarDiagnostics = data.ScrollbarDiagnostics;
+pub const ShowMinimap = data.ShowMinimap;
+pub const DisplayIn = data.DisplayIn;
+pub const MinimapThumb = data.MinimapThumb;
+pub const MinimapThumbBorder = data.MinimapThumbBorder;
+pub const LineHighlight = data.LineHighlight;
 pub const AutoIndent = data.AutoIndent;
 pub const SoftWrap = data.SoftWrap;
 pub const LineEnding = data.LineEnding;
@@ -23,6 +28,7 @@ pub const WordsCompletion = data.WordsCompletion;
 pub const FormatOnSave = data.FormatOnSave;
 pub const CodeLens = data.CodeLens;
 pub const DocumentColors = data.DocumentColors;
+pub const ImageUnit = data.ImageUnit;
 
 pub const Title = struct { en: []const u8, zh: []const u8 };
 pub const Choice = struct { json: []const u8, title: Title };
@@ -70,7 +76,12 @@ pub const available: std.EnumSet(Id) = .initMany(&.{
     .show_completions_on_input,        .completions_words,                  .completions_words_min_length,        .show_completion_documentation,
     .format_on_save,                   .toolbar_code_actions,               .inlay_hints_enabled,                 .inlay_hints_show_type_hints,
     .inlay_hints_show_parameter_hints, .inlay_hints_show_other_hints,       .inlay_hints_show_background,         .inlay_hints_edit_debounce_ms,
-    .inlay_hints_scroll_debounce_ms,   .lsp_document_colors,                .code_lens,
+    .inlay_hints_scroll_debounce_ms,   .lsp_document_colors,                .code_lens,                           .drag_and_drop_selection_enabled,
+    .drag_and_drop_selection_delay,    .gutter_bookmarks,                   .gutter_folds,                        .sticky_scroll_enabled,
+    .minimap_show,                     .minimap_display_in,                 .minimap_thumb,                       .minimap_thumb_border,
+    .minimap_current_line_highlight,   .minimap_max_width_columns,          .toolbar_breadcrumbs,                 .toolbar_quick_actions,
+    .toolbar_selections_menu,          .diff_view_style,                    .minimum_split_diff_width,            .word_diff_enabled,
+    .image_viewer_unit,                .open_markdown_in_preview,           .excerpt_context_lines,               .expand_excerpt_lines,
 });
 
 /// A null value clears the setting at its scope so it inherits again.

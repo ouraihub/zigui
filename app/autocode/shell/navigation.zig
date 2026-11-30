@@ -7,7 +7,7 @@ const Workspace = @import("workspace.zig").Workspace;
 const menu = @import("app_menu.zig");
 const document = @import("document_nav.zig");
 
-pub const Hit = struct { path: []const u8, line: usize, excerpt: []const u8 };
+pub const Hit = struct { path: []const u8, line: usize, excerpt: []const u8, context: []const u8 = "" };
 pub const Mode = enum { files, commands, project, recent };
 pub const Selection = union(enum) {
     file: struct { path: []const u8, position: ?document.Position },
@@ -120,14 +120,14 @@ pub const Picker = struct {
         }
 
         const m = c.theme.controls;
-        const row_h = @max(24, c.theme.font_size * 1.5) + 2 * m.inset;
+        const base_row_h = @max(24, c.theme.font_size * 1.5) + 2 * m.inset;
+        const row_h = if (self.mode == .project) projectRowHeight(space, base_row_h) else base_row_h;
         const reserve = if (self.mode == .project) 120 else @as(f32, 58);
-        const height = @max(0, @min(c.size.h, 365) - reserve);
         const reveal = if (self.reveal_pending or field.changed or field.navigation != null)
             self.selected
         else
             null;
-        const list = ui.virtualListReveal(c, "navigation-results", results.len, row_h, height, reveal);
+        const list = ui.virtualListReveal(c, "navigation-results", results.len, row_h, @max(base_row_h, @min(c.size.h, 365) - reserve), reveal);
         if (list.stop != 0) self.reveal_pending = false;
         defer list.end();
         for (results[list.first..list.stop], list.first..) |item, index| {
@@ -175,6 +175,7 @@ pub const Picker = struct {
             .path = hit.path,
             .line = hit.line,
             .excerpt = hit.excerpt,
+            .context = hit.context,
         } };
         return out;
     }
@@ -232,6 +233,13 @@ pub fn matches(text: []const u8, query: []const u8) bool {
     return index == query.len;
 }
 
+fn projectRowHeight(space: *const Workspace, base: f32) f32 {
+    const context = @as(usize, @intFromFloat(@max(0, space.editor_settings.number(.excerpt_context_lines, null))));
+    const expanded = @as(usize, @intFromFloat(@max(0, space.editor_settings.number(.expand_excerpt_lines, null))));
+    const lines = @min(@as(usize, 6), 2 * (context + expanded));
+    return base + @as(f32, @floatFromInt(lines)) * 18;
+}
+
 fn row(
     c: *ui.Context,
     locale: i18n.Locale,
@@ -271,12 +279,12 @@ fn row(
             ui.text(c, label, .{ .truncate = true });
         },
         .hit => |hit| {
-            space.icons.file(c, std.Io.Dir.path.basename(hit.path));
+            const column = ui.div(c).wFull().hFull().justifyCenter().clip();
+            defer column.end();
             ui.text(c, label, .{ .truncate = true });
-            ui.text(c, c.alloc().dupe(u8, hit.excerpt) catch @panic("result excerpt"), .{
-                .color = c.theme.muted,
-                .truncate = true,
-            });
+            ui.text(c, c.alloc().dupe(u8, hit.excerpt) catch @panic("result excerpt"), .{ .truncate = true });
+            if (hit.context.len != 0 and !std.mem.eql(u8, hit.context, hit.excerpt))
+                ui.text(c, c.alloc().dupe(u8, hit.context) catch @panic("result context"), .{ .color = c.theme.muted, .wrap = true });
         },
     }
     return response.clicked;

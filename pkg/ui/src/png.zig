@@ -31,7 +31,7 @@ pub const Pixmap = struct {
     }
 };
 
-pub const DecodeError = error{ NotPng, Unsupported, Corrupt } || Allocator.Error;
+pub const DecodeError = error{ NotPng, Unsupported, Corrupt, TooLarge } || Allocator.Error;
 
 const signature = "\x89PNG\r\n\x1a\n";
 /// Largest stored deflate block.
@@ -123,6 +123,10 @@ pub fn premul(rgba: [4]u8) u32 {
     return a << 24 | m(rgba[0], a) << 16 | m(rgba[1], a) << 8 | m(rgba[2], a);
 }
 
+/// Maximum decoded pixels and scanline bytes accepted from untrusted files.
+pub const max_decode_pixels: u64 = 16 * 1024 * 1024;
+pub const max_decode_bytes: u64 = 64 * 1024 * 1024;
+
 /// The pixels of a PNG file. Caller owns the result.
 pub fn decode(gpa: Allocator, bytes: []const u8) DecodeError!Pixmap {
     if (bytes.len < signature.len or !std.mem.eql(u8, bytes[0..8], signature)) return error.NotPng;
@@ -154,16 +158,20 @@ pub fn decode(gpa: Allocator, bytes: []const u8) DecodeError!Pixmap {
         } else if (std.mem.eql(u8, kind, "IEND")) break;
     }
     if (channels == 0 or w == 0 or h == 0) return error.Corrupt;
-    const stride = @as(usize, w) * channels;
-    const expected = (stride + 1) * h;
+    if (w > @import("image.zig").max_side or h > @import("image.zig").max_side or @as(u64, w) * h > max_decode_pixels) return error.TooLarge;
+    const stride64 = @as(u64, w) * channels;
+    const expected64 = (stride64 + 1) * h;
+    if (expected64 > max_decode_bytes) return error.TooLarge;
+    const stride: usize = @intCast(stride64);
+    const expected: usize = @intCast(expected64);
 
     var in: std.Io.Reader = .fixed(idat.items);
-    var aw: std.Io.Writer.Allocating = .init(gpa);
-    defer aw.deinit();
+    const raw = try gpa.alloc(u8, expected);
+    defer gpa.free(raw);
+    var writer = std.Io.Writer.fixed(raw);
     var dec: std.compress.flate.Decompress = .init(&in, .zlib, &.{});
-    _ = dec.reader.streamRemaining(&aw.writer) catch return error.Corrupt;
-    const raw = aw.written();
-    if (raw.len != expected) return error.Corrupt;
+    _ = dec.reader.streamRemaining(&writer) catch return error.Corrupt;
+    if (writer.end != expected) return error.Corrupt;
 
     var pm = try Pixmap.init(gpa, w, h);
     errdefer pm.deinit(gpa);
@@ -232,4 +240,16 @@ test "encode then decode returns the same pixels" {
 test "decode rejects files that are not PNG or are truncated" {
     try testing.expectError(error.NotPng, decode(testing.allocator, "GIF89a"));
     try testing.expectError(error.Corrupt, decode(testing.allocator, signature ++ "\x00\x00"));
+}
+
+test "decode rejects excessive pixel dimensions before inflation" {
+    var bytes: [33]u8 = undefined;
+    @memcpy(bytes[0..8], signature);
+    std.mem.writeInt(u32, bytes[8..12], 13, .big);
+    @memcpy(bytes[12..16], "IHDR");
+    std.mem.writeInt(u32, bytes[16..20], 0x0100_0000, .big);
+    std.mem.writeInt(u32, bytes[20..24], 0x0100_0000, .big);
+    bytes[24..29].* = .{ 8, 6, 0, 0, 0 };
+    @memset(bytes[29..33], 0);
+    try testing.expectError(error.TooLarge, decode(testing.allocator, &bytes));
 }

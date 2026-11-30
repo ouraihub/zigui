@@ -14,13 +14,14 @@ pub const Geometry = struct {
     wrap: bool,
     revision: *u64,
     lines: *?visual.Lines,
+    folds: *const @import("text_field_folds.zig").Folds,
 
     pub fn map(g: Geometry, c: *Context, value: *const editor.EditBuffer) visual.Lines {
         if (g.lines.* == null or g.revision.* != value.revision) {
             g.lines.* = visual.Lines.init(c, g.metrics, value.text(), g.multiline, g.wrap, g.width);
             g.revision.* = value.revision;
         }
-        return g.lines.*.?;
+        return g.folds.project(c, g.lines.*.?);
     }
 };
 
@@ -53,7 +54,7 @@ pub fn move(cur: *Cursor, event: input.KeyEvent, text: []const u8, c: *Context, 
             const map = geometry.map(c, value);
             const row = map.index(cur.caret, cur.upstream);
             const line = map.range(row);
-            const x = cur.preferred_x orelse geometry.metrics.width(text[line.start..@min(cur.caret, line.end)], false);
+            const x = cur.preferred_x orelse geometry.metrics.width(text[line.start..std.math.clamp(cur.caret, line.start, line.end)], false);
             cur.preferred_x = x;
             if (key == .up and row == 0 or key == .down and row + 1 == map.rows.len) return;
             const caret = map.hit(geometry.metrics, if (key == .up) row - 1 else row + 1, x, false);

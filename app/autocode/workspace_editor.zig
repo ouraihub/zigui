@@ -251,11 +251,13 @@ fn projectView(app: *Workbench) void {
     space.edit_read_only = !trust.executionAllowed(app);
     if (state.find(path)) |i| {
         const buffer = &state.buffers.items[i];
+        if (space.edit_generation != buffer.generation) space.compare_draft = false;
         space.edit = &buffer.value;
         space.edit_memory_only = buffer.dirty and !buffer.journaled;
         space.edit_dirty = buffer.dirty;
         space.edit_generation = buffer.generation;
     } else {
+        space.compare_draft = false;
         space.edit = null;
         space.edit_memory_only = false;
         space.edit_dirty = false;

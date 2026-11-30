@@ -227,6 +227,10 @@ pub const Shell = struct {
         if (s.menu.shortcut(c, blocked, text_field)) |cmd| s.dispatchMenu(c, cmd);
         ui.divider(c);
         const manage_anchor = dock.drawBody(s, c);
+        if (s.workspace.toolbar_result.command) |command| {
+            s.workspace.toolbar_result.command = null;
+            s.dispatchMenu(c, command);
+        }
         ui.divider(c);
         const status = ui.div(c).row().wFull().h(dock.status_height).shrink(0).px(m.gap)
             .itemsCenter().bg(th.title_background orelse th.surface).clip();

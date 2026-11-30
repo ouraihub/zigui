@@ -6,11 +6,32 @@ const Context = @import("context.zig").Context;
 const widgets = @import("widgets.zig");
 const canvas = @import("canvas.zig").canvas;
 
+pub const Minimap = struct {
+    pub const Show = enum { auto, always, never };
+    pub const DisplayIn = enum { all_editors, active_editor };
+    pub const Thumb = enum { hover, always };
+    pub const ThumbBorder = enum { full, left_open, right_open, left_only, none };
+    pub const LineHighlight = enum { none, gutter, line, all };
+    show: Show = .never,
+    display_in: DisplayIn = .all_editors,
+    thumb: Thumb = .always,
+    thumb_border: ThumbBorder = .left_open,
+    current_line_highlight: LineHighlight = .line,
+    max_width_columns: u16 = 80,
+};
+
+pub const Sticky = struct {
+    enabled: bool = false,
+    max_lines: u8 = 5,
+};
+
 pub const Options = struct {
     pub const Marker = @import("text_field_viewport.zig").Marker;
     line_numbers: ?enum { absolute, relative, wrapped } = null,
     min_digits: u8 = 3,
     scroll: ?Scroll = null,
+    minimap: ?Minimap = null,
+    sticky: Sticky = .{},
 };
 
 pub const Scroll = struct {
@@ -52,10 +73,14 @@ pub fn drawGutter(c: *Context, m: visual.Metrics, lines: visual.Lines, d: visual
     const active = lines.index(d.caret.at, d.caret.upstream);
     const active_line = 1 + std.mem.count(u8, lines.text[0..lines.rows[active].start], "\n");
     var number = if (first < last) 1 + std.mem.count(u8, lines.text[0..lines.rows[first].start], "\n") else 1;
+    var previous = if (first < last) lines.rows[first].start else 0;
     for (first..last) |row| {
         const at = lines.rows[row].start;
-        const new_line = at == 0 or lines.text[at - 1] == '\n';
-        if (row != first and new_line) number += 1;
+        if (row != first) {
+            number += std.mem.count(u8, lines.text[previous..at], "\n");
+            previous = at;
+        }
+        const new_line = row == first or at == 0 or lines.text[at - 1] == '\n';
         if (!new_line and mode != .wrapped) continue;
         const current = if (mode == .wrapped) row == active else number == active_line;
         const shown = if (!focused or mode == .absolute or current) number else switch (mode) {
@@ -66,6 +91,115 @@ pub fn drawGutter(c: *Context, m: visual.Metrics, lines: visual.Lines, d: visual
         const label = c.alloc().print("{d}", .{shown}) catch @panic("out of memory");
         cv.text(.{ .x = @max(0, width - m.width(label, false) - c.theme.controls.inset), .y = f(row) * h - scroll + (h - m.text.lineHeight(m.style)) / 2 }, label, m.style, if (current and focused) c.theme.text else c.theme.muted);
     }
+}
+
+pub fn visibleMinimap(prefs: ?Minimap, focused: bool, text: []const u8, rows: usize) ?Minimap {
+    const p = prefs orelse return null;
+    if (p.show == .never or (p.display_in == .active_editor and !focused)) return null;
+    if (p.show == .auto and std.mem.count(u8, text, "\n") < rows) return null;
+    return p;
+}
+
+pub fn minimapWidth(m: visual.Metrics, prefs: ?Minimap) f32 {
+    const p = prefs orelse return 0;
+    if (p.show == .never) return 0;
+    return @max(32, @min(240, m.width("0", false) * f(@as(usize, @max(@as(u16, 1), p.max_width_columns)) / 4)));
+}
+
+/// Draws a compact line map. The caller reserves minimapWidth in its row layout.
+pub fn drawMinimap(c: *Context, m: visual.Metrics, lines: visual.Lines, d: visual.Display, prefs: Minimap, size: types.Size, scroll: *types.Point, max_scroll: f32) void {
+    if (size.w < 8 or size.h < 8) return;
+    c.key("editor-minimap");
+    const rail = widgets.div(c).size(size.w, size.h).clip();
+    defer rail.end();
+    const hit = rail.interact(.{ .name = "Minimap", .focusable = false, .preserve_focus = true, .cursor = .hand });
+    const total = f(lines.rows.len) * m.lineHeight();
+    const thumb_h = std.math.clamp(size.h * size.h / @max(size.h, total), 4, size.h);
+    const travel = size.h - thumb_h;
+    if (travel > 0 and (c.active == hit.id or c.released_active == hit.id)) if (c.rectOf(hit.id)) |rect| {
+        const next = std.math.clamp((c.input.pointer.y - rect.y - thumb_h / 2) / travel, 0, 1) * max_scroll;
+        if (next != scroll.y) {
+            scroll.y = next;
+            c.changed = true;
+        }
+    };
+    const cv = canvas(c, .{ .width = .{ .px = size.w }, .height = .{ .px = size.h } });
+    const count = @min(lines.rows.len, @as(usize, @intFromFloat(@min(@ceil(size.h), 1024))));
+    const row_h = size.h / f(count);
+    const columns = @max(1, @as(usize, prefs.max_width_columns));
+    for (0..count) |i| {
+        const r = lines.range(i * lines.rows.len / count);
+        const body = std.mem.trimEnd(u8, lines.text[r.start..r.end], " \t");
+        const indent = @min(columns, leadingIndent(body));
+        const end = @min(columns, body.len);
+        if (end > indent) cv.rect(.{ .x = size.w * f(indent) / f(columns), .y = f(i) * row_h, .w = @max(1, size.w * f(end - indent) / f(columns)), .h = @max(1, row_h * 0.55) }, c.theme.muted.withAlpha(0.55), 0);
+    }
+    const active_y = size.h * f(lines.index(d.caret.at, d.caret.upstream)) / f(lines.rows.len);
+    const highlight = prefs.current_line_highlight;
+    if (highlight == .line or highlight == .all) cv.rect(.{ .y = active_y, .w = size.w, .h = @max(1, row_h) }, c.theme.focus.withAlpha(0.22), 0);
+    if (highlight == .gutter or highlight == .all) cv.rect(.{ .y = active_y, .w = 3, .h = @max(1, row_h) }, c.theme.accent, 0);
+    if (prefs.thumb == .hover and !hit.hovered and c.active != hit.id) return;
+    const top = if (max_scroll > 0) travel * std.math.clamp(scroll.y / max_scroll, 0, 1) else 0;
+    cv.rect(.{ .y = top, .w = size.w, .h = thumb_h }, c.theme.muted.withAlpha(0.24), 0);
+    const border = prefs.thumb_border;
+    if (border == .full or border == .right_open or border == .left_only) cv.rect(.{ .y = top, .w = 1, .h = thumb_h }, c.theme.border, 0);
+    if (border == .full or border == .left_open) cv.rect(.{ .x = size.w - 1, .y = top, .w = 1, .h = thumb_h }, c.theme.border, 0);
+    if (border != .none and border != .left_only) {
+        cv.rect(.{ .y = top, .w = size.w, .h = 1 }, c.theme.border, 0);
+        cv.rect(.{ .y = top + thumb_h - 1, .w = size.w, .h = 1 }, c.theme.border, 0);
+    }
+}
+
+/// Sticky rows use bounded indentation and Markdown heading heuristics; no parser is required.
+pub fn drawStickyScroll(c: *Context, m: visual.Metrics, lines: visual.Lines, prefs: Sticky, size: types.Size, scroll: types.Point, focused: bool) void {
+    if (!prefs.enabled or size.w <= 0 or size.h <= 0) return;
+    const h = m.lineHeight();
+    const first = @min(lines.rows.len - 1, @as(usize, @intFromFloat(@floor(scroll.y / h))));
+    if (first == 0) return;
+    var rows: [8]usize = undefined;
+    var count: usize = 0;
+    const limit = @min(rows.len, prefs.max_lines, @as(usize, @intFromFloat(@floor(size.h / h / 3))));
+    var row = first;
+    const current = lines.range(first);
+    var indent = leadingIndent(lines.text[current.start..current.end]);
+    const start = first -| 512;
+    while (row > start and count < limit) {
+        row -= 1;
+        const r = lines.range(row);
+        if (r.start != 0 and lines.text[r.start - 1] != '\n') continue;
+        const text = lines.text[r.start..r.end];
+        if (std.mem.trim(u8, text, " \t\r").len == 0) continue;
+        const level = leadingIndent(text);
+        if (isHeading(text) or level < indent) {
+            rows[count] = row;
+            count += 1;
+            indent = level;
+        }
+    }
+    if (count == 0) return;
+    const box = widgets.div(c).absolute(0, 0).size(size.w, h * f(count)).clip();
+    defer box.end();
+    const cv = canvas(c, .{ .width = .{ .px = size.w }, .height = .{ .px = h * f(count) } });
+    cv.rect(.{ .w = size.w, .h = h * f(count) }, c.theme.surface, 0);
+    for (0..count) |i| {
+        const r = lines.range(rows[count - i - 1]);
+        cv.text(.{ .x = 4 - scroll.x, .y = h * f(i) }, lines.text[r.start..r.end], m.style, if (focused) c.theme.text else c.theme.muted);
+    }
+}
+
+fn leadingIndent(text: []const u8) usize {
+    var n: usize = 0;
+    for (text) |ch| switch (ch) {
+        ' ' => n += 1,
+        '\t' => n += 4,
+        else => return n,
+    };
+    return n;
+}
+
+fn isHeading(text: []const u8) bool {
+    const trimmed = std.mem.trimStart(u8, text, " \t");
+    return trimmed.len >= 2 and trimmed[0] == '#';
 }
 
 pub const Bars = struct {
@@ -97,7 +231,7 @@ pub const Bars = struct {
             .one_page => @max(0, size.h - h),
             .margin => prefs.vertical_margin * h,
         };
-        const longest_width = if (event.wrapped) 0 else self.longest(m, lines, event.revision);
+        const longest_width = if (event.wrapped) 0 else self.longest(m, lines, if (lines.explicit_ends) null else event.revision);
         self.max = .{ .x = if (event.wrapped) 0 else @max(0, longest_width + c.theme.controls.stroke - size.w), .y = @max(0, rows + extra - size.h) };
         const wheel = c.input.wheel;
         const scale = if (c.input.pointer_mods.alt) prefs.fast_sensitivity else prefs.sensitivity;
@@ -143,6 +277,13 @@ pub const Bars = struct {
         if (vbar) bar(c, true, size, hbar, self.max.y, &scroll.y, &self.grab.y, prefs, lines, d, secondary);
     }
 };
+
+test "sticky scope heuristics recognize indentation and headings" {
+    try std.testing.expectEqual(@as(usize, 6), leadingIndent("      child"));
+    try std.testing.expectEqual(@as(usize, 4), leadingIndent("\tchild"));
+    try std.testing.expect(isHeading("  ## section"));
+    try std.testing.expect(!isHeading("  #"));
+}
 
 pub const Events = struct { hovered: bool, reveal: bool, wrapped: bool, revision: ?u64 };
 

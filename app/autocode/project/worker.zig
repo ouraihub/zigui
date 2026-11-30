@@ -7,9 +7,15 @@ const native = @import("platform/windows/watcher.zig");
 const events = native.events;
 const Allocator = std.mem.Allocator;
 const Handle = std.os.windows.HANDLE;
+const max_image_bytes = 16 * 1024 * 1024;
+
+fn imagePath(path: []const u8) bool {
+    return std.ascii.eqlIgnoreCase(std.Io.Dir.path.extension(path), ".png");
+}
 
 pub const Preview = union(enum) {
     bytes: []u8,
+    binary: []u8,
     failure: project.Error,
 };
 
@@ -29,7 +35,10 @@ pub const Update = struct {
                 snapshot.deinit();
             } else |_| {}
         }
-        if (self.preview) |p| if (p == .bytes) allocator.free(p.bytes);
+        if (self.preview) |p| switch (p) {
+            .bytes, .binary => |bytes| allocator.free(bytes),
+            .failure => {},
+        };
         self.clearSearch();
         self.* = .{};
     }
@@ -67,6 +76,7 @@ pub const Worker = struct {
         query: [project.max_search_query]u8 = undefined,
         len: usize,
         generation: u64,
+        options: text_search.SearchOptions,
     };
 
     /// The absolute workspace path is borrowed until shutdown; keep `self` pinned.
@@ -103,7 +113,7 @@ pub const Worker = struct {
     }
 
     /// Queues a copy of the newest query and supersedes older search work, not preview work.
-    pub fn search(self: *Worker, query: []const u8, generation: u64) !void {
+    pub fn search(self: *Worker, query: []const u8, generation: u64, options: text_search.SearchOptions) !void {
         try text_search.validateQuery(query);
         {
             self.mutex.lockUncancelable(self.io);
@@ -111,7 +121,7 @@ pub const Worker = struct {
             if (self.search_failure) |err| return err;
             self.search_canceled.store(true, .release);
             self.pending.clearSearch();
-            self.search_request = .{ .len = query.len, .generation = generation };
+            self.search_request = .{ .len = query.len, .generation = generation, .options = options };
             @memcpy(self.search_request.?.query[0..query.len], query);
         }
         _ = events.signal(self.request_event);
@@ -262,7 +272,12 @@ pub const Worker = struct {
             if (refresh_preview and selected != null) {
                 const item = selected.?;
                 update.generation = item.generation;
-                update.preview = if (model.readPreview(item.path, 256 * 1024)) |bytes|
+                update.preview = if (imagePath(item.path))
+                    if (model.readBinaryPreview(item.path, max_image_bytes)) |bytes|
+                        .{ .binary = bytes }
+                    else |err|
+                        .{ .failure = err }
+                else if (model.readPreview(item.path, 256 * 1024)) |bytes|
                     .{ .bytes = bytes }
                 else |err|
                     .{ .failure = err };
@@ -270,7 +285,7 @@ pub const Worker = struct {
             if (update.tree != null or update.preview != null or update.watch_failed) self.publish(update);
             if (self.takeSearchRequest()) |request| {
                 self.publishSearch(
-                    model.search(request.query[0..request.len], &self.search_canceled),
+                    text_search.findWithOptions(&model, request.query[0..request.len], &self.search_canceled, request.options),
                     request.generation,
                 );
             }
@@ -321,7 +336,7 @@ test "workspace worker refreshes the tree and selected preview on nested changes
         try t.expectEqual(@as(u64, 7), opened.generation);
         try t.expectEqualStrings("before", opened.preview.?.bytes);
     }
-    try worker.search("BEfoRe", 11);
+    try worker.search("BEfoRe", 11, .{});
     {
         var found = try Wake.take(&worker, ready);
         defer found.deinit(t.allocator);
@@ -374,11 +389,11 @@ test "workspace search supersedes or cancels without changing the preview genera
         .request_event = ready,
     };
     defer worker.pending.deinit(t.allocator);
-    try worker.search("first", 1);
+    try worker.search("first", 1, .{});
     const first = worker.takeSearchRequest().?;
     try t.expectEqualStrings("first", first.query[0..first.len]);
     var query: [6]u8 = "second".*;
-    try worker.search(&query, 2);
+    try worker.search(&query, 2, .{ .context_lines = 4 });
     @memset(&query, 'x');
     try t.expect(worker.search_canceled.load(.acquire));
     var stale: project.SearchResult = .{ .arena = .init(t.allocator) };
@@ -388,6 +403,7 @@ test "workspace search supersedes or cancels without changing the preview genera
 
     const newest = worker.takeSearchRequest().?;
     try t.expectEqualStrings("second", newest.query[0..newest.len]);
+    try t.expectEqual(@as(usize, 4), newest.options.context_lines);
     try t.expect(!worker.search_canceled.load(.acquire));
     worker.publish(.{ .preview = .{ .failure = error.NotFile }, .generation = 7 });
     var pending: project.SearchResult = .{ .arena = .init(t.allocator) };
@@ -399,7 +415,7 @@ test "workspace search supersedes or cancels without changing the preview genera
     try t.expectEqual(@as(u64, 7), worker.pending.generation);
     try t.expect(worker.pending.preview != null);
 
-    try worker.search("third", 3);
+    try worker.search("third", 3, .{});
     worker.cancelSearch();
     try t.expect(worker.takeSearchRequest() == null);
 }

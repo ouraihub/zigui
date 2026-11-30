@@ -36,3 +36,31 @@ pub fn normalize(c: *Context, text: []const u8, multi: bool) error{OutOfMemory}!
     }
     return out[0..len];
 }
+
+pub fn replaceSelections(value: *editor.EditBuffer, cursors: *Cursors, text: []const u8, multi: bool) editor.Error!void {
+    var ranges: [editor.max_cursors]editor.Range = undefined;
+    for (cursors.slice(), 0..) |cur, i| ranges[i] = cur.range();
+    try cursors.replace(value, ranges[0..cursors.len], text, multi);
+}
+
+pub fn paste(c: *Context, value: *editor.EditBuffer, cursors: *Cursors, indent: ?@import("text_field_indent.zig").Indent, multiline: bool) editor.Error!void {
+    const clip = c.clipboard orelse return;
+    const raw = clip.read(c.alloc()) orelse return;
+    const src = try normalize(c, raw, multiline);
+    if (src.len == 0) return;
+    if (indent) |prefs| try @import("text_field_indent.zig").apply(c.alloc(), value, cursors, prefs, .{ .paste = src }) else try replaceSelections(value, cursors, src, multiline);
+}
+
+pub fn applyAccessible(c: *Context, id: @import("types.zig").Id, value: *editor.EditBuffer, cursors: *Cursors, multiline: bool) ?editor.Error!void {
+    const request = c.accessible_edit orelse return null;
+    if (request.id != id) return null;
+    c.accessible_edit = null;
+    const before = value.revision;
+    const result: editor.Error!void = if (normalize(c, request.text, multiline)) |src|
+        cursors.replace(value, &.{.{ .start = 0, .end = value.text().len }}, src, multiline)
+    else |err|
+        err;
+    request.result = result;
+    if (before != value.revision) c.changed = true;
+    return result;
+}
