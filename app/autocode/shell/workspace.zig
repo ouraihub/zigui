@@ -44,6 +44,7 @@ pub const Workspace = struct {
     edit_read_only: bool = false,
     edit_generation: usize = 0,
     compare_draft: bool = false,
+    git_markers: ?[]const struct { line: usize, kind: enum { added, modified, deleted } } = null,
     edit_focus: bool = false,
     edit_field_id: ui.Id = 0,
     edit_composing: bool = false,
@@ -371,6 +372,13 @@ pub const Workspace = struct {
                 scroll.horizontal_name = translated(lang, "编辑器水平滚动条", "Horizontal scrollbar");
                 if (self.lsp.status == .ready)
                     scroll.markers = @import("editor_options.zig").diagnostics(c, &self.editor_settings, self.lsp.diagnostic_lines);
+                if (self.git_markers) |marks| {
+                    if (self.editor_settings.flag(.scrollbar_git_diff, null)) {
+                        const projected = c.alloc().alloc(ui.TextFieldOptions.Viewport.Marker, marks.len) catch @panic("git markers");
+                        for (projected, marks) |*marker, git_mark| marker.* = .{ .line = git_mark.line, .color = switch (git_mark.kind) { .added => c.theme.accent, .modified => c.theme.focus, .deleted => c.theme.accent_pressed } };
+                        scroll.markers = projected;
+                    }
+                }
             }
             if (!self.edit_read_only and !self.edit_private)
                 @import("editor_annotations.zig").options(c, field.id(), edit, &self.editor_settings, self.language_name, &self.lsp, &field_options);

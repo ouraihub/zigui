@@ -91,6 +91,15 @@ pub fn drawGutter(c: *Context, m: visual.Metrics, lines: visual.Lines, d: visual
         const label = c.alloc().print("{d}", .{shown}) catch @panic("out of memory");
         cv.text(.{ .x = @max(0, width - m.width(label, false) - c.theme.controls.inset), .y = f(row) * h - scroll + (h - m.text.lineHeight(m.style)) / 2 }, label, m.style, if (current and focused) c.theme.text else c.theme.muted);
     }
+    if (opts.scroll) |scroll_prefs| for (scroll_prefs.markers) |item| {
+        var row: usize = 0;
+        var line: usize = 0;
+        while (row < lines.rows.len and line < item.line) : (row += 1) {
+            const at = lines.rows[row].start;
+            if (at == 0 or lines.text[at - 1] == '\n') line += 1;
+        }
+        if (row >= first and row < last) cv.rect(.{ .x = @max(0, width - 2), .y = f(row) * h - scroll, .w = 2, .h = h }, item.color, 0);
+    };
 }
 
 pub fn visibleMinimap(prefs: ?Minimap, focused: bool, text: []const u8, rows: usize) ?Minimap {

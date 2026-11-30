@@ -98,11 +98,13 @@ pub fn findWithOptions(
                 break :entries;
             }
             if (path == null) path = try allocator.dupe(u8, entry.relative_path);
+            const context = try contextWindow(allocator, content, line_start, context_lines);
             hits[hit_count] = .{
                 .path = path.?,
                 .line = line_no,
                 .excerpt = try allocator.dupe(u8, excerpt(line, offset)),
-                .context = try contextWindow(allocator, content, line_start, context_lines),
+                .context = context.text,
+                .context_before = context.before,
             };
             hit_count += 1;
         }
@@ -137,8 +139,8 @@ fn excerpt(line: []const u8, offset: usize) []const u8 {
     return line[start..end];
 }
 
-fn contextWindow(allocator: std.mem.Allocator, content: []const u8, line_start: usize, context_lines: usize) ![]const u8 {
-    if (context_lines == 0) return "";
+fn contextWindow(allocator: std.mem.Allocator, content: []const u8, line_start: usize, context_lines: usize) !struct { text: []const u8, before: usize } {
+    if (context_lines == 0) return .{ .text = "", .before = 0 };
     var start = line_start;
     var before: usize = 0;
     while (before < context_lines and start != 0) : (before += 1) {
@@ -162,7 +164,7 @@ fn contextWindow(allocator: std.mem.Allocator, content: []const u8, line_start: 
         while (start < end and (content[start] & 0xc0) == 0x80) start += 1;
         while (end > start and end < content.len and (content[end] & 0xc0) == 0x80) end -= 1;
     }
-    return allocator.dupe(u8, content[start..end]);
+    return .{ .text = try allocator.dupe(u8, content[start..end]), .before = std.mem.count(u8, content[start..line_start], "\n") };
 }
 
 fn modelIn(tmp: std.testing.TmpDir, options: project.Model.InitOptions) !project.Model {
@@ -249,6 +251,7 @@ test "search context stays bounded and includes neighboring lines" {
     defer result.deinit();
     try t.expectEqual(@as(usize, 1), result.hits.len);
     try t.expectEqualStrings("before\n界needle界\nafter", result.hits[0].context);
+    try t.expectEqual(@as(usize, 1), result.hits[0].context_before);
     try t.expect(std.unicode.utf8ValidateSlice(result.hits[0].context));
 }
 

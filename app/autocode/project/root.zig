@@ -27,6 +27,7 @@ pub const Kind = contract.Kind;
 pub const Entry = contract.Entry;
 pub const SearchResult = contract.SearchResult;
 pub const max_search_query = contract.max_search_query;
+pub const git = @import("git.zig");
 pub const editor_file = @import("editor_file.zig");
 
 /// Limits a scan. `cancel` is an optional atomic flag owned by the worker; it is borrowed only

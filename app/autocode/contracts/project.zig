@@ -26,6 +26,7 @@ pub const SearchResult = struct {
         excerpt: []const u8,
         /// Optional bounded context window, including the matching line.
         context: []const u8 = "",
+        context_before: usize = 0,
     };
     arena: std.heap.ArenaAllocator,
     hits: []const Hit = &.{},

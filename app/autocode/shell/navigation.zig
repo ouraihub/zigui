@@ -7,7 +7,7 @@ const Workspace = @import("workspace.zig").Workspace;
 const menu = @import("app_menu.zig");
 const document = @import("document_nav.zig");
 
-pub const Hit = struct { path: []const u8, line: usize, excerpt: []const u8, context: []const u8 = "" };
+pub const Hit = project.SearchResult.Hit;
 pub const Mode = enum { files, commands, project, recent };
 pub const Selection = union(enum) {
     file: struct { path: []const u8, position: ?document.Position },
@@ -23,6 +23,7 @@ pub const Picker = struct {
     selected: usize = 0,
     submit_search: bool = false,
     last_hit_click: ?usize = null,
+    expanded: bool = false,
     reveal_pending: bool = true,
     picked_hit: ?Hit = null,
     search_revision: ?u64 = null,
@@ -40,6 +41,7 @@ pub const Picker = struct {
         self.search = .idle;
         self.selected = 0;
         self.last_hit_click = null;
+        self.expanded = false;
         self.reveal_pending = true;
     }
 
@@ -123,14 +125,32 @@ pub const Picker = struct {
             dialog.dismiss();
             return results[self.selected];
         }
-        if (self.mode == .project and ui.button(c, if (locale == .zh_cn) "打开所选结果" else "Open selected result", .{ .key = "open-search-result" }).clicked) {
-            dialog.dismiss();
-            return results[self.selected];
+        const is_project = self.mode == .project;
+        const prefs = &space.editor_settings;
+        const extra: usize = if (is_project) @intFromFloat(prefs.number(.expand_excerpt_lines, null)) else 0;
+        if (is_project) {
+            const actions = ui.div(c).row().gap(c.theme.controls.gap);
+            defer actions.end();
+            if (ui.button(c, if (locale == .zh_cn) "打开所选结果" else "Open selected result", .{ .key = "open-search-result" }).clicked) {
+                dialog.dismiss();
+                return results[self.selected];
+            }
+            if (extra > 0 and ui.button(c, if (self.expanded)
+                (if (locale == .zh_cn) "收起上下文" else "Collapse context")
+            else
+                (if (locale == .zh_cn) "展开上下文" else "Expand context"), .{ .key = "expand-search-context" }).clicked)
+            {
+                self.expanded = !self.expanded;
+                self.reveal_pending = true;
+            }
         }
 
         const m = c.theme.controls;
         const base_row_h = @max(24, c.theme.font_size * 1.5) + 2 * m.inset;
-        const row_h = if (self.mode == .project) projectRowHeight(space, base_row_h) else base_row_h;
+        const context: usize = if (is_project) @intFromFloat(prefs.number(.excerpt_context_lines, null)) else 0;
+        const line_h = c.text.lineHeight(.{ .size = c.theme.font_size });
+        const radius = @min(32, context + if (self.expanded) extra else 0);
+        const row_h = if (is_project) @max(base_row_h, line_h * @as(f32, @floatFromInt(2 + 2 * radius)) + 2 * m.inset) else base_row_h;
         const reserve = if (self.mode == .project) 153 else @as(f32, 58);
         const reveal = if (self.reveal_pending or field.changed or field.navigation != null)
             self.selected
@@ -140,7 +160,7 @@ pub const Picker = struct {
         if (list.stop != 0) self.reveal_pending = false;
         defer list.end();
         for (results[list.first..list.stop], list.first..) |item, index| {
-            if (row(c, locale, space, item, row_h, self.selected == index)) {
+            if (row(c, locale, space, item, row_h, self.selected == index, radius)) {
                 if (item == .hit) {
                     const same_row = self.last_hit_click == index;
                     self.last_hit_click = index;
@@ -187,12 +207,7 @@ pub const Picker = struct {
         if (changed or !current or self.search != .result) return &.{};
         const hits = self.search.result.hits;
         const out = c.alloc().alloc(Selection, hits.len) catch @panic("search result rows");
-        for (hits, out) |hit, *slot| slot.* = .{ .hit = .{
-            .path = hit.path,
-            .line = hit.line,
-            .excerpt = hit.excerpt,
-            .context = hit.context,
-        } };
+        for (hits, out) |hit, *slot| slot.* = .{ .hit = hit };
         return out;
     }
 };
@@ -249,12 +264,6 @@ pub fn matches(text: []const u8, query: []const u8) bool {
     return index == query.len;
 }
 
-fn projectRowHeight(space: *const Workspace, base: f32) f32 {
-    const context = @as(usize, @intFromFloat(@max(0, space.editor_settings.number(.excerpt_context_lines, null))));
-    const expanded = @as(usize, @intFromFloat(@max(0, space.editor_settings.number(.expand_excerpt_lines, null))));
-    const lines = @min(@as(usize, 6), 2 * (context + expanded));
-    return base + @as(f32, @floatFromInt(lines)) * 18;
-}
 
 fn row(
     c: *ui.Context,
@@ -263,6 +272,7 @@ fn row(
     item: Selection,
     height: f32,
     selected: bool,
+    radius: usize,
 ) bool {
     const m = c.theme.controls;
     const label = switch (item) {
@@ -295,12 +305,19 @@ fn row(
             ui.text(c, label, .{ .truncate = true });
         },
         .hit => |hit| {
-            const column = ui.div(c).wFull().hFull().justifyCenter().clip();
+            const column = ui.div(c).wFull().hFull().itemsStart().py(m.inset).clip();
             defer column.end();
             ui.text(c, label, .{ .truncate = true });
-            ui.text(c, c.alloc().dupe(u8, hit.excerpt) catch @panic("result excerpt"), .{ .truncate = true });
-            if (hit.context.len != 0 and !std.mem.eql(u8, hit.context, hit.excerpt))
-                ui.text(c, c.alloc().dupe(u8, hit.context) catch @panic("result context"), .{ .color = c.theme.muted, .wrap = true });
+            const style: ui.TextOptions = .{ .mono = true, .truncate = true };
+            const kept = c.alloc().dupe(u8, hit.context) catch @panic("result context");
+            var lines = std.mem.splitScalar(u8, kept, '\n');
+            var line: usize = 0;
+            while (lines.next()) |text| : (line += 1) {
+                if (line + radius < hit.context_before or line > hit.context_before + radius) continue;
+                ui.text(c, if (line == hit.context_before)
+                    c.alloc().dupe(u8, hit.excerpt) catch @panic("result excerpt")
+                else std.mem.trimEnd(u8, text, "\r"), style);
+            }
         },
     }
     return response.clicked;

@@ -66,6 +66,7 @@ pub const Workbench = struct {
     selected: ?[]u8 = null,
     bytes: ?[]u8 = null,
     lines: ?[][]const u8 = null,
+    git_marks: ?[]@import("autocode_project").git.Mark = null,
     image: ?ui.Pixmap = null,
     markdown_doc: ?markdown.Document = null,
     highlights: ?[]settings.HighlightSpan = null,
@@ -172,6 +173,14 @@ pub const Workbench = struct {
             }
         }
         const space = &self.shell.workspace;
+        if (update.git) |markers| {
+            if (update.git_generation == update.generation and self.generation.isCurrent(update.generation)) {
+                if (self.git_marks) |old| self.allocator.free(old);
+                self.git_marks = markers catch null;
+                update.git = null;
+                space.git_markers = null;
+            }
+        }
         if (update.watch_failed) space.watch_failed = true;
         if (update.preview) |preview| {
             if (!self.generation.isCurrent(update.generation) or space.selection == null) return;
@@ -535,7 +544,9 @@ pub const Workbench = struct {
     /// Clears parsed preview resources before replacing the source bytes or the project.
     pub fn clearPreview(self: *Workbench) void {
         self.shell.workspace.clearNavigation();
-        self.clearHighlights();
+        if (self.git_marks) |marks| self.allocator.free(marks);
+        self.git_marks = null;
+        self.shell.workspace.git_markers = null;
         self.shell.workspace.markdown_doc = null;
         if (self.markdown_doc) |*doc| doc.deinit();
         self.markdown_doc = null;

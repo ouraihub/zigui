@@ -3,6 +3,7 @@ const std = @import("std");
 const base = @import("zigui_base");
 const project = @import("root.zig");
 const text_search = @import("search.zig");
+const git = @import("git.zig");
 const native = @import("platform/windows/watcher.zig");
 const events = native.events;
 const Allocator = std.mem.Allocator;
@@ -24,6 +25,8 @@ pub const Update = struct {
     tree: ?project.Error!project.Snapshot = null,
     preview: ?Preview = null,
     generation: u64 = 0,
+    git: ?git.Error![]git.Mark = null,
+    git_generation: u64 = 0,
     search: ?project.Error!project.SearchResult = null,
     search_generation: u64 = 0,
     watch_failed: bool = false,
@@ -39,6 +42,7 @@ pub const Update = struct {
             .bytes, .binary => |bytes| allocator.free(bytes),
             .failure => {},
         };
+        if (self.git) |result| if (result) |marks| allocator.free(marks) else |_| {};
         self.clearSearch();
         self.* = .{};
     }
@@ -169,6 +173,11 @@ pub const Worker = struct {
                 self.pending.preview = p;
                 self.pending.generation = update.generation;
             }
+            if (update.git) |marks| {
+                old.git = self.pending.git;
+                self.pending.git = marks;
+                self.pending.git_generation = update.git_generation;
+            }
             self.pending.watch_failed = self.pending.watch_failed or update.watch_failed;
             old.deinit(self.allocator);
         }
@@ -272,17 +281,25 @@ pub const Worker = struct {
             if (refresh_preview and selected != null) {
                 const item = selected.?;
                 update.generation = item.generation;
-                update.preview = if (imagePath(item.path))
-                    if (model.readBinaryPreview(item.path, max_image_bytes)) |bytes|
+                if (imagePath(item.path)) {
+                    update.preview = if (model.readBinaryPreview(item.path, max_image_bytes)) |bytes|
                         .{ .binary = bytes }
                     else |err|
-                        .{ .failure = err }
-                else if (model.readPreview(item.path, 256 * 1024)) |bytes|
-                    .{ .bytes = bytes }
-                else |err|
-                    .{ .failure = err };
+                        .{ .failure = err };
+                    update.git_generation = item.generation;
+                    update.git = error.Unsupported;
+                } else if (model.readPreview(item.path, 256 * 1024)) |bytes| {
+                    update.preview = .{ .bytes = bytes };
+                    update.git_generation = item.generation;
+                    update.git = git.marks(self.allocator, self.io, self.path, item.path, bytes);
+                } else |err| {
+                    update.preview = .{ .failure = err };
+                    update.git_generation = item.generation;
+                    update.git = error.Unsupported;
+                }
             }
-            if (update.tree != null or update.preview != null or update.watch_failed) self.publish(update);
+            if (update.tree != null or update.preview != null or update.git != null or update.watch_failed) self.publish(update);
+            // Git is deliberately published separately so stale selections can be rejected by the host.
             if (self.takeSearchRequest()) |request| {
                 self.publishSearch(
                     text_search.findWithOptions(&model, request.query[0..request.len], &self.search_canceled, request.options),

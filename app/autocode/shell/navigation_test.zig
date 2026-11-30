@@ -212,14 +212,22 @@ test "search excerpt double-click selects or opens according to preferences" {
     app.navigation.query = .init(t.allocator);
     try app.navigation.query.?.setText("needle");
     app.navigation.search_revision = app.navigation.query.?.revision;
-    const hits: []const Result.Hit = &.{ .{ .path = "a.zig", .line = 0, .excerpt = "needle one" }, .{ .path = "b.zig", .line = 4, .excerpt = "needle two" } };
+    const hits: []const Result.Hit = &.{
+        .{ .path = "a.zig", .line = 0, .excerpt = "needle one" },
+        .{ .path = "b.zig", .line = 4, .excerpt = "needle two", .context = "before\nneedle two\nafter", .context_before = 1 },
+    };
     app.navigation.search = .{ .result = .{ .arena = .init(t.allocator), .hits = hits } };
     app.workspace.editor_settings.global[@backingInt(E.Id.excerpt_context_lines)] = .{ .number = 0 };
-    app.workspace.editor_settings.global[@backingInt(E.Id.expand_excerpt_lines)] = .{ .number = 0 };
+    app.workspace.editor_settings.global[@backingInt(E.Id.expand_excerpt_lines)] = .{ .number = 1 };
     var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 900, .h = 650 } });
     defer tester.deinit();
     const view = ui.View.init(&app, Shell.view);
     tester.frame(view);
+    try t.expect(!tester.has("before"));
+    try tester.click("Expand context");
+    try tester.expectText("before");
+    try tester.click("Collapse context");
+    try t.expect(!tester.has("before"));
     const p = (try tester.find("b.zig:5")).center();
     try tester.click("b.zig:5");
     for ([_]E.DoubleClick{ .select, .open }) |mode| {
