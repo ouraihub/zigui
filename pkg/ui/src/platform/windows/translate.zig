@@ -11,6 +11,8 @@ pub const Translator = struct {
     scale: f32 = 1,
     /// The high surrogate of a pair whose low half has not come yet.
     pending_high: ?u16 = null,
+    /// Workbench shortcuts use keydown; terminal Meta continues to use translated text.
+    alt_keydown: bool = false,
 
     /// Updates `in` for `msg`; true when it was an input message the frame should see.
     pub fn apply(
@@ -92,9 +94,10 @@ pub const Translator = struct {
                     'V' => input.Key.v,
                     'X' => input.Key.x,
                     'Z' => input.Key.z,
-                    'B', 'D', 'H'...'J', 'L'...'N', 'U', 'Y' => .character,
+                    'B', 'D', 'H'...'J', 'L'...'N', 'U', 'Y', '0'...'9' => .character,
                     else => return false,
-                } else if (mods.ctrl and mods.alt and !mods.alt_gr and (vk >= 'A' and vk <= 'Z'))
+                } else if (!mods.alt_gr and (mods.ctrl or (mods.alt and t.alt_keydown)) and
+                    std.ascii.isAlphanumeric(vk))
                     input.Key.character
                 else
                     return false;
@@ -266,6 +269,16 @@ test "Meta uses translated text without swallowing AltGr or the Windows system m
     try testing.expectEqual(@as(usize, 0), in.keys().len);
     try testing.expect(translator.apply(&in, w.WM_KEYDOWN, 'E', 0, .{ .ctrl = true, .alt = true }));
     try testing.expectEqual(@as(u21, 'e'), in.keys()[0].character);
+}
+
+test "modified alphanumeric shortcut keys use keydown without changing terminal Meta" {
+    var translator: Translator = .{ .alt_keydown = true };
+    var in: input.Input = .{};
+    try testing.expect(translator.apply(&in, w.WM_SYSKEYDOWN, 'X', 0, .{ .alt = true }));
+    try testing.expect(translator.apply(&in, w.WM_KEYDOWN, '1', 0, .{ .ctrl = true }));
+    try testing.expectEqual(@as(u21, 'x'), in.keys()[0].character);
+    try testing.expectEqual(@as(u21, '1'), in.keys()[1].character);
+    try testing.expect(!translator.apply(&in, w.WM_KEYDOWN, '1', 0, .{}));
 }
 
 test "right and middle buttons do not synthesize primary clicks" {

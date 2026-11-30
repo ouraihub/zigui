@@ -267,7 +267,28 @@ pub fn afterFrame(self: *Workbench) void {
             .appearance => |edit| saveAppearance(self, edit),
             .edit_appearance_json => applyAppearanceJson(self, false),
             .reload_appearance_json => applyAppearanceJson(self, true),
+            .open_keymap => {
+                page.open = false;
+                close(self);
+                self.shell.dispatchCommand(&self.window.ctx, .view_keymap);
+                self.shell.settings_menu.editing = true;
+                if (!self.terminal_fixture) self.window.activate();
+                wakeSettings(self);
+            },
+            .base_keymap => |preset| applyKeymap(self, .{ .preset = preset }),
+            .edit_keymap_settings => applyKeymap(self, .edit_settings),
+            .reload_keymap_settings => applyKeymap(self, .reload),
         }
+    }
+    const keymap = &self.shell.settings_menu.editor;
+    if (keymap.requested) |request| {
+        keymap.requested = null;
+        applyKeymap(self, .{ .shortcut = request });
+    } else if (keymap.file_requested or keymap.reload_requested) {
+        const action: KeymapAction = if (keymap.file_requested) .edit_keys else .reload;
+        keymap.file_requested = false;
+        keymap.reload_requested = false;
+        applyKeymap(self, action);
     }
     if (self.applied_theme_name) |name| {
         update_appearance = update_appearance or !std.mem.eql(u8, name, picker.effectiveName());
@@ -340,6 +361,52 @@ fn applyProfile(self: *Workbench, name: ?[]const u8) void {
     page.general_save_failed = false;
 }
 
+const KeymapAction = union(enum) {
+    preset: @import("autocode_settings_contract").BaseKeymap,
+    shortcut: @import("autocode_settings_contract").KeymapEdit,
+    edit_settings,
+    edit_keys,
+    reload,
+};
+
+fn applyKeymap(self: *Workbench, action: KeymapAction) void {
+    defer wakeSettings(self);
+    const page = &self.shell.preferences;
+    const menu = &self.shell.settings_menu;
+    if (applyKeymapChecked(self, action)) {
+        page.keymap_save_failed = false;
+        if (menu.keymap_open) menu.editor.status = if (action == .edit_keys) .idle else .saved;
+    } else |_| {
+        page.keymap_save_failed = true;
+        if (menu.keymap_open) menu.editor.status = .failed;
+        self.log.warn("app.keymap.settings_failed", .{ .code = base.Code.storage });
+    }
+}
+
+fn applyKeymapChecked(self: *Workbench, action: KeymapAction) !void {
+    const dir = self.config_dir orelse return error.ConfigUnavailable;
+    const profile = self.config.profiles.active;
+    switch (action) {
+        .preset => |preset| self.replaceConfig(try settings.Config.saveBaseKeymap(
+            self.allocator,
+            self.io,
+            dir,
+            preset,
+            profile,
+        )),
+        .shortcut => |edit| self.replaceConfig(try settings.Config.saveKeymap(
+            self.allocator,
+            self.io,
+            dir,
+            edit,
+            profile,
+        )),
+        .edit_settings => try editPreferenceFile(self, dir, "settings.json", "{}\n"),
+        .edit_keys => try editPreferenceFile(self, dir, "keymap.json", "[]\n"),
+        .reload => try applyTerminalSettingsChecked(self, .reload_terminal_json),
+    }
+}
+
 fn wakeSettings(self: *Workbench) void {
     self.window.waker().wake();
     if (self.settings_window) |window| if (!window.closed) window.waker().wake();
@@ -393,18 +460,28 @@ fn applyTerminalSettingsChecked(self: *Workbench, action: TerminalAction) !void 
             self.replaceConfig(next);
             self.shell.preferences.general_save_failed = false;
         },
-        .edit_terminal_json, .edit_settings_json => {
-            const file = dir.createFile(self.io, "settings.json", .{ .exclusive = true }) catch |err| switch (err) {
-                error.PathAlreadyExists => null,
-                else => return err,
-            };
-            if (file) |f| {
-                defer f.close(self.io);
-                try f.writeStreamingAll(self.io, if (action == .edit_terminal_json) "{\n  \"terminal\": {\n    \"env\": {}\n  }\n}\n" else "{}\n");
-            }
-            const filename = try dir.realPathFileAlloc(self.io, "settings.json", self.allocator);
-            defer self.allocator.free(filename);
-            try @import("platform/windows/links.zig").editSettings(self.allocator, filename);
-        },
+        .edit_terminal_json => try editPreferenceFile(self, dir, "settings.json", "{\n  \"terminal\": {\n    \"env\": {}\n  }\n}\n"),
+        .edit_settings_json => try editPreferenceFile(self, dir, "settings.json", "{}\n"),
     }
+}
+
+fn editPreferenceFile(self: *Workbench, dir: std.Io.Dir, name: []const u8, initial: []const u8) !void {
+    const file = dir.createFile(self.io, name, .{ .exclusive = true }) catch |err| switch (err) {
+        error.PathAlreadyExists => null,
+        else => return err,
+    };
+    if (file) |f| {
+        defer f.close(self.io);
+        try f.writeStreamingAll(self.io, initial);
+    }
+    const existing = try dir.openFile(self.io, name, .{
+        .allow_directory = false,
+        .follow_symlinks = false,
+        .resolve_beneath = true,
+    });
+    defer existing.close(self.io);
+    if ((try existing.stat(self.io)).kind != .file) return error.NotRegularFile;
+    const filename = try dir.realPathFileAlloc(self.io, name, self.allocator);
+    defer self.allocator.free(filename);
+    try @import("platform/windows/links.zig").editSettings(self.allocator, filename);
 }

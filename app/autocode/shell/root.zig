@@ -10,6 +10,7 @@ const dock = @import("dock.zig");
 const theme_picker = @import("theme_picker.zig");
 const settings_menu = @import("settings_menu.zig");
 const settings_page = @import("settings_page.zig");
+const settings = @import("autocode_settings_contract");
 const nav = @import("navigation.zig");
 const document_nav = @import("document_nav.zig");
 pub const WorkspaceSecurity = @import("workspace_security.zig");
@@ -25,15 +26,17 @@ pub const TerminalPane = @import("terminal_pane.zig").TerminalPane;
 pub const PreviewPosition = document_nav.Position;
 
 pub const Tab = central.Tab;
+pub const Command = app_menu.Command;
+pub const Shortcut = settings.Shortcut;
 
 const Panel = dock.Panel;
 const Sidebar = dock.Sidebar;
 const LeftDock = dock.LeftDock;
 const FocusDestination = enum { sidebar, center };
-const TerminalSettings = @import("autocode_settings_contract").Terminal;
+const TerminalSettings = settings.Terminal;
 
 pub const Shell = struct {
-    const General = @import("autocode_settings_contract").General;
+    const General = settings.General;
     pub const OpenKind = enum { file, folder, close_project, save_as };
 
     left: LeftDock = .{},
@@ -57,6 +60,8 @@ pub const Shell = struct {
     project_name: ?[]const u8 = null,
     security: WorkspaceSecurity.State = .{},
     menu: app_menu.Menu = .{},
+    text_field_focus: ui.Id = 0,
+    project_focus_toggle: bool = false,
     center: central.Center = .{},
     theme_picker: theme_picker.Picker = .{},
     icon_picker: theme_picker.Picker = .{ .kind = .icons, .configured_name = "" },
@@ -141,13 +146,18 @@ pub const Shell = struct {
         if (!s.workspace_open and !s.extensions_open and s.closeEmptyWindow()) c.request(.close);
     }
 
-    /// Releases central navigation history, owned by the caller's UI allocator.
+    /// Installs the host's borrowed keymap snapshot, independently of the viewer.
+    pub fn setKeymap(s: *Shell, bindings: []const settings.Binding) void {
+        s.menu.setKeymap(bindings);
+    }
+
     pub fn deinit(s: *Shell, gpa: std.mem.Allocator) void {
         s.center.deinit(gpa);
         s.workspace.deinit(gpa);
         s.theme_picker.deinit();
         s.icon_picker.deinit();
         s.extensions.deinit();
+        s.settings_menu.editor.deinit();
         s.preferences.deinit();
         s.navigation.deinit();
         s.document_nav.deinit();
@@ -208,18 +218,11 @@ pub const Shell = struct {
         )) |cmd| {
             s.dispatchMenu(c, cmd);
         }
-        if (s.menu.shortcut(&c.input, menu_was_open or s.menu.open or
-            s.center.split_menu or s.settingsOpen() or chat_menu_open or
-            c.keyboard_target != 0)) |cmd| s.dispatchMenu(c, cmd);
-        if (!menu_was_open and !s.menu.open and !s.center.split_menu and !s.settingsOpen() and !chat_menu_open and
-            (c.keyboard_target == 0 or c.keyboard_target != s.terminal_focus) and
-            c.input.preedit == null and c.input.ime_commit == null and c.input.keyPressed(.w, .{ .ctrl = true }))
-        {
-            s.closeActive(c);
-        }
-        if (!menu_was_open and !s.menu.open and !s.center.split_menu and !s.settingsOpen() and !chat_menu_open and
-            (c.keyboard_target == 0 or c.keyboard_target != s.terminal_focus) and c.input.preedit == null and c.input.ime_commit == null and
-            c.input.keyPressed(.s, .{ .ctrl = true, .shift = true })) s.dispatchMenu(c, .save_as);
+        const blocked = menu_was_open or s.menu.open or s.center.split_menu or settings_were_open or
+            s.settingsOpen() or chat_menu_open or c.keyboard_target != 0 or
+            (c.focus != 0 and c.focus == s.terminal_focus);
+        const text_field = c.focus != 0 and c.focus == s.text_field_focus;
+        if (s.menu.shortcut(c, blocked, text_field)) |cmd| s.dispatchMenu(c, cmd);
         ui.divider(c);
         const manage_anchor = dock.drawBody(s, c);
         ui.divider(c);
@@ -272,6 +275,13 @@ pub const Shell = struct {
             s.focus_request = .center;
             c.changed = true;
         }
+        s.text_field_focus = 0;
+        if (c.seen.get(c.focus)) |index| switch (c.node(index).semantic) {
+            .textbox => |field| if (!field.read_only) {
+                s.text_field_focus = c.focus;
+            },
+            else => {},
+        };
     }
 
     pub fn showPathDialog(s: *Shell, kind: OpenKind) void {
@@ -321,11 +331,11 @@ pub const Shell = struct {
     }
 
     /// Runs a menu command as either menu would; used by the release smoke test.
-    pub fn dispatchCommand(s: *Shell, c: *ui.Context, cmd: app_menu.Command) void {
+    pub fn dispatchCommand(s: *Shell, c: *ui.Context, cmd: Command) void {
         s.dispatchMenu(c, cmd);
     }
 
-    fn dispatchMenu(s: *Shell, c: *ui.Context, cmd: app_menu.Command) void {
+    fn dispatchMenu(s: *Shell, c: *ui.Context, cmd: Command) void {
         if (!nav.enabled(s).contains(cmd)) return;
         switch (cmd) {
             .quit, .close_window => c.request(.close),
@@ -345,10 +355,7 @@ pub const Shell = struct {
             .open_coding_partners => s.preferences.show(.partners),
             .open_model_services => s.preferences.show(.services),
             .open_extensions => s.showExtensions(),
-            .project_panel => {
-                s.center.zoomed = false;
-                s.showSidebar(.project);
-            },
+            .project_panel => s.project_focus_toggle = true,
             .go_back => s.center.step(s, false),
             .go_forward => s.center.step(s, true),
             .go_to_file => s.navigation.openFor(.files),
@@ -434,6 +441,19 @@ pub const Shell = struct {
     }
 
     pub fn updateFocus(s: *Shell, c: *ui.Context, sidebar: ?ui.Id, center: ?ui.Id) void {
+        if (s.project_focus_toggle) {
+            s.project_focus_toggle = false;
+            // Focus shortcuts leave the project tree open on return to the center.
+            if (s.left.active == .project and if (sidebar) |id| c.focusWithin(id) else false) {
+                s.focus_request = .center;
+            } else {
+                s.center.zoomed = false;
+                s.showSidebar(.project);
+                // The sidebar id drawn this frame may belong to another view.
+                c.changed = true;
+                return;
+            }
+        }
         if (s.focus_request) |destination| {
             s.focus_request = null;
             const target = if (destination == .sidebar)
@@ -442,19 +462,6 @@ pub const Shell = struct {
                 center;
             c.setFocus(target orelse 0);
         }
-
-        // Focus shortcuts leave the sidebar open; clicking its active icon closes it.
-        if (s.menu.open or s.center.split_menu or s.settingsOpen() or c.keyboard_target != 0 or
-            c.input.preedit != null or
-            !c.input.keyPressed(.e, .{ .ctrl = true, .shift = true })) return;
-        const in_sidebar = if (sidebar) |id| c.focusWithin(id) else false;
-        if (s.left.active == .project and in_sidebar) {
-            s.focus_request = .center;
-        } else {
-            s.center.zoomed = false;
-            s.showSidebar(.project);
-        }
-        c.changed = true;
     }
 };
 

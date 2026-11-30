@@ -1,57 +1,141 @@
 //! Application menu state and command presentation. The shell owns command execution.
+const std = @import("std");
 const ui = @import("zigui_ui");
 const i18n = @import("autocode_i18n");
+const settings = @import("autocode_settings_contract");
+const Shortcut = settings.Shortcut;
 
 const catalog = @import("menu_catalog.zig");
 pub const Command = catalog.Command;
-pub const Commands = @import("std").EnumSet(Command);
+pub const Commands = std.EnumSet(Command);
 const Group = catalog.Group;
-const groups = @import("std").enums.values(Group);
+const groups = std.enums.values(Group);
 
 pub const Menu = struct {
     open: bool = false,
     group: Group = .app,
     closed_focus: ui.Id = 0,
     pointer: ui.Point = .{ .x = -1, .y = -1 },
-    chord: bool = false,
+    bindings: []const settings.Binding = settings.default_keymap,
+    pending: ?struct { key: ui.input.KeyEvent, focus: ui.Id, deadline: u64 } = null,
 
-    /// Dispatches only connected shortcuts; Ctrl+K is consumed by the next input.
-    pub fn shortcut(self: *Menu, input: *const ui.input.Input, blocked: bool) ?Command {
-        if (blocked or input.preedit != null or input.ime_commit != null or input.pressed) {
-            self.chord = false;
+    /// Replaces the borrowed effective snapshot, including when every shortcut was removed.
+    pub fn setKeymap(self: *Menu, bindings: []const settings.Binding) void {
+        self.bindings = bindings;
+        self.pending = null;
+    }
+
+    pub fn shortcut(self: *Menu, c: *ui.Context, blocked: bool, text_field: bool) ?Command {
+        const input = &c.input;
+        if (blocked or input.preedit != null or input.ime_commit != null or
+            input.pressed or input.released or input.secondary_pressed != null or input.text().len != 0)
+        {
+            self.pending = null;
             return null;
         }
-        for (input.keys()) |event| {
-            const prefix = self.chord;
-            self.chord = false;
-            if (event.mods == (ui.input.Mods{ .alt = true })) switch (event.key) {
-                .left => return .go_back,
-                .right => return .go_forward,
-                else => {},
-            };
-            if (event.key == .f1 and event.mods == (ui.input.Mods{})) return .command_palette;
-            if (event.mods == (ui.input.Mods{ .ctrl = true })) switch (event.key) {
-                .k => self.chord = true,
-                .o => return if (prefix) .open_folder else .open_file,
-                .s => if (prefix) return .view_keymap,
-                .t => if (prefix) return .select_theme,
-                .comma => return .open_settings,
-                .e, .p => if (!prefix) return .go_to_file,
-                .f => if (!prefix) return .find_document,
-                .g => if (!prefix) return .go_to_line,
-                .q => return .quit,
-                .r => if (!prefix) return .open_recent,
-                else => {},
-            } else if (event.mods == (ui.input.Mods{ .ctrl = true, .shift = true })) switch (event.key) {
-                .x => return .open_extensions,
-                .p => return .command_palette,
-                .f => return .find_project,
-                .w => return .close_window,
-                else => {},
-            };
+        if (self.pending) |pending| {
+            if (pending.focus != c.focus or c.time_ms >= pending.deadline) self.pending = null;
         }
-        if (input.text().len != 0) self.chord = false;
+        var index: usize = 0;
+        while (index < input.keys_len) {
+            const event = input.keys_buf[index];
+            const prefix = self.pending;
+            self.pending = null;
+            if (event.mods.alt_gr or (text_field and fieldOwns(event))) {
+                index += 1;
+                continue;
+            }
+            if (prefix) |pending| {
+                if (self.lookup(.{ .strokes = .{ pending.key, event }, .len = 2 })) |binding| {
+                    if (commandFor(binding)) |command| {
+                        consume(input, index);
+                        return command;
+                    }
+                    // An inert exact match must not invoke a separate single-stroke command.
+                    index += 1;
+                    continue;
+                }
+            }
+            if (self.lookup(.{ .strokes = .{ event, .{ .key = .character } }, .len = 1 })) |binding| {
+                if (commandFor(binding)) |command| {
+                    consume(input, index);
+                    return command;
+                }
+            } else if (self.hasPrefix(event, text_field)) {
+                self.pending = .{ .key = event, .focus = c.focus, .deadline = c.time_ms +| 1500 };
+                consume(input, index);
+                continue;
+            }
+            index += 1;
+        }
         return null;
+    }
+
+    fn consume(input: *ui.input.Input, i: usize) void {
+        input.keys_len -= 1;
+        std.mem.copyForwards(ui.input.KeyEvent, input.keys_buf[i..input.keys_len], input.keys_buf[i + 1 ..][0 .. input.keys_len - i]);
+    }
+
+    fn lookup(self: *const Menu, keys: Shortcut) ?settings.Binding {
+        // Snapshots are in last-definition order; both supported contexts apply here.
+        var i = self.bindings.len;
+        while (i > 0) {
+            i -= 1;
+            const binding = self.bindings[i];
+            const parsed = bindingShortcut(binding) orelse continue;
+            if (parsed.len == keys.len and Shortcut.matches(parsed.strokes[0], keys.strokes[0]) and
+                (keys.len == 1 or Shortcut.matches(parsed.strokes[1], keys.strokes[1]))) return binding;
+        }
+        return null;
+    }
+
+    fn hasPrefix(self: *const Menu, key: ui.input.KeyEvent, text_field: bool) bool {
+        for (self.bindings) |binding| {
+            if (commandFor(binding) == null) continue;
+            const keys = bindingShortcut(binding) orelse continue;
+            if (keys.len == 2 and Shortcut.matches(keys.strokes[0], key) and
+                (!text_field or !fieldOwns(keys.strokes[1])) and commandFor(self.lookup(keys).?) != null)
+                return true;
+        }
+        return false;
+    }
+
+    fn bindingShortcut(binding: settings.Binding) ?Shortcut {
+        if (binding.context.len != 0 and !std.mem.eql(u8, binding.context, "Workspace")) return null;
+        return Shortcut.parse(binding.keystrokes);
+    }
+
+    fn commandFor(binding: settings.Binding) ?Command {
+        return if (binding.action.input == null) Command.fromKeymapAction(binding.action.name) else null;
+    }
+
+    /// Ordinary text fields do not claim the entire keyboard. Leave their own edit
+    /// keys alone but allow workbench commands (including Close Active and Save As).
+    fn fieldOwns(event: ui.input.KeyEvent) bool {
+        if (event.mods.alt or event.mods.super) return false;
+        return switch (event.key) {
+            .enter, .left, .right, .up, .down, .home, .end, .backspace, .delete => true,
+            .a, .c, .v => event.mods.ctrl,
+            .x, .z => event.mods.ctrl and !event.mods.shift,
+            .character => if (event.mods.ctrl) switch (event.character) {
+                'a', 'A', 'c', 'C', 'v', 'V' => true,
+                'x', 'X', 'z', 'Z' => !event.mods.shift,
+                else => false,
+            } else true,
+            else => false,
+        };
+    }
+
+    fn shortcutText(self: *const Menu, item: catalog.Item) []const u8 {
+        const command = item.action orelse return item.shortcut;
+        for (self.bindings) |binding| {
+            if (commandFor(binding) != command) continue;
+            const keys = bindingShortcut(binding) orelse continue;
+            if (commandFor(self.lookup(keys).?) != command) continue;
+            if (keys.len == 2 and self.lookup(.{ .strokes = keys.strokes, .len = 1 }) != null) continue;
+            return binding.keystrokes;
+        }
+        return "";
     }
 
     /// Draws the caption and dropdown. Only an invoked menu item returns a command.
@@ -155,7 +239,8 @@ pub const Menu = struct {
             } else {
                 content_h += row_height;
                 const name_w = c.text.width(item.title(locale), .{ .size = font });
-                const keys_w = if (item.shortcut.len == 0) 0 else c.text.width(item.shortcut, .{ .size = font });
+                const label = self.shortcutText(item);
+                const keys_w = if (label.len == 0) 0 else c.text.width(label, .{ .size = font });
                 width = @max(width, name_w + keys_w + 5 * m.gap + 2 * m.inset + m.icon_size);
             }
         }
@@ -214,9 +299,10 @@ pub const Menu = struct {
                 .color = if (enabled) th.text else th.muted,
             });
             if (!enabled) c.node(c.node(row.index).first_child).name = null;
-            if (item.shortcut.len != 0) {
+            const label = self.shortcutText(item);
+            if (label.len != 0) {
                 ui.spacer(c);
-                ui.text(c, item.shortcut, .{ .size = font, .color = th.muted });
+                ui.text(c, label, .{ .size = font, .color = th.muted });
             }
         }
         if (count == 0 or visible_h == 0) {

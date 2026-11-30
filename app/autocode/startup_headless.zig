@@ -45,6 +45,18 @@ pub fn run(
             try clickWindow(window, app.shell.locale.text(.terminal));
             return captureFrame(app, window, options.capture.?);
         },
+        .keymap_settings => {
+            app.shell.preferences.show(.keymap);
+            try settings_window.open(app, false, .{ .w = 897, .h = 712 });
+            const child = app.settings_window.?;
+            try captureFrame(app, child, options.capture.?);
+            const zh = app.shell.locale == .zh_cn;
+            try clickWindow(child, if (zh) "打开键位映射" else "Open Keymap");
+            window.frame();
+            if (app.settings_window != null or !app.shell.settings_menu.editing or
+                !app.shell.settings_menu.keymap_open) return error.KeymapEditorMissing;
+            return;
+        },
         .terminal_settings, .general_settings, .appearance_settings => |page| {
             const terminal = page == .terminal_settings;
             const appearance = page == .appearance_settings;

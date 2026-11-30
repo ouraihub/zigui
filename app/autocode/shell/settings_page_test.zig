@@ -406,3 +406,31 @@ test "appearance rows align controls and save the requested theme and editor val
     try tester.click("Edit in settings.json: Wrap guides");
     try t.expect(page.requested.? == .edit_appearance_json);
 }
+
+test "keymap aligns both controls and requests a base scheme or the editor" {
+    const t = std.testing;
+    const View = struct {
+        fn draw(page: *Page, c: *ui.Context) void {
+            page.drawWindow(c, .en, .configured, settings.light_theme_name);
+        }
+    };
+    var page: Page = .{};
+    defer page.deinit();
+    page.show(.keymap);
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 897, .h = 712 } });
+    defer tester.deinit();
+    tester.frame(ui.View.init(&page, View.draw));
+    const open = try tester.find("Open Keymap");
+    const base = try tester.find("Base Keymap");
+    try t.expectApproxEqAbs(@as(f32, 28), open.h, 0.5);
+    try t.expectApproxEqAbs(@as(f32, 865), open.x + open.w, 0.5);
+    try t.expectApproxEqAbs(open.x + open.w, base.x + base.w, 0.5);
+    try t.expectApproxEqAbs(@as(f32, 123), base.y - open.y, 1);
+    try tester.click("Base Keymap");
+    tester.key(.up, .{});
+    tester.key(.enter, .{});
+    try t.expectEqual(.none, page.requested.?.base_keymap);
+    try t.expectEqual(.autocode, page.base_keymap);
+    try tester.click("Open Keymap");
+    try t.expect(page.requested.? == .open_keymap);
+}

@@ -479,6 +479,8 @@ pub const Window = struct {
     }
 
     fn inputMessage(self: *Window, msg: u32, wp: w.WPARAM, lp: w.LPARAM) ?w.LRESULT {
+        const c = &self.ctx;
+        self.translator.alt_keydown = c.focus == 0 or c.focus != c.meta_owner;
         if (!self.translator.apply(&self.ctx.input, msg, wp, lp, currentMods())) return null;
         self.frame();
         return 0;

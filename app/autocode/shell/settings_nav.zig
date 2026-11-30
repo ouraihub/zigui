@@ -54,6 +54,8 @@ pub const Content = enum {
     guides,
     theme,
     keymap,
+    keybindings,
+    base_keymap,
     agent_chat,
     partners,
     services,
@@ -102,8 +104,8 @@ const categories = std.EnumArray(Section, Category).init(.{
         .{ .title = title("Guides", "参考线"), .content = .guides, .terms = title("wrap guides rulers", "换行参考线 垂直标尺") },
     } },
     .keymap = .{ .title = title("Keymap", "键位映射"), .content = .keymap, .topics = &.{
-        .{ .title = title("Keybindings", "快捷键"), .content = .keymap },
-        topic("Base Keymap", "基础键位映射"),
+        .{ .title = title("Keybindings", "快捷键"), .content = .keybindings },
+        .{ .title = title("Base Keymap", "基础键位映射"), .content = .base_keymap },
     } },
     .editor = .{ .title = title("Editor", "编辑器"), .topics = &.{
         topic("Auto Save", "自动保存"),

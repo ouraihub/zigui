@@ -1,12 +1,16 @@
-//! Management menu and read-only keymap view. The shell dispatches menu commands.
+//! Management menu and workbench shortcut editor.
 const ui = @import("zigui_ui");
 const i18n = @import("autocode_i18n");
 const Command = @import("app_menu.zig").Command;
 const Binding = @import("autocode_settings_contract").Binding;
+const Editor = @import("keymap_editor.zig").Editor;
+const tr = @import("settings_content.zig").localized;
 
 pub const Menu = struct {
     open: bool = false,
     keymap_open: bool = false,
+    editor: Editor = .{},
+    editing: bool = false,
     /// Borrowed immutable startup bindings. The config must outlive the shell view.
     bindings: []const Binding = &.{},
 
@@ -37,7 +41,7 @@ pub const Menu = struct {
         return null;
     }
 
-    /// Displays the merged snapshot, without evaluating contexts or dispatching bindings.
+    /// Shows the active keymap and lets the user edit workbench shortcuts.
     pub fn drawKeymap(self: *Menu, c: *ui.Context, locale: i18n.Locale) void {
         const m = c.theme.controls;
         const row_h = buttonHeight(c);
@@ -45,13 +49,24 @@ pub const Menu = struct {
         const dialog = ui.dialog(c, "keymap-viewer", &self.keymap_open, .{
             .w = 720,
             .h = panel_h,
-        }) orelse return;
+        }) orelse {
+            if (!self.keymap_open) {
+                self.editor.deinit();
+                self.editing = false;
+            }
+            return;
+        };
         defer dialog.end();
+        dialog.setName(locale.text(.keymap_title));
         {
             const heading = ui.div(c).row().wFull().h(row_h).shrink(0).gap(m.gap).itemsCenter();
             defer heading.end();
             ui.text(c, locale.text(.keymap_title), .{ .weight = .semibold, .truncate = true });
             ui.spacer(c);
+            if (ui.button(c, if (self.editing) tr(locale, "Bindings", "绑定列表") else tr(locale, "Edit shortcuts", "编辑快捷键"), .{ .key = "toggle-editor", .truncate = true }).clicked) {
+                self.editing = !self.editing;
+                c.changed = true;
+            }
             if (ui.button(c, locale.text(.keymap_close), .{
                 .key = "close",
                 .truncate = true,
@@ -61,6 +76,18 @@ pub const Menu = struct {
             }
         }
         if (c.focus == 0) c.setFocus(c.preferredFocusWithin(dialog.panel.id()) orelse 0);
+        if (self.editing) {
+            const form = ui.div(c).wFull().h(0).grow(1).scrollY().gap(m.gap);
+            defer form.end();
+            self.editor.draw(c, locale, self.bindings);
+            const files = ui.div(c).row().wFull().gap(m.gap).scrollX();
+            defer files.end();
+            if (ui.button(c, tr(locale, "Edit keymap.json", "编辑 keymap.json"), .{ .key = "json", .truncate = true }).clicked)
+                self.editor.file_requested = true;
+            if (ui.button(c, tr(locale, "Reload keybindings", "重新加载快捷键"), .{ .key = "reload", .truncate = true }).clicked)
+                self.editor.reload_requested = true;
+            return;
+        }
         if (self.bindings.len == 0) {
             ui.text(c, locale.text(.keymap_empty), .{ .color = c.theme.muted, .wrap = true });
             return;
@@ -69,7 +96,7 @@ pub const Menu = struct {
         {
             const note = ui.div(c).wFull().h(note_h).shrink(0).clip();
             defer note.end();
-            ui.text(c, locale.text(.keymap_read_only), .{ .color = c.theme.muted, .wrap = true });
+            ui.text(c, tr(locale, "Loaded bindings. Only supported workbench commands and contexts run here.", "已加载的绑定。仅支持的工作台命令和上下文会生效。"), .{ .color = c.theme.muted, .wrap = true });
         }
         row(c, row_h, .{
             locale.text(.keymap_keys),
@@ -102,7 +129,7 @@ pub const Menu = struct {
 };
 
 fn buttonHeight(c: *ui.Context) f32 {
-    return c.text.lineHeight(.{ .size = c.theme.font_size }) + 2 * c.theme.controls.button_pad_y;
+    return c.text.lineHeight(c.theme.textStyle(.{})) + 2 * c.theme.controls.button_pad_y;
 }
 
 fn row(c: *ui.Context, height: f32, columns: [3][]const u8, header: bool) void {

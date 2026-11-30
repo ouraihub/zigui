@@ -1,4 +1,5 @@
 //! Windows menu ordering from Rust Autocode's app_menus.rs and default-windows.json.
+const std = @import("std");
 const i18n = @import("autocode_i18n");
 pub const Command = enum {
     quit,
@@ -30,6 +31,63 @@ pub const Command = enum {
     copy_relative_path,
     open_coding_partners,
     open_model_services,
+
+    /// Stable action names used by persisted global/workspace keymaps.
+    pub fn keymapAction(command: Command) []const u8 {
+        return switch (command) {
+            .quit => "workspace::Quit",
+            .open_file => "workspace::Open",
+            .open_folder => "workspace::OpenFolder",
+            .close_editor => "pane::CloseActiveItem",
+            .close_project => "workspace::CloseProject",
+            .save_as => "workspace::SaveAs",
+            .close_window => "workspace::CloseWindow",
+            .sidebar => "workspace::ToggleLeftDock",
+            .terminal => "terminal_panel::ToggleFocus",
+            .minimize => "window::Minimize",
+            .maximize_restore => "window::ToggleMaximize",
+            .select_theme => "theme_selector::Toggle",
+            .select_icon_theme => "icon_theme_selector::Toggle",
+            .view_keymap => "command_palette::OpenKeymap",
+            .open_settings => "workspace::OpenSettings",
+            .open_extensions => "extensions::Open",
+            .go_back => "workspace::GoBack",
+            .go_forward => "workspace::GoForward",
+            .command_palette => "command_palette::Toggle",
+            .go_to_file => "workspace::OpenFile",
+            .go_to_line => "editor::GoToLine",
+            .find_document => "buffer_search::Deploy",
+            .find_project => "project_search::Deploy",
+            .project_panel => "project_panel::ToggleFocus",
+            .open_recent => "workspace::OpenRecent",
+            .reveal_file => "project_panel::RevealInProjectPanel",
+            .copy_relative_path => "workspace::CopyRelativePath",
+            .open_coding_partners => "assistant::Open",
+            .open_model_services => "model_selector::Open",
+        };
+    }
+
+    /// Resolves only the shell-owned action vocabulary. Unknown or parameterized
+    /// actions intentionally remain inert at this trust boundary.
+    pub fn fromKeymapAction(name: []const u8) ?Command {
+        const aliases = [_]struct { []const u8, Command }{
+            .{ "file_finder::Toggle", .go_to_file },
+            .{ "autocode::Quit", .quit },
+            .{ "workspace::OpenFiles", .open_file },
+            .{ "autocode::OpenSettings", .open_settings },
+            .{ "zed::OpenSettings", .open_settings },
+            .{ "autocode::OpenKeymap", .view_keymap },
+            .{ "zed::OpenKeymap", .view_keymap },
+            .{ "go_to_line::Toggle", .go_to_line },
+            .{ "projects::OpenRecent", .open_recent },
+            .{ "terminal_panel::Toggle", .terminal },
+        };
+        for (aliases) |alias| if (std.mem.eql(u8, name, alias[0])) return alias[1];
+        for (std.enums.values(Command)) |command| {
+            if (std.mem.eql(u8, name, command.keymapAction())) return command;
+        }
+        return null;
+    }
 
     pub fn label(command: Command) i18n.Message {
         return switch (command) {

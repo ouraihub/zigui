@@ -12,6 +12,52 @@ const Binding = contract.Binding;
 
 /// Shape errors in known keymap fields, or allocation failure.
 pub const Error = Allocator.Error || error{InvalidKeymap};
+/// Applies the native portion of a reference scheme. Context predicates and parameterized
+/// actions are deliberately omitted: native dispatch cannot safely evaluate or execute them.
+pub fn applyPreset(arena: Allocator, merge: *Merge, preset: contract.BaseKeymap) Error!void {
+    if (preset == .none) return;
+    for (contract.default_keymap) |binding| {
+        const keys = try normalizeKeys(arena, binding.keystrokes);
+        const key: Identity = .{ .context = binding.context, .keystrokes = keys };
+        try merge.indices.put(arena, key, merge.entries.items.len);
+        try merge.entries.append(arena, .{ .context = binding.context, .keystrokes = keys, .action = binding.action, .use_key_equivalents = binding.use_key_equivalents });
+    }
+    if (preset == .autocode or preset == .cursor) return;
+    const source = switch (preset) {
+        .vscode => vscode_overlay,
+        .jetbrains => jetbrains_overlay,
+        .sublime_text => sublime_overlay,
+        .atom => atom_overlay,
+        .textmate => textmate_overlay,
+        .emacs => emacs_overlay,
+        .autocode, .cursor, .none => unreachable,
+    };
+    const overlay = json.parse(arena, arena, source) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InvalidJson => unreachable, // Constant sources below.
+    };
+    try merge.apply(arena, overlay);
+}
+
+// Executable Workspace/global entries of assets/keymaps/linux/*.json (Windows uses the
+// Linux overlays). VSCode and TextMate match the default.
+const vscode_overlay = "[]";
+const jetbrains_overlay =
+    \\[{"bindings":{"ctrl-alt-s":"autocode::OpenSettings"}},
+    \\ {"context":"Workspace","bindings":{"ctrl-e":"file_finder::Toggle","ctrl-shift-n":"file_finder::Toggle",
+    \\  "ctrl-alt-n":"file_finder::Toggle","ctrl-shift-a":"command_palette::Toggle","alt-1":"project_panel::ToggleFocus"}}]
+;
+const sublime_overlay =
+    \\[{"context":"Workspace","bindings":{"ctrl-k ctrl-b":"workspace::ToggleLeftDock"}}]
+;
+const atom_overlay =
+    \\[{"context":"Workspace","bindings":{"ctrl-k ctrl-b":"workspace::ToggleLeftDock","ctrl-t":"file_finder::Toggle"}}]
+;
+const textmate_overlay = "[]";
+const emacs_overlay =
+    \\[{"context":"Workspace","bindings":{"alt-x":"command_palette::Toggle","ctrl-x ctrl-c":"autocode::Quit",
+    \\  "ctrl-x ctrl-f":"file_finder::Toggle","ctrl-x ctrl-w":"workspace::SaveAs"}}]
+;
 
 const Identity = struct {
     context: []const u8,

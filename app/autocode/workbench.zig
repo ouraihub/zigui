@@ -443,8 +443,8 @@ pub const Workbench = struct {
         self.language.reset(&self.shell.workspace.lsp, self.allocator);
         const picker = &self.shell.theme_picker;
         const old = self.config;
-        self.shell.settings_menu.bindings = next.keymap();
-        self.shell.preferences.keymap_bindings = next.keymap();
+        self.shell.setKeymap(next.keymap());
+        self.shell.preferences.base_keymap = next.base_keymap;
         picker.catalog = next.themeCatalog();
         picker.rebindChoice();
         picker.preview = null;

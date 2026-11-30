@@ -1,0 +1,72 @@
+//! Hidden-window integration of the keymap editor and command dispatch.
+const std = @import("std");
+const ui = @import("zigui_ui");
+const Config = @import("autocode_settings").Config;
+const Workbench = @import("workbench.zig").Workbench;
+const settings_window = @import("settings_window.zig");
+const click = @import("startup_smoke.zig").clickWindow;
+
+/// Hovers for one frame before pressing, as a real pointer does; the dialog's
+/// close button only arms once it is hot.
+fn hoverClick(window: *ui.platform.Window, label: []const u8) !void {
+    const node = for (window.ctx.nodes.items) |n| {
+        if (n.interactive and std.mem.eql(u8, n.name orelse continue, label)) break n;
+    } else return error.SettingsControlMissing;
+    window.ctx.input.pointer = node.rect.center();
+    window.frame();
+    try click(window, label);
+}
+
+test "keymap settings hands off to the editor and saved shortcuts dispatch without restarting" {
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var config = try Config.load(t.allocator, t.io, tmp.dir);
+    defer config.deinit();
+    var text = try ui.FakeText.init(t.allocator);
+    defer text.deinit();
+    var window: ui.platform.Window = undefined;
+    var app: Workbench = .{
+        .allocator = t.allocator,
+        .config = &config,
+        .config_dir = tmp.dir,
+        .window = &window,
+        .log = .disabled,
+        .io = t.io,
+        .terminal_fixture = true,
+        .locale_override = .en,
+        .shell = .{ .locale = .en },
+    };
+    app.shell.setKeymap(config.keymap());
+    try window.init(t.allocator, text.system(), ui.View.init(&app.shell, @TypeOf(app.shell).view), .{
+        .size = .{ .w = 900, .h = 650 },
+        .visible = false,
+        .gpu = null,
+        .frame_hooks = .{ .ptr = &app, .before = Workbench.beforeFrame, .after = Workbench.afterFrame },
+    });
+    defer window.deinit();
+    defer app.deinit();
+    app.shell.preferences.show(.keymap);
+    try settings_window.open(&app, false, null);
+    try click(app.settings_window.?, "Open Keymap");
+    window.frame(); // Apply the detached settings intent and close that window.
+    try t.expect(app.settings_window == null);
+    window.frame();
+    try click(&window, "Shortcut sequence");
+    window.ctx.input.pushText("ctrl-alt-p");
+    window.frame();
+    try click(&window, "Add shortcut");
+    try t.expect(app.shell.settings_menu.editor.status == .saved);
+    try hoverClick(&window, "Close keymap");
+    try t.expect(!app.shell.settings_menu.keymap_open);
+    window.ctx.input.pushKey(.{ .key = .character, .character = 'p', .mods = .{ .ctrl = true, .alt = true } });
+    window.frame();
+    try t.expect(app.shell.navigation.open);
+
+    // The saved override survives a fresh load from disk.
+    var reloaded = try Config.load(t.allocator, t.io, tmp.dir);
+    defer reloaded.deinit();
+    const last = reloaded.keymap()[reloaded.keymap().len - 1];
+    try t.expectEqualStrings("ctrl-alt-p", last.keystrokes);
+    try t.expectEqualStrings("command_palette::Toggle", last.action.name);
+}

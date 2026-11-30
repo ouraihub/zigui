@@ -3,6 +3,7 @@ const std = @import("std");
 const settings = @import("root.zig");
 const t = std.testing;
 const gpa = t.allocator;
+const defaults = @import("autocode_settings_contract").default_keymap.len;
 
 const initial_settings =
     \\// autocode settings
@@ -31,14 +32,14 @@ test "isolated directory defaults and optional files" {
     try t.expectEqual(absent.projectUi(.light), empty.projectUi(.light));
     try t.expectEqual(@as(f32, 16), empty.projectUi(.light).theme.font_size);
     try t.expectEqual(@as(f32, 15), empty.projectUi(.dark).buffer_font_size);
-    try t.expectEqual(@as(usize, 0), empty.keymap().len);
+    try t.expectEqual(defaults, empty.keymap().len);
 
     try tmp.dir.writeFile(t.io, .{ .sub_path = "settings.json", .data = initial_settings });
     try tmp.dir.writeFile(t.io, .{ .sub_path = "keymap.json", .data = initial_keymap });
     var initial = try settings.Config.load(gpa, t.io, tmp.dir);
     defer initial.deinit();
     try t.expectEqual(empty.projectUi(.dark), initial.projectUi(.dark));
-    try t.expectEqual(@as(usize, 0), initial.keymap().len);
+    try t.expectEqual(defaults, initial.keymap().len);
 
     try tmp.dir.writeFile(t.io, .{ .sub_path = "theme.json", .data =
         \\{"themes":[{"name":"autocode Dark", "appearance":"dark",
@@ -125,7 +126,7 @@ test "static theme and unavailable name fallback" {
 test "context-local removal, rebind, action input and latest definition order" {
     var cfg = try settings.Config.fromLayers(gpa, layers);
     defer cfg.deinit();
-    const bindings = cfg.keymap();
+    const bindings = cfg.keymap()[defaults..];
     try t.expectEqual(@as(usize, 4), bindings.len);
     try t.expectEqualStrings("", bindings[0].context);
     try t.expectEqualStrings("global::A", bindings[0].action.name);
@@ -240,7 +241,7 @@ test "invalid LSP settings do not publish a config snapshot" {
 fn construct(allocator: std.mem.Allocator) !void {
     var cfg = try settings.Config.fromLayers(allocator, layers);
     defer cfg.deinit();
-    try t.expectEqual(@as(usize, 4), cfg.keymap().len);
+    try t.expectEqual(defaults + 4, cfg.keymap().len);
 }
 
 test "partial config construction releases memory on allocation failure" {

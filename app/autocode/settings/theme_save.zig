@@ -202,6 +202,38 @@ pub fn patchAppearance(arena: Allocator, source: []const u8, change: contract.Ap
     return patchMember(arena, source, normalized, path, encoded);
 }
 
+/// Appends a user-scoped global override while retaining existing JSONC bytes.
+pub fn patchKeymap(arena: Allocator, source: []const u8, edit: contract.KeymapEdit) (json.Error || error{InvalidKeymap})![]const u8 {
+    const normalized = try json.normalize(arena, source);
+    const root = try json.parseNormalized(arena, normalized);
+    if (root != .array) return error.InvalidKeymap;
+    var end: ?usize = null;
+    var i = normalized.len;
+    while (i > 0) {
+        i -= 1;
+        if (normalized[i] == ']') {
+            end = i;
+            break;
+        }
+    }
+    const at = end orelse return error.InvalidKeymap;
+    const key = try std.json.Stringify.valueAlloc(arena, edit.keys, .{});
+    const value = if (edit.action) |action| try std.json.Stringify.valueAlloc(arena, action, .{}) else "null";
+    const item = try std.mem.concat(arena, u8, &.{ "{\"bindings\":{", key, ":", value, "}}" });
+    const workspace = if (edit.action == null) try std.mem.concat(arena, u8, &.{ ", {\"context\":\"Workspace\",\"bindings\":{", key, ":null}}" }) else "";
+    const comma = if (root.array.items.len == 0) "" else ",";
+    return std.mem.concat(arena, u8, &.{ source[0..at], comma, item, workspace, source[at..] });
+}
+
+/// Stores the selected base scheme outside profile definitions.
+pub fn patchBaseKeymap(arena: Allocator, source: []const u8, preset: contract.BaseKeymap) (json.Error || error{InvalidSettings})![]const u8 {
+    const normalized = try json.normalize(arena, source);
+    const root = try json.parseNormalized(arena, normalized);
+    if (root != .object) return error.InvalidSettings;
+    const value = try std.json.Stringify.valueAlloc(arena, preset.name(), .{});
+    return patchMember(arena, source, normalized, &.{"base_keymap"}, value);
+}
+
 fn patchMember(arena: Allocator, source: []const u8, normalized: []const u8, path: []const []const u8, value: []const u8) (json.Error || error{InvalidSettings})![]const u8 {
     const found = try fields(arena, normalized, .{ path[0], "" });
     if (found.values[0]) |span| {

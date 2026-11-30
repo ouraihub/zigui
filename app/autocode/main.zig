@@ -30,6 +30,7 @@ test {
     _ = @import("terminal_host.zig");
     _ = @import("workspace_editor.zig");
     _ = @import("workspace_trust.zig");
+    _ = @import("keymap_host_test.zig");
 }
 
 pub fn main(init: std.process.Init) !void {
@@ -124,8 +125,8 @@ pub fn main(init: std.process.Init) !void {
     };
     app.extensions = &extension_host;
     extension_host.refresh(&app.shell.extensions, app.shell.locale);
-    app.shell.settings_menu.bindings = config.keymap();
-    app.shell.preferences.keymap_bindings = config.keymap();
+    app.shell.setKeymap(config.keymap());
+    app.shell.preferences.base_keymap = config.base_keymap;
     const startup_theme = config.configuredThemeName(system);
     app.shell.theme_picker.catalog = config.themeCatalog();
     app.shell.theme_picker.configured_name = startup_theme;

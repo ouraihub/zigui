@@ -153,6 +153,43 @@ pub const General = struct {
     auto_update: bool = true,
 };
 
+/// Windows base shortcut scheme. JSON names match the reference, except Zed is displayed
+/// and saved as autocode; both spellings load.
+pub const BaseKeymap = enum {
+    autocode,
+    vscode,
+    jetbrains,
+    sublime_text,
+    atom,
+    textmate,
+    emacs,
+    cursor,
+    none,
+
+    pub const names = [_][]const u8{
+        "autocode", "VSCode", "JetBrains", "Sublime Text", "Atom", "TextMate", "Emacs",
+        "Cursor",   "None",
+    };
+
+    pub fn name(self: BaseKeymap) []const u8 {
+        return names[@backingInt(self)];
+    }
+
+    pub fn parse(value: []const u8) ?BaseKeymap {
+        if (std.ascii.eqlIgnoreCase(value, "Zed")) return .autocode;
+        if (std.ascii.eqlIgnoreCase(value, "SublimeText")) return .sublime_text;
+        for (names, 0..) |label, i| {
+            if (std.ascii.eqlIgnoreCase(value, label)) return @fromBackingInt(@intCast(i));
+        }
+        return null;
+    }
+};
+
+/// A single workspace-wide override. Null unbinds this shortcut.
+pub const KeymapEdit = struct { keys: []const u8, action: ?[]const u8 };
+
+pub const Shortcut = @import("shortcut.zig");
+
 /// An action identifier and its optional, borrowed read-only JSON input.
 pub const Action = struct {
     name: []const u8,
@@ -166,6 +203,40 @@ pub const Binding = struct {
     action: Action,
     use_key_equivalents: bool,
 };
+
+/// Default workbench shortcuts shared by startup, settings storage, and the shell.
+pub const default_keymap: []const Binding = &.{
+    defaultBinding("ctrl-,", "workspace::OpenSettings"),
+    defaultBinding("ctrl-k ctrl-s", "command_palette::OpenKeymap"),
+    defaultBinding("ctrl-k ctrl-t", "theme_selector::Toggle"),
+    defaultBinding("ctrl-shift-x", "extensions::Open"),
+    defaultBinding("ctrl-q", "workspace::Quit"),
+    defaultBinding("ctrl-o", "workspace::Open"),
+    defaultBinding("ctrl-k ctrl-o", "workspace::OpenFolder"),
+    defaultBinding("ctrl-r", "workspace::OpenRecent"),
+    defaultBinding("ctrl-w", "pane::CloseActiveItem"),
+    defaultBinding("ctrl-shift-w", "workspace::CloseWindow"),
+    defaultBinding("ctrl-shift-s", "workspace::SaveAs"),
+    defaultBinding("ctrl-f", "buffer_search::Deploy"),
+    defaultBinding("ctrl-shift-f", "project_search::Deploy"),
+    defaultBinding("ctrl-shift-e", "project_panel::ToggleFocus"),
+    defaultBinding("alt-left", "workspace::GoBack"),
+    defaultBinding("alt-right", "workspace::GoForward"),
+    defaultBinding("f1", "command_palette::Toggle"),
+    defaultBinding("ctrl-shift-p", "command_palette::Toggle"),
+    defaultBinding("ctrl-p", "workspace::OpenFile"),
+    defaultBinding("ctrl-e", "workspace::OpenFile"),
+    defaultBinding("ctrl-g", "editor::GoToLine"),
+};
+
+fn defaultBinding(keys: []const u8, action: []const u8) Binding {
+    return .{
+        .context = "",
+        .keystrokes = keys,
+        .action = .{ .name = action },
+        .use_key_equivalents = false,
+    };
+}
 
 /// User terminal preferences. Strings and lists borrow the owning config snapshot.
 pub const Terminal = struct {

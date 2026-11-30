@@ -37,6 +37,7 @@ pub const UiSettings = themes.UiSettings;
 pub const SyntaxPalette = contract.SyntaxPalette;
 /// A surviving binding with borrowed strings and action input.
 pub const Binding = contract.Binding;
+pub const BaseKeymap = contract.BaseKeymap;
 /// An action name and optional JSON input, borrowed from Config.
 pub const Action = contract.Action;
 pub const Terminal = contract.Terminal;
@@ -67,6 +68,7 @@ pub const Config = struct {
     arena: std.heap.ArenaAllocator,
     theme_model: themes.Merge = .{},
     bindings: []const Binding = &.{},
+    base_keymap: BaseKeymap = .autocode,
     catalog: []const ThemeInfo = &.{},
     /// Icon themes contributed by enabled extensions, in inventory order.
     icon_themes: []const extension_icons.Entry = &.{},
@@ -92,14 +94,14 @@ pub const Config = struct {
         const config_dir = dir orelse return fromLayers(gpa, &.{});
         const settings = try readOptional(gpa, io, config_dir, settings_file);
         defer if (settings) |bytes| gpa.free(bytes);
-        return loadWithSettings(gpa, io, config_dir, settings, null);
+        return loadWithSettings(gpa, io, config_dir, settings, null, null);
     }
 
     /// Loads a named profile for this window without writing user settings.
     pub fn loadProfile(gpa: Allocator, io: Io, dir: Io.Dir, name: []const u8) LoadError!Config {
         const source = try readOptional(gpa, io, dir, settings_file);
         defer if (source) |bytes| gpa.free(bytes);
-        return loadWithSettings(gpa, io, dir, source, name);
+        return loadWithSettings(gpa, io, dir, source, null, name);
     }
 
     /// Validates a replacement snapshot before publishing the selected theme to disk.
@@ -112,7 +114,7 @@ pub const Config = struct {
         target: Appearance,
         system: Appearance,
     ) SaveError!Config {
-        return saveSelection(gpa, io, dir, .{ .theme = .{ .name = name, .target = target, .system = system } });
+        return saveSelection(gpa, io, dir, .{ .theme = .{ .name = name, .target = target, .system = system } }, null);
     }
 
     /// Saves a confirmed icon theme, or null to restore the built-in default.
@@ -123,20 +125,45 @@ pub const Config = struct {
         name: ?[]const u8,
         system: Appearance,
     ) SaveError!Config {
-        return saveSelection(gpa, io, dir, .{ .icons = .{ .name = name, .system = system } });
+        return saveSelection(gpa, io, dir, .{ .icons = .{ .name = name, .system = system } }, null);
     }
 
     /// Saves one terminal preference and returns the validated, owned replacement snapshot.
     pub fn saveTerminal(gpa: Allocator, io: Io, dir: Io.Dir, change: Terminal.Change) SaveError!Config {
-        return saveSelection(gpa, io, dir, .{ .terminal = change });
+        return saveSelection(gpa, io, dir, .{ .terminal = change }, null);
     }
 
     pub fn saveGeneral(gpa: Allocator, io: Io, dir: Io.Dir, change: General.Change) SaveError!Config {
-        return saveSelection(gpa, io, dir, .{ .general = change });
+        return saveSelection(gpa, io, dir, .{ .general = change }, null);
     }
 
+    pub fn saveBaseKeymap(gpa: Allocator, io: Io, dir: Io.Dir, preset: BaseKeymap, profile: ?[]const u8) SaveError!Config {
+        return saveSelection(gpa, io, dir, .{ .base_keymap = preset }, profile);
+    }
+
+    pub fn saveKeymap(gpa: Allocator, io: Io, dir: Io.Dir, edit: contract.KeymapEdit, profile: ?[]const u8) SaveError!Config {
+        var scratch: std.heap.ArenaAllocator = .init(gpa);
+        defer scratch.deinit();
+        const arena = scratch.allocator();
+        const before = try readOptional(arena, io, dir, "keymap.json");
+        const patch = try theme_save.patchKeymap(arena, before orelse "[]\n", edit);
+        if (patch.len >= max_config_bytes) return error.StreamTooLong;
+        const settings = try readOptional(arena, io, dir, settings_file);
+        var next = try loadWithSettings(gpa, io, dir, settings, patch, profile);
+        errdefer next.deinit();
+        var atomic = try dir.createFileAtomic(io, "keymap.json", .{ .replace = true });
+        defer atomic.deinit(io);
+        try atomic.file.writeStreamingAll(io, patch);
+        try atomic.file.sync(io);
+        const current = try readOptional(arena, io, dir, "keymap.json");
+        if (before) |bytes| {
+            if (!std.mem.eql(u8, bytes, current orelse return error.SettingsChanged)) return error.SettingsChanged;
+        } else if (current != null) return error.SettingsChanged;
+        try atomic.replace(io);
+        return next;
+    }
     pub fn saveAppearance(gpa: Allocator, io: Io, dir: Io.Dir, change: AppearanceSettings.Change) SaveError!Config {
-        return saveSelection(gpa, io, dir, .{ .appearance = change });
+        return saveSelection(gpa, io, dir, .{ .appearance = change }, null);
     }
 
     const SelectionEdit = union(enum) {
@@ -145,14 +172,10 @@ pub const Config = struct {
         terminal: Terminal.Change,
         general: General.Change,
         appearance: AppearanceSettings.Change,
+        base_keymap: BaseKeymap,
     };
 
-    fn saveSelection(
-        gpa: Allocator,
-        io: Io,
-        dir: Io.Dir,
-        selection: SelectionEdit,
-    ) SaveError!Config {
+    fn saveSelection(gpa: Allocator, io: Io, dir: Io.Dir, selection: SelectionEdit, profile: ?[]const u8) SaveError!Config {
         var scratch: std.heap.ArenaAllocator = .init(gpa);
         defer scratch.deinit();
         const arena = scratch.allocator();
@@ -164,9 +187,9 @@ pub const Config = struct {
             .terminal => |change| try theme_save.patchTerminal(arena, source, change),
             .general => |change| try theme_save.patchGeneral(arena, source, change),
             .appearance => |change| try theme_save.patchAppearance(arena, source, change),
+            .base_keymap => |preset| try theme_save.patchBaseKeymap(arena, source, preset),
         };
-        if (patch.len >= max_config_bytes) return error.StreamTooLong;
-        var next = try loadWithSettings(gpa, io, dir, patch, null);
+        var next = try loadWithSettings(gpa, io, dir, patch, null, profile);
         errdefer next.deinit();
         switch (selection) {
             .theme => |theme| if (!std.mem.eql(u8, theme.name, next.configuredThemeName(theme.system)))
@@ -176,7 +199,7 @@ pub const Config = struct {
                 if (!std.mem.eql(u8, wanted, actual.theme.name)) return error.ThemeUnavailable;
             } else if (next.icon_theme_setting.pick(icon.system) != null) return error.ThemeUnavailable,
             .appearance => |edit| try next.validateAppearanceSelection(edit),
-            .terminal, .general => {},
+            .terminal, .general, .base_keymap => {},
         }
         if (before) |bytes| if (std.mem.eql(u8, bytes, patch)) return next;
 
@@ -221,11 +244,14 @@ pub const Config = struct {
         return next;
     }
 
+    /// `settings` and `keymap`, when given, replace the file bytes, letting a save build its
+    /// snapshot before the patch reaches disk.
     fn loadWithSettings(
         gpa: Allocator,
         io: Io,
         config_dir: Io.Dir,
         settings: ?[]const u8,
+        keymap_source: ?[]const u8,
         profile: ?[]const u8,
     ) LoadError!Config {
         var self: Config = .{ .arena = .init(gpa) };
@@ -237,7 +263,7 @@ pub const Config = struct {
         var packs: std.ArrayList(extensions.Package) = .empty;
         for (installed) |item| if (item.pack) |pack| try packs.append(scratch.allocator(), pack);
         try self.applyPackages(gpa, packs.items, false);
-        try self.mergeFilesProfile(gpa, io, config_dir, settings, profile);
+        try self.mergeFilesProfile(gpa, io, config_dir, settings, keymap_source, profile);
         return self;
     }
 
@@ -277,14 +303,22 @@ pub const Config = struct {
         dir: Io.Dir,
         settings: ?[]const u8,
     ) (ParseError || Io.Dir.ReadFileAllocError)!void {
-        return self.mergeFilesProfile(gpa, io, dir, settings, null);
+        return self.mergeFilesProfile(gpa, io, dir, settings, null, null);
     }
 
-    fn mergeFilesProfile(self: *Config, gpa: Allocator, io: Io, dir: Io.Dir, settings_source: ?[]const u8, profile: ?[]const u8) (ParseError || Io.Dir.ReadFileAllocError)!void {
+    fn mergeFilesProfile(
+        self: *Config,
+        gpa: Allocator,
+        io: Io,
+        dir: Io.Dir,
+        settings_source: ?[]const u8,
+        keymap_source: ?[]const u8,
+        profile: ?[]const u8,
+    ) (ParseError || Io.Dir.ReadFileAllocError)!void {
         const theme = try readOptional(gpa, io, dir, "theme.json");
         defer if (theme) |bytes| gpa.free(bytes);
-        const keymap_bytes = try readOptional(gpa, io, dir, "keymap.json");
-        defer if (keymap_bytes) |bytes| gpa.free(bytes);
+        const keymap_bytes = if (keymap_source) |bytes| bytes else try readOptional(gpa, io, dir, "keymap.json");
+        defer if (keymap_source == null) if (keymap_bytes) |bytes| gpa.free(bytes);
         try self.mergeLayersProfile(gpa, &.{.{ .settings = settings_source, .theme = theme, .keymap = keymap_bytes }}, profile);
     }
 
@@ -306,6 +340,7 @@ pub const Config = struct {
         var bindings: keys.Merge = .{};
         var profile: ?general_settings.Profile = null;
         var settings_roots: std.ArrayList(std.json.Value) = .empty;
+        var keymap_roots: std.ArrayList(std.json.Value) = .empty;
         for (layers) |layer| {
             if (layer.settings) |source| {
                 const root = try json.parse(arena, gpa, source);
@@ -313,13 +348,20 @@ pub const Config = struct {
                 if (name) |key| if (try general_settings.activeProfile(root, key)) |found| {
                     profile = found;
                 };
+                // The scheme selects the built-ins the user layers then override.
+                if (json.field(root, "base_keymap")) |value| {
+                    if (value != .string) return error.InvalidSettings;
+                    self.base_keymap = BaseKeymap.parse(value.string) orelse return error.InvalidSettings;
+                }
                 try settings_roots.append(arena, root);
             }
             if (layer.theme) |source| {
                 try self.theme_model.applyFamily(arena, try json.parse(arena, gpa, source));
             }
-            if (layer.keymap) |source| try bindings.apply(arena, try json.parse(arena, gpa, source));
+            if (layer.keymap) |source| try keymap_roots.append(arena, try json.parse(arena, gpa, source));
         }
+        try keys.applyPreset(arena, &bindings, self.base_keymap);
+        for (keymap_roots.items) |root| try bindings.apply(arena, root);
         if (name != null and profile == null) return error.InvalidSettings;
         for (settings_roots.items) |root| {
             if (profile == null or !profile.?.factory) try self.applyRoot(arena, root);
@@ -358,6 +400,10 @@ pub const Config = struct {
         try terminal_settings.apply(&self.terminal, arena, root);
         self.buffer_font_family = self.appearance.buffer.font.family;
         self.buffer_font_fallbacks = self.appearance.buffer.font.fallbacks;
+        if (json.field(root, "base_keymap")) |value| {
+            if (value != .string) return error.InvalidSettings;
+            self.base_keymap = BaseKeymap.parse(value.string) orelse return error.InvalidSettings;
+        }
         if (json.field(json.field(root, "agent_chat") orelse .null, "send_with")) |value| {
             if (value != .string) return error.InvalidJson;
             self.chat_modifier_enter = if (std.mem.eql(u8, value.string, "modifier_enter")) true else if (std.mem.eql(u8, value.string, "enter")) false else return error.InvalidJson;
