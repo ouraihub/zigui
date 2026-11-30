@@ -37,6 +37,36 @@ pub const Binding = struct {
     use_key_equivalents: bool,
 };
 
+/// User terminal preferences. Strings and lists borrow the owning config snapshot.
+pub const Terminal = struct {
+    pub const Program = struct {
+        program: []const u8,
+        args: []const []const u8 = &.{},
+    };
+    pub const Shell = union(enum) { system, program: Program };
+    pub const Directory = union(enum) {
+        current_file_directory,
+        current_project_directory,
+        first_project_directory,
+        always_home,
+        always: []const u8,
+    };
+    pub const Variable = struct { name: []const u8, value: []const u8 };
+    pub const Change = union(enum) {
+        shell: Shell,
+        working_directory: Directory,
+        font_size: ?f32,
+    };
+
+    pub const min_font_size = 6;
+    pub const max_font_size = 96;
+
+    shell: Shell = .system,
+    working_directory: Directory = .current_project_directory,
+    env: []const Variable = &.{},
+    font_size: ?f32 = null,
+};
+
 /// Borrowed immutable color layers in descending precedence, plus a built-in palette.
 pub const SyntaxPalette = struct {
     pub const Colors = std.StringHashMapUnmanaged(Color);

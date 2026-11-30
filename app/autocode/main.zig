@@ -25,6 +25,7 @@ test {
     _ = @import("recent_projects.zig");
     _ = @import("model_services_adapter_test.zig");
     _ = @import("workspace_view_test.zig");
+    _ = @import("terminal_host.zig");
 }
 
 pub fn main(init: std.process.Init) !void {
@@ -73,6 +74,8 @@ pub fn main(init: std.process.Init) !void {
         .log = log,
         .io = io,
         .config_dir = config_dir,
+        .terminal_env = init.environ_map,
+        .terminal_fixture = smoke,
         .recent = if (recent) |*history| .{ .history = history, .dir = config_dir } else null,
         .agent = .{ .env = if (smoke) null else init.environ_map, .config = config_dir },
         .language = .{ .runtime = if (smoke) null else .{
@@ -119,6 +122,7 @@ pub fn main(init: std.process.Init) !void {
     app.applied_theme_name = startup_theme;
     app.shell.workspace.font_size = prefs.buffer_font_size;
     app.shell.workspace.syntax = prefs.syntax;
+    settings_window.projectTerminal(&app, prefs.buffer_font_size);
     var svg_cache = ui.SvgCache.init(init.gpa);
     defer svg_cache.deinit();
     var icon_provider: file_icons.Provider = .{};

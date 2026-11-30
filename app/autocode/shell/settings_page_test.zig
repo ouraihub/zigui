@@ -212,3 +212,61 @@ test "settings search finds controls in both languages without changing other br
     try t.expect(!tester.has("Model Services"));
     try t.expectEqual(Section.appearance, page.section);
 }
+
+test "terminal settings display custom values and request changes without mutating the snapshot" {
+    const t = std.testing;
+    const View = struct {
+        fn draw(page: *Page, c: *ui.Context) void {
+            page.drawWindow(c, .en, .configured, settings.light_theme_name);
+        }
+    };
+    var page: Page = .{
+        .terminal_settings = .{
+            .shell = .{ .program = .{ .program = "pwsh.exe", .args = &.{"-NoProfile"} } },
+            .working_directory = .{ .always = "C:/work" },
+        },
+        .terminal_buffer_font_size = 18,
+        .terminal_save_failed = true,
+    };
+    defer page.deinit();
+    page.show(.terminal);
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 900, .h = 650 } });
+    defer tester.deinit();
+    const view = ui.View.init(&page, View.draw);
+    tester.frame(view);
+    try tester.click("Expand Terminal");
+    try tester.click("Environment");
+    try tester.expectText("pwsh.exe");
+    try tester.expectText("C:/work");
+    try t.expect(!tester.has("Increase terminal font size"));
+
+    try tester.click("Shell");
+    try tester.click("Windows PowerShell");
+    try t.expectEqualStrings("powershell.exe", page.requested.?.terminal.shell.program.program);
+    try t.expectEqualStrings("pwsh.exe", page.terminal_settings.shell.program.program);
+    try tester.click("Working directory");
+    try tester.click("Home Directory");
+    try t.expect(page.requested.?.terminal.working_directory == .always_home);
+    try tester.click("Edit shell and working directory in JSON");
+    try t.expect(page.requested.? == .edit_terminal_json);
+    page.requested = null;
+    try tester.click("Edit environment variables in JSON");
+    try t.expect(page.requested.? == .edit_terminal_json);
+    try tester.click("Reload terminal settings from JSON");
+    try t.expect(page.requested.? == .reload_terminal_json);
+
+    try tester.click("Font");
+    try tester.expectText("Could not save or reload terminal settings.");
+    try tester.expectText("18");
+    try t.expect(!tester.has("Shell"));
+    try t.expect((try tester.node("Reset")).semantic.button.disabled);
+    try tester.click("Increase terminal font size");
+    try t.expectEqual(@as(?f32, 19), page.requested.?.terminal.font_size);
+    try tester.click("Decrease terminal font size");
+    try t.expectEqual(@as(?f32, 17), page.requested.?.terminal.font_size);
+    page.terminal_settings.font_size = settings.Terminal.max_font_size;
+    tester.frame(view);
+    try t.expect((try tester.node("Increase terminal font size")).semantic.button.disabled);
+    try tester.click("Reset");
+    try t.expectEqual(@as(?f32, null), page.requested.?.terminal.font_size);
+}

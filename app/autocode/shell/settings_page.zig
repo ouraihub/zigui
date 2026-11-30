@@ -19,6 +19,9 @@ pub const Change = union(enum) {
     locale: i18n.Locale,
     /// Theme name, or null to use the built-in default.
     icon_theme: ?[]const u8,
+    terminal: settings.Terminal.Change,
+    edit_terminal_json: void,
+    reload_terminal_json: void,
 };
 
 const select_width = 200;
@@ -48,6 +51,10 @@ pub const Page = struct {
     icon_save_failed: bool = false,
     /// Same immutable binding snapshot shown by the workbench's read-only keymap viewer.
     keymap_bindings: []const settings.Binding = &.{},
+    /// Confirmed user preferences and the size inherited when no override is set.
+    terminal_settings: settings.Terminal = .{},
+    terminal_buffer_font_size: f32 = 15,
+    terminal_save_failed: bool = false,
 
     pub fn deinit(self: *Page) void {
         if (self.services) |*services| services.deinit();
@@ -190,6 +197,7 @@ pub const Page = struct {
             .partners => self.partners.draw(c, locale),
             .services => if (self.services) |*services| services.draw(c, if (locale == .zh_cn) .zh_cn else .en, if (tree_size) |size| @max(0, size.w - nav_width - m.stroke) else @max(0, controls_width)) else drawUnavailable(c, locale, page, entry),
             .keymap => content_view.drawKeymap(self.keymap_bindings, c, locale, page, entry),
+            .terminal, .terminal_environment, .terminal_font => content_view.drawTerminal(self, c, locale, page, entry, dropdown_width),
             .agent_chat => self.drawAgentSettings(c, locale, page, entry),
             .unavailable => drawUnavailable(c, locale, page, entry),
         };

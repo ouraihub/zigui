@@ -184,8 +184,13 @@ pub fn addWorkbench(
         .root_source_file = b.path("app/autocode/platform/windows/terminal.zig"),
         .target = target,
         .optimize = optimize,
-        .imports = &.{.{ .name = "zigui_base", .module = base }},
+        .imports = &.{
+            .{ .name = "zigui_base", .module = base },
+            .{ .name = "zigui_proc", .module = proc },
+            .{ .name = "autocode_settings_contract", .module = settings_contract },
+        },
     }) }));
+    b.step("test-autocode-terminal", "Exercise the Windows ConPTY terminal").dependOn(&terminal_test.step);
     test_workbench.dependOn(&terminal_test.step);
     all.dependOn(&terminal_test.step);
     const host_test = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
@@ -223,6 +228,7 @@ pub fn addWorkbench(
             .{ .name = "zigui_base", .module = base },
             .{ .name = "autocode_i18n", .module = locale },
             .{ .name = "autocode_project", .module = project },
+            .{ .name = "autocode_settings_contract", .module = settings_contract },
             .{ .name = "autocode_shell", .module = shell },
             .{ .name = "autocode_settings", .module = settings },
             .{ .name = "autocode_extensions", .module = extensions },

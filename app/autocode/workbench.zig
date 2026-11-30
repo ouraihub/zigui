@@ -9,6 +9,7 @@ const settings_window = @import("settings_window.zig");
 const coding_partners = @import("coding_partners_host.zig");
 const markdown = @import("zigui_markdown");
 const Terminal = @import("platform/windows/terminal.zig").Terminal;
+const terminal_host = @import("terminal_host.zig");
 const ExtensionHost = @import("extension_host.zig").Host;
 const file_icons = @import("icon_provider.zig");
 const lsp = @import("lsp/controller.zig");
@@ -34,6 +35,8 @@ pub const Workbench = struct {
     workspace_path: ?[]u8 = null,
     applied_theme_name: ?[]const u8 = null,
     terminal: ?*Terminal = null,
+    terminal_env: ?*const std.process.Environ.Map = null,
+    terminal_fixture: bool = false,
     terminal_buffer: [Terminal.snapshot_capacity]u8 = undefined,
     shell: Shell = .{},
     /// Null only in tests that build a workbench without a page host.
@@ -190,7 +193,7 @@ pub const Workbench = struct {
                 if (source) |selection| self.model_services.?.service.advanceKey(selection.id);
             }
         }
-        self.applyTerminalIntents();
+        terminal_host.applyIntents(self);
         if (locations.handle(self)) return;
         self.applyExtensionRequest();
         search_host.handle(self);
@@ -388,40 +391,6 @@ pub const Workbench = struct {
         old.* = next;
         self.refreshHighlights();
         settings_window.settingsChanged(self);
-    }
-
-    fn applyTerminalIntents(self: *Workbench) void {
-        const pane = self.shell.terminal orelse return;
-        if (pane.status == .starting) {
-            if (self.terminal) |terminal| terminal.deinit();
-            self.terminal = null;
-            pane.text = "";
-            pane.send_failed = false;
-            self.terminal = Terminal.start(
-                self.allocator,
-                self.io,
-                self.workspace_path,
-                self.window.waker(),
-            ) catch {
-                pane.status = .failed;
-                self.log.err("app.terminal.start_failed", .{ .code = base.Code.unavailable });
-                self.window.waker().wake();
-                return;
-            };
-            pane.status = .running;
-            self.window.waker().wake();
-        }
-        if (pane.command_requested) {
-            pane.command_requested = false;
-            const terminal = self.terminal orelse return;
-            pane.send_failed = false;
-            if (terminal.send(pane.command.text())) {
-                pane.command.setText("") catch unreachable; // Clearing valid text cannot allocate.
-            } else |_| {
-                pane.send_failed = true;
-            }
-            self.window.waker().wake();
-        }
     }
 
     fn refreshHighlights(self: *Workbench) void {

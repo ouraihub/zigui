@@ -5,6 +5,7 @@ const json = @import("settings_json.zig");
 const themes = @import("settings_theme.zig");
 const keys = @import("settings_keymap.zig");
 const theme_save = @import("theme_save.zig");
+const terminal_settings = @import("settings_terminal.zig");
 /// Validates enabled theme contributions for `autocode_extensions` changes.
 pub const extension_themes = @import("extension_themes.zig");
 const extensions = @import("autocode_extensions");
@@ -36,6 +37,7 @@ pub const SyntaxPalette = contract.SyntaxPalette;
 pub const Binding = contract.Binding;
 /// An action name and optional JSON input, borrowed from Config.
 pub const Action = contract.Action;
+pub const Terminal = contract.Terminal;
 
 /// One optional source per config kind. Sources need only live until `fromLayers` returns.
 pub const Layer = struct {
@@ -45,7 +47,7 @@ pub const Layer = struct {
 };
 
 /// A syntax error, invalid supported field/shape, or allocation failure.
-pub const ParseError = json.Error || themes.Error || keys.Error || server_settings.Error;
+pub const ParseError = json.Error || themes.Error || keys.Error || server_settings.Error || terminal_settings.Error;
 /// Parse errors plus inventory, language compilation, and I/O errors.
 pub const LoadError = ParseError || Io.Dir.ReadFileAllocError || extensions.registry.ReadError || language_registry.Error;
 pub const ChangeError = LoadError || extensions.registry.Error;
@@ -67,6 +69,7 @@ pub const Config = struct {
     languages: language_registry.Registry = .{},
     language_servers: server_registry.Registry = .{},
     lsp_settings: server_settings.Settings = .{},
+    terminal: Terminal = .{},
     /// Rust-compatible `agent_chat.send_with`: false uses Enter; true uses Ctrl+Enter.
     chat_modifier_enter: bool = false,
 
@@ -89,7 +92,7 @@ pub const Config = struct {
         target: Appearance,
         system: Appearance,
     ) SaveError!Config {
-        return saveSelection(gpa, io, dir, .{ .theme = .{ .name = name, .target = target } }, system);
+        return saveSelection(gpa, io, dir, .{ .theme = .{ .name = name, .target = target, .system = system } });
     }
 
     /// Saves a confirmed icon theme, or null to restore the built-in default.
@@ -100,12 +103,18 @@ pub const Config = struct {
         name: ?[]const u8,
         system: Appearance,
     ) SaveError!Config {
-        return saveSelection(gpa, io, dir, .{ .icons = name }, system);
+        return saveSelection(gpa, io, dir, .{ .icons = .{ .name = name, .system = system } });
+    }
+
+    /// Saves one terminal preference and returns the validated, owned replacement snapshot.
+    pub fn saveTerminal(gpa: Allocator, io: Io, dir: Io.Dir, change: Terminal.Change) SaveError!Config {
+        return saveSelection(gpa, io, dir, .{ .terminal = change });
     }
 
     const SelectionEdit = union(enum) {
-        theme: struct { name: []const u8, target: Appearance },
-        icons: ?[]const u8,
+        theme: struct { name: []const u8, target: Appearance, system: Appearance },
+        icons: struct { name: ?[]const u8, system: Appearance },
+        terminal: Terminal.Change,
     };
 
     fn saveSelection(
@@ -113,7 +122,6 @@ pub const Config = struct {
         io: Io,
         dir: Io.Dir,
         selection: SelectionEdit,
-        system: Appearance,
     ) SaveError!Config {
         var scratch: std.heap.ArenaAllocator = .init(gpa);
         defer scratch.deinit();
@@ -121,19 +129,21 @@ pub const Config = struct {
         const before = try readOptional(arena, io, dir, settings_file);
         const source = before orelse "{}\n";
         const patch = switch (selection) {
-            .theme => |theme| try theme_save.patch(arena, source, theme.name, theme.target, system),
-            .icons => |name| try theme_save.patchIcon(arena, source, name, system),
+            .theme => |theme| try theme_save.patch(arena, source, theme.name, theme.target, theme.system),
+            .icons => |icon| try theme_save.patchIcon(arena, source, icon.name, icon.system),
+            .terminal => |change| try theme_save.patchTerminal(arena, source, change),
         };
         if (patch.len >= max_config_bytes) return error.StreamTooLong;
         var next = try loadWithSettings(gpa, io, dir, patch);
         errdefer next.deinit();
         switch (selection) {
-            .theme => |theme| if (!std.mem.eql(u8, theme.name, next.configuredThemeName(system)))
+            .theme => |theme| if (!std.mem.eql(u8, theme.name, next.configuredThemeName(theme.system)))
                 return error.ThemeUnavailable,
-            .icons => |name| if (name) |wanted| {
-                const actual = next.iconTheme(system) orelse return error.ThemeUnavailable;
+            .icons => |icon| if (icon.name) |wanted| {
+                const actual = next.iconTheme(icon.system) orelse return error.ThemeUnavailable;
                 if (!std.mem.eql(u8, wanted, actual.theme.name)) return error.ThemeUnavailable;
-            } else if (next.icon_theme_setting.pick(system) != null) return error.ThemeUnavailable,
+            } else if (next.icon_theme_setting.pick(icon.system) != null) return error.ThemeUnavailable,
+            .terminal => {},
         }
         if (before) |bytes| if (std.mem.eql(u8, bytes, patch)) return next;
 
@@ -258,6 +268,7 @@ pub const Config = struct {
                 try self.theme_model.applySettings(arena, root);
                 try self.icon_theme_setting.apply(root);
                 try self.lsp_settings.apply(arena, root);
+                try terminal_settings.apply(&self.terminal, arena, root);
                 if (json.field(root, "agent_chat")) |chat| {
                     if (json.field(chat, "send_with")) |send_with| {
                         if (send_with != .string) return error.InvalidJson;
@@ -436,4 +447,5 @@ test {
     _ = @import("icon_theme_test.zig");
     _ = @import("theme_save_test.zig");
     _ = @import("server_registry_test.zig");
+    _ = @import("terminal_settings_test.zig");
 }

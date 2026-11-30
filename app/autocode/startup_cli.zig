@@ -16,6 +16,7 @@ pub const CaptureView = enum {
     model_settings,
     route_settings,
     coding_partners,
+    terminal_settings,
 };
 pub const ThemeAction = union(enum) { import: []const u8, install: []const u8 };
 
@@ -48,6 +49,7 @@ pub const Options = struct {
                 std.mem.eql(u8, args[i], "--capture-model-settings") or
                 std.mem.eql(u8, args[i], "--capture-route-settings") or
                 std.mem.eql(u8, args[i], "--capture-coding-partners") or
+                std.mem.eql(u8, args[i], "--capture-terminal-settings") or
                 std.mem.eql(u8, args[i], "--capture-extensions")) and result.capture == null and
                 i + 1 < args.len and args[i + 1].len != 0)
             {
@@ -71,6 +73,8 @@ pub const Options = struct {
                     .route_settings
                 else if (std.mem.eql(u8, args[i], "--capture-coding-partners"))
                     .coding_partners
+                else if (std.mem.eql(u8, args[i], "--capture-terminal-settings"))
+                    .terminal_settings
                 else if (std.mem.eql(u8, args[i], "--capture-settings"))
                     .settings
                 else if (std.mem.eql(u8, args[i], "--capture-extensions"))
@@ -136,6 +140,7 @@ test "capture flags select one view and require a path" {
         .{ "--capture-model-settings", .model_settings },
         .{ "--capture-route-settings", .route_settings },
         .{ "--capture-coding-partners", .coding_partners },
+        .{ "--capture-terminal-settings", .terminal_settings },
     };
     inline for (cases) |case| {
         const options = try Options.parse(&.{ "autocode", case[0], "frame.png" });

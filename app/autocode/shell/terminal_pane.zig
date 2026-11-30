@@ -7,6 +7,9 @@ pub const TerminalPane = struct {
     pub const Status = enum { idle, starting, failed, running, exited };
     status: Status = .idle,
     text: []const u8 = "",
+    /// Host-owned label for the running or exited shell.
+    shell_name: []const u8 = "cmd.exe",
+    font_size: ?f32 = null,
     command: ui.EditBuffer,
     focus_input: bool = false,
     command_requested: bool = false,
@@ -24,6 +27,8 @@ pub const TerminalPane = struct {
     /// Returns true when the user asks to hide the dock; hiding does not exit the shell.
     pub fn view(self: *TerminalPane, c: *ui.Context, locale: Locale, height: f32) bool {
         const th = c.theme;
+        const font_size = self.font_size orelse th.font_size;
+        const line_height = c.text.lineHeight(.{ .size = font_size, .mono = true });
         c.key("terminal-dock");
         const pane = ui.div(c).wFull().h(height).shrink(0).clip()
             .bg(th.content_background orelse th.background);
@@ -38,9 +43,11 @@ pub const TerminalPane = struct {
             const tab = ui.div(c).row().itemsCenter().gap(th.controls.gap).px(th.controls.gap)
                 .h(24).rounded(th.radius).bg(th.tab_selected_background orelse th.surface);
             ui.icon(c, .terminal, null);
-            ui.text(c, if (self.status == .running) "cmd.exe" else locale.text(.terminal), .{
-                .truncate = true,
-            });
+            const title = if (self.status == .running or self.status == .exited)
+                c.alloc().dupe(u8, self.shell_name) catch @panic("terminal title: out of memory")
+            else
+                locale.text(.terminal);
+            ui.text(c, title, .{ .truncate = true });
             tab.end();
             ui.spacer(c);
             break :blk ui.iconButton(c, "hide", locale.text(.close_terminal), .close, .{
@@ -51,13 +58,18 @@ pub const TerminalPane = struct {
         if (self.status == .running or self.status == .exited) {
             const transcript = ui.div(c).wFull().h(0).grow(1).clip().p(th.controls.gap);
             // Show the most recent lines even when the output exceeds the viewport.
-            const visible: usize = @intFromFloat(@max(1, (height - 100) / (th.font_size * 1.4)));
+            const reserved = if (self.status == .running)
+                32 + th.controls.stroke + 4 * th.controls.gap + 2 * th.controls.inset + line_height +
+                    (if (self.send_failed) c.text.lineHeight(.{ .size = th.font_size }) else 0)
+            else
+                100;
+            const visible: usize = @intFromFloat(@max(1, (height - reserved) / line_height));
             const text = tailLines(self.text, visible);
             var lines = std.mem.splitScalar(u8, text, '\n');
             while (lines.next()) |line| {
-                const row = ui.div(c).wFull().h(th.font_size * 1.4).shrink(0).clip();
+                const row = ui.div(c).wFull().h(line_height).shrink(0).clip();
                 defer row.end();
-                ui.text(c, line, .{ .mono = true, .truncate = true });
+                ui.text(c, line, .{ .size = font_size, .mono = true, .truncate = true });
             }
             transcript.end();
         }
@@ -69,6 +81,8 @@ pub const TerminalPane = struct {
             const input = ui.textField(c, locale.text(.run_command), &self.command, .{
                 .key = "terminal-command",
                 .placeholder = label,
+                .font_size = font_size,
+                .mono = true,
             });
             if (self.focus_input and !hidden) {
                 self.focus_input = false;
@@ -107,4 +121,28 @@ fn tailLines(src: []const u8, limit: usize) []const u8 {
         }
     }
     return src;
+}
+
+test "terminal renders the projected shell name and font size" {
+    const t = std.testing;
+    const View = struct {
+        fn draw(pane: *TerminalPane, c: *ui.Context) void {
+            _ = pane.view(c, .en, 280);
+        }
+    };
+    var pane = TerminalPane.init(t.allocator);
+    defer pane.deinit();
+    pane.status = .running;
+    pane.shell_name = "pwsh.exe";
+    pane.font_size = 22;
+    pane.text = "hello from the terminal";
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 600, .h = 300 } });
+    defer tester.deinit();
+    tester.frame(ui.View.init(&pane, View.draw));
+    try tester.expectText("pwsh.exe");
+    for ([_][]const u8{ pane.text, Locale.en.text(.terminal_input) }) |label| {
+        const node = try tester.node(label);
+        try t.expectEqual(@as(f32, 22), node.content.text.style.size);
+        try t.expect(node.content.text.style.mono);
+    }
 }

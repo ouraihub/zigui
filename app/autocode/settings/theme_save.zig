@@ -1,7 +1,9 @@
-//! Patches theme selections without rewriting unrelated JSONC.
+//! Patches individual settings without rewriting unrelated JSONC.
 const std = @import("std");
 const json = @import("settings_json.zig");
-const Appearance = @import("autocode_settings_contract").Appearance;
+const contract = @import("autocode_settings_contract");
+const Appearance = contract.Appearance;
+const Terminal = contract.Terminal;
 const Allocator = std.mem.Allocator;
 const Span = struct { start: usize, end: usize };
 const Scanner = std.json.Scanner;
@@ -94,6 +96,52 @@ pub fn patchIcon(
     else
         try insert(arena, raw, nested, try member(arena, side, quoted));
     return splice(arena, source, span, updated);
+}
+
+/// Edits only the selected terminal member, inserting its parent when needed.
+pub fn patchTerminal(
+    arena: Allocator,
+    source: []const u8,
+    change: Terminal.Change,
+) (json.Error || error{InvalidSettings})![]const u8 {
+    const normalized = try json.normalize(arena, source);
+    const root = try json.parseNormalized(arena, normalized);
+    if (root != .object) return error.InvalidSettings;
+    const key = @tagName(change);
+    const encoded = try switch (change) {
+        .shell => |choice| switch (choice) {
+            .system => std.json.Stringify.valueAlloc(arena, "system", .{}),
+            .program => |program| if (program.args.len == 0)
+                std.json.Stringify.valueAlloc(arena, .{ .program = program.program }, .{})
+            else
+                std.json.Stringify.valueAlloc(arena, .{ .with_arguments = program }, .{}),
+        },
+        .working_directory => |choice| switch (choice) {
+            .always => |path| std.json.Stringify.valueAlloc(arena, .{ .always = .{ .directory = path } }, .{}),
+            else => std.json.Stringify.valueAlloc(arena, @tagName(choice), .{}),
+        },
+        .font_size => |size| blk: {
+            if (size) |n| {
+                if (!(n >= Terminal.min_font_size and n <= Terminal.max_font_size)) return error.InvalidSettings;
+            }
+            break :blk std.json.Stringify.valueAlloc(arena, size, .{});
+        },
+    };
+    const found = try fields(arena, normalized, .{ "terminal", "" });
+    const span = found.values[0] orelse {
+        const body = try std.mem.concat(arena, u8, &.{ "{", try member(arena, key, encoded), "}" });
+        return insert(arena, source, found, try member(arena, "terminal", body));
+    };
+    if (json.field(root, "terminal").? != .object) return error.InvalidSettings;
+    const nested = try fields(arena, normalized[span.start..span.end], .{ key, "" });
+    if (nested.values[0]) |at| return splice(arena, source, .{
+        .start = span.start + at.start,
+        .end = span.start + at.end,
+    }, encoded);
+    return insert(arena, source, .{
+        .after_open = span.start + nested.after_open,
+        .has_members = nested.has_members,
+    }, try member(arena, key, encoded));
 }
 
 const Edit = struct { span: Span, text: []const u8 };

@@ -40,6 +40,11 @@ pub fn run(
     switch (options.capture_view) {
         .model_services, .model_picker, .model_settings, .route_settings, .coding_partners => return captureSettings(app, options.capture_view, options.capture.?),
         .chat_model_picker => return captureChatPicker(app, options.capture.?),
+        .terminal_settings => {
+            app.shell.preferences.show(.terminal);
+            try settings_window.open(app, false, .{ .w = 900, .h = 743 });
+            return captureFrame(app, app.settings_window.?, options.capture.?);
+        },
         else => {},
     }
     try smoke.exerciseWorkbench(app, options, original_theme);

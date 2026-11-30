@@ -32,9 +32,18 @@ pub fn settingsChanged(ptr: *anyopaque) void {
     if (self.settings_window) |window| window.ctx.theme = settingsWindowTheme(theme, name);
     self.shell.workspace.font_size = prefs.buffer_font_size;
     self.shell.workspace.syntax = prefs.syntax;
+    projectTerminal(self, prefs.buffer_font_size);
     if (self.shell.conversation) |chat|
         chat.submit = if (self.config.chat_modifier_enter) .modifier_enter else .enter;
     _ = file_icons.sync(self);
+}
+
+/// Rebinds terminal preferences after startup or configuration replacement.
+pub fn projectTerminal(self: *Workbench, buffer_font_size: f32) void {
+    const page = &self.shell.preferences;
+    page.terminal_settings = self.config.terminal;
+    page.terminal_buffer_font_size = buffer_font_size;
+    if (self.shell.terminal) |pane| pane.font_size = self.config.terminal.font_size orelse buffer_font_size;
 }
 
 /// Creates or activates the settings window; only newly visible windows are positioned.
@@ -192,6 +201,9 @@ pub fn afterFrame(self: *Workbench) void {
                 self.shell.locale = locale;
             },
             .icon_theme => |name| file_icons.save(self, name),
+            .terminal => |edit| applyTerminalSettings(self, .{ .terminal = edit }),
+            .edit_terminal_json => applyTerminalSettings(self, .edit_terminal_json),
+            .reload_terminal_json => applyTerminalSettings(self, .reload_terminal_json),
         }
     }
     if (self.applied_theme_name) |name| {
@@ -216,5 +228,49 @@ pub fn afterFrame(self: *Workbench) void {
             host.afterFrame(page, self.window.waker(), self.window.ctx.clipboard);
         }
         partners.update(self, self.window.waker());
+    }
+}
+
+const TerminalAction = union(enum) {
+    terminal: settings.Terminal.Change,
+    edit_terminal_json,
+    reload_terminal_json,
+};
+
+fn applyTerminalSettings(self: *Workbench, action: TerminalAction) void {
+    const page = &self.shell.preferences;
+    page.terminal_save_failed = if (applyTerminalSettingsChecked(self, action))
+        false
+    else |_| failed: {
+        self.log.warn("app.terminal.settings_failed", .{ .code = base.Code.storage });
+        break :failed true;
+    };
+    self.window.waker().wake();
+    if (self.settings_window) |window| if (!window.closed) window.waker().wake();
+}
+
+fn applyTerminalSettingsChecked(self: *Workbench, action: TerminalAction) !void {
+    const dir = self.config_dir orelse return error.ConfigUnavailable;
+    switch (action) {
+        .terminal => |edit| self.replaceConfig(try settings.Config.saveTerminal(
+            self.allocator,
+            self.io,
+            dir,
+            edit,
+        )),
+        .reload_terminal_json => self.replaceConfig(try settings.Config.load(self.allocator, self.io, dir)),
+        .edit_terminal_json => {
+            const file = dir.createFile(self.io, "settings.json", .{ .exclusive = true }) catch |err| switch (err) {
+                error.PathAlreadyExists => null,
+                else => return err,
+            };
+            if (file) |f| {
+                defer f.close(self.io);
+                try f.writeStreamingAll(self.io, "{\n  \"terminal\": {\n    \"env\": {}\n  }\n}\n");
+            }
+            const filename = try dir.realPathFileAlloc(self.io, "settings.json", self.allocator);
+            defer self.allocator.free(filename);
+            try @import("platform/windows/links.zig").editSettings(self.allocator, filename);
+        },
     }
 }

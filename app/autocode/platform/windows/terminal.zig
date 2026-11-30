@@ -1,10 +1,11 @@
-//! An explicitly opened Windows cmd session. The UI exchanges bounded line input and
+//! An explicitly opened Windows shell session. The UI exchanges bounded line input and
 //! text snapshots with the workers; it never reads or writes the pseudoconsole pipes.
 const std = @import("std");
 const base = @import("zigui_base");
 const builtin = @import("builtin");
 const native = @import("terminal_win32.zig");
 const output = @import("terminal_output.zig");
+const contract = @import("autocode_settings_contract");
 const w = std.os.windows;
 
 pub const Snapshot = Terminal.Snapshot;
@@ -12,6 +13,15 @@ pub const Snapshot = Terminal.Snapshot;
 pub const Terminal = struct {
     pub const snapshot_capacity = output.capacity;
     pub const max_line_bytes = 4095;
+    pub const Options = struct {
+        cwd: ?[]const u8 = null,
+        /// The workspace tree is excluded from shell name lookup, even with a different child cwd.
+        workspace_root: ?[]const u8 = null,
+        shell: contract.Terminal.Shell = .system,
+        env: []const contract.Terminal.Variable = &.{},
+        /// If absent, inherit the process environment before applying overrides.
+        base_env: ?*const std.process.Environ.Map = null,
+    };
     pub const Snapshot = struct {
         text: []const u8 = "",
         running: bool = false,
@@ -26,6 +36,8 @@ pub const Terminal = struct {
     stop: w.HANDLE,
     request: w.HANDLE,
     worker: std.Thread,
+    /// Resolved executable basename; owned until deinit, even after the child exits.
+    shell_name: []const u8,
 
     // No pipe I/O, process operations, allocations or callbacks while holding this lock.
     mutex: std.Io.Mutex = .init,
@@ -35,8 +47,8 @@ pub const Terminal = struct {
     head: usize = 0,
     count: usize = 0,
 
-    /// `cwd` is borrowed only during start. Keep `waker` and `io` live through deinit.
-    pub fn start(gpa: std.mem.Allocator, io: std.Io, cwd: ?[]const u8, waker: base.Waker) !*Terminal {
+    /// Options only borrow their inputs during start. Keep `waker` and `io` live through deinit.
+    pub fn start(gpa: std.mem.Allocator, io: std.Io, options: Options, waker: base.Waker) !*Terminal {
         if (comptime builtin.os.tag != .windows) return error.UnsupportedPlatform;
         const self = try gpa.create(Terminal);
         errdefer gpa.destroy(self);
@@ -44,9 +56,18 @@ pub const Terminal = struct {
         errdefer w.CloseHandle(stop);
         const request = try native.event(false);
         errdefer w.CloseHandle(request);
-        self.* = .{ .gpa = gpa, .io = io, .waker = waker, .stop = stop, .request = request, .worker = undefined };
 
-        const session = try native.Session.start(gpa, io, cwd);
+        const session = try native.Session.start(gpa, io, options);
+        self.* = .{
+            .gpa = gpa,
+            .io = io,
+            .waker = waker,
+            .stop = stop,
+            .request = request,
+            .worker = undefined,
+            .shell_name = session.shell_name,
+        };
+        errdefer gpa.free(self.shell_name);
         var reader: ?std.Thread = null;
         errdefer {
             if (reader == null) w.CloseHandle(session.output);
@@ -64,6 +85,7 @@ pub const Terminal = struct {
         self.worker.join();
         w.CloseHandle(self.request);
         w.CloseHandle(self.stop);
+        self.gpa.free(self.shell_name);
         self.gpa.destroy(self);
     }
 
@@ -153,7 +175,7 @@ pub const Terminal = struct {
     }
 };
 
-test "Windows terminal runs real cmd input and observes shell exit" {
+test "Windows terminal uses child cwd and isolated env, runs commands, and observes shell exit" {
     if (comptime builtin.os.tag != .windows) return error.SkipZigTest;
     const t = std.testing;
     const Wake = struct {
@@ -167,26 +189,43 @@ test "Windows terminal runs real cmd input and observes shell exit" {
     defer tmp.cleanup();
     var path: [w.PATH_MAX_WIDE * 3]u8 = undefined;
     const cwd = path[0..try tmp.dir.realPath(t.io, &path)];
-    const terminal = try Terminal.start(t.allocator, t.io, cwd, .{
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "cwd-probe.txt", .data = "zigui-cwd-ok\r\n" });
+    var env: std.process.Environ.Map = .init(t.allocator);
+    defer env.deinit();
+    try env.put("ZIGUI_CONPTY_TEST", "original");
+    const terminal = try Terminal.start(t.allocator, t.io, .{
+        .cwd = cwd,
+        .shell = .{ .program = .{ .program = "CMD", .args = &.{ "/d", "/v:on" } } },
+        .base_env = &env,
+        .env = &.{.{ .name = "zigui_conpty_test", .value = "zigui-env-ok" }},
+    }, .{
         .ptr = ready,
         .wakeFn = Wake.wake,
     });
     defer terminal.deinit();
+    try t.expectEqualStrings("cmd.exe", terminal.shell_name);
+    try t.expectEqualStrings("original", env.get("ZIGUI_CONPTY_TEST").?);
     try t.expectError(error.InvalidTerminalInput, terminal.send("echo one\recho two"));
     try t.expectError(error.InvalidTerminalInput, terminal.send("\x1b[A"));
     // The expected output is not a substring of the submitted text, which cmd echoes.
     try terminal.send("for %i in (zigui-conpty) do @echo %i-echo-ok");
+    try terminal.send("type cwd-probe.txt");
+    try terminal.send("echo !ZIGUI_CONPTY_TEST!");
     const deadline = std.Io.Timestamp.now(t.io, .awake).nanoseconds + 7 * std.time.ns_per_s;
     var echo_seen = false;
     var buffer: [Terminal.snapshot_capacity]u8 = undefined;
     while (true) {
         const result = terminal.snapshot(&buffer);
-        if (!echo_seen and std.mem.find(u8, result.text, "zigui-conpty-echo-ok") != null) {
+        if (!echo_seen and std.mem.find(u8, result.text, "zigui-conpty-echo-ok") != null and
+            std.mem.find(u8, result.text, "zigui-cwd-ok") != null and
+            std.mem.find(u8, result.text, "zigui-env-ok") != null)
+        {
             echo_seen = true;
             try terminal.send("exit");
         }
         if (!result.running) {
             try t.expect(echo_seen);
+            try t.expectEqualStrings("cmd.exe", terminal.shell_name);
             try t.expect(std.unicode.utf8ValidateSlice(result.text));
             try t.expectError(error.TerminalStopped, terminal.send("echo should not run"));
             break;
@@ -199,4 +238,5 @@ test "Windows terminal runs real cmd input and observes shell exit" {
 
 test {
     _ = output;
+    _ = native;
 }
