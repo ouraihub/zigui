@@ -82,4 +82,13 @@ pub const Secret = struct {
 };
 
 /// Backend-to-launcher projection only; `key` is sealed, not part of a view snapshot.
-pub const LaunchSource = struct { id: u32, name: []const u8, url: []const u8, model: []const u8, key: []const u8, protocol: Protocol };
+pub const LaunchSource = struct {
+    id: u32,
+    name: []const u8,
+    url: []const u8,
+    model: []const u8,
+    key: []const u8,
+    protocol: Protocol,
+    reasoning: bool,
+    efforts: u8,
+};

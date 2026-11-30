@@ -17,9 +17,10 @@ pub const Selection = struct {
     model: []const u8,
     key: []const u8,
     protocol: Protocol = .openai_chat,
+    reasoning: bool = false,
 
     pub fn clone(self: Selection, a: Allocator) Allocator.Error!Selection {
-        return .{ .dir = self.dir, .id = self.id, .name = try a.dupe(u8, self.name), .url = try a.dupe(u8, self.url), .model = try a.dupe(u8, self.model), .key = try a.dupe(u8, self.key), .protocol = self.protocol };
+        return .{ .dir = self.dir, .id = self.id, .name = try a.dupe(u8, self.name), .url = try a.dupe(u8, self.url), .model = try a.dupe(u8, self.model), .key = try a.dupe(u8, self.key), .protocol = self.protocol, .reasoning = self.reasoning };
     }
 };
 
@@ -88,7 +89,7 @@ fn wipeMap(env: *Map) void {
 }
 
 fn encode(a: Allocator, out: *Io.Writer, backend: Backend, source: Selection, route: []const u8) !void {
-    const model = .{ .id = source.model, .name = source.model, .input = [_][]const u8{"text"}, .contextWindow = 128_000, .maxTokens = 8192 };
+    const model = .{ .id = source.model, .name = source.model, .input = [_][]const u8{"text"}, .contextWindow = 128_000, .maxTokens = 8192, .reasoning = source.reasoning };
     const api = switch (source.protocol) {
         .openai_chat => "openai-completions",
         .openai_responses => "openai-responses",
@@ -117,7 +118,7 @@ fn encode(a: Allocator, out: *Io.Writer, backend: Backend, source: Selection, ro
     try out.writeAll("export default function (pi) { pi.registerProvider(");
     try std.json.Stringify.value(route, .{}, out);
     try out.writeAll(", ");
-    const item = .{ .id = model.id, .name = model.name, .input = model.input, .contextWindow = model.contextWindow, .maxTokens = model.maxTokens, .reasoning = false, .cost = .{ .input = 0, .output = 0, .cacheRead = 0, .cacheWrite = 0 } };
+    const item = .{ .id = model.id, .name = model.name, .input = model.input, .contextWindow = model.contextWindow, .maxTokens = model.maxTokens, .reasoning = model.reasoning, .cost = .{ .input = 0, .output = 0, .cacheRead = 0, .cacheWrite = 0 } };
     if (backend == .pi) {
         try std.json.Stringify.value(.{ .name = source.name, .baseUrl = source.url, .api = api, .apiKey = "$" ++ env_key, .models = .{item} }, .{}, out);
     } else {

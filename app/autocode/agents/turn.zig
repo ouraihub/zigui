@@ -21,6 +21,8 @@ pub const Turn = struct {
     backend: events.Backend,
     source: ?@import("managed.zig").Selection = null,
     config: ?Io.Dir = null,
+    model: ?events.ModelChoice = null,
+    effort: ?events.Effort = null,
     thread: std.Thread = undefined,
 
     mutex: Io.Mutex = .init,
@@ -28,6 +30,7 @@ pub const Turn = struct {
     child: ?*proc.Child = null,
     stop_reason: ?events.Outcome = null,
     result: ?Result = null,
+    catalog_state: events.Catalog = .idle,
     waiting: ?u64 = null,
     decision: ?events.Decision = null,
     permission_id: u64 = 0,
@@ -42,16 +45,33 @@ pub const Turn = struct {
     const max_event_bytes = 4 * 1024 * 1024;
     const max_events = 65_536;
     const max_turn_ms = 5 * 60 * 1000;
-    pub const Result = struct { outcome: events.Outcome, missing: bool = false };
+    const max_discovery_ms = 5_000;
+    pub const Result = struct { outcome: events.Outcome, missing: bool = false, selection_failed: bool = false };
     pub const Batch = struct { len: usize, result: ?Result };
 
     /// `env` and `waker` must outlive deinit. cwd and prompt are copied before returning.
     pub fn start(gpa: Allocator, io: Io, waker: base.Waker, env: *const Map, backend: events.Backend, cwd: []const u8, prompt: []const u8) !*Turn {
-        return startWithSource(gpa, io, waker, env, backend, cwd, prompt, null, null);
+        return startWithSource(gpa, io, waker, env, backend, cwd, prompt, null, null, null, null);
     }
 
-    pub fn startWithSource(gpa: Allocator, io: Io, waker: base.Waker, env: *const Map, backend: events.Backend, cwd: []const u8, prompt: []const u8, source: ?@import("managed.zig").Selection, config: ?Io.Dir) !*Turn {
+    pub fn startWithSource(gpa: Allocator, io: Io, waker: base.Waker, env: *const Map, backend: events.Backend, cwd: []const u8, prompt: []const u8, source: ?@import("managed.zig").Selection, config: ?Io.Dir, model: ?events.ModelChoice, effort: ?events.Effort) !*Turn {
         if (prompt.len == 0 or prompt.len > max_prompt_bytes) return error.InvalidPrompt;
+        return spawn(gpa, io, waker, env, backend, cwd, prompt, source, config, model, effort);
+    }
+
+    /// Starts a read-only OMP catalog query. `env`, `waker`, and `config` must outlive deinit.
+    pub fn discover(gpa: Allocator, io: Io, waker: base.Waker, env: *const Map, cwd: []const u8, config: ?Io.Dir) !*Turn {
+        return spawn(gpa, io, waker, env, .omp, cwd, "", null, config, null, null);
+    }
+
+    /// Ready rows and their strings are immutable and valid until deinit.
+    pub fn catalog(self: *Turn) events.Catalog {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return self.catalog_state;
+    }
+
+    fn spawn(gpa: Allocator, io: Io, waker: base.Waker, env: *const Map, backend: events.Backend, cwd: []const u8, prompt: []const u8, source: ?@import("managed.zig").Selection, config: ?Io.Dir, model: ?events.ModelChoice, effort: ?events.Effort) !*Turn {
         const self = try gpa.create(Turn);
         errdefer gpa.destroy(self);
         var arena = std.heap.ArenaAllocator.init(gpa);
@@ -61,7 +81,15 @@ pub const Turn = struct {
         const message = try a.dupe(u8, prompt);
         self.* = .{ .gpa = gpa, .io = io, .waker = waker, .args = arena, .env = env, .cwd = root, .prompt = message, .backend = backend };
         self.config = config;
+        self.effort = effort;
+        if (prompt.len == 0) self.catalog_state = .loading;
         if (source) |selection| self.source = try selection.clone(a);
+        if (model) |choice| {
+            self.model = .{
+                .id = try a.dupe(u8, choice.id),
+                .provider = if (choice.provider) |name| try a.dupe(u8, name) else null,
+            };
+        }
         self.args = arena;
         self.thread = try std.Thread.spawn(.{}, run, .{self});
         return self;
@@ -123,24 +151,48 @@ pub const Turn = struct {
 
     fn run(self: *Turn) void {
         var result: Result = .{ .outcome = .failed };
-        if (self.execute()) |outcome| {
+        var rows: ?[]const events.Model = null;
+        if (self.execute(&rows)) |outcome| {
             result.outcome = outcome;
         } else |err| {
             result.missing = err == error.FileNotFound or err == error.RuntimeMissing;
+            result.selection_failed = err == error.SelectionFailed;
         }
         self.mutex.lockUncancelable(self.io);
         if (self.stop_reason) |reason| result = .{ .outcome = reason };
+        if (self.prompt.len == 0) self.catalog_state = if (result.outcome == .completed and rows != null) .{ .ready = rows.? } else .failed;
         self.result = result;
         self.mutex.unlock(self.io);
         self.waker.wake();
     }
 
-    fn execute(self: *Turn) !events.Outcome {
+    fn execute(self: *Turn, rows: *?[]const events.Model) !events.Outcome {
         const a = self.args.allocator();
         const base_args = (try launch.resolve(a, self.io, self.env, self.config, self.backend)).argv;
-        var projection = if (self.source) |source| try @import("managed.zig").Launch.init(a, self.io, self.env, self.backend, source) else null;
+        const omp = @import("omp.zig");
+        if (self.effort != null and self.backend != .omp) return error.SelectionFailed;
+        var selection: ?events.ModelChoice = null;
+        if (self.source) |source| {
+            if (self.model) |model| {
+                if (model.provider != null or !std.mem.eql(u8, model.id, source.model))
+                    return error.SelectionFailed;
+            }
+            if (self.backend == .omp) selection = .{
+                .id = source.model,
+                .provider = try std.fmt.allocPrint(a, "autocode-{d}", .{source.id}),
+            };
+        } else if (self.model) |model| {
+            if (self.backend != .omp or model.id.len == 0 or
+                (model.provider orelse return error.SelectionFailed).len == 0)
+                return error.SelectionFailed;
+            selection = model;
+        }
+        var projection = if (self.source) |source| @import("managed.zig").Launch.init(a, self.io, self.env, self.backend, source) catch |err| {
+            return if (self.model != null) error.SelectionFailed else err;
+        } else null;
         defer if (projection) |*value| value.deinit(self.io);
-        const args = if (projection) |value| try std.mem.concat(a, []const u8, &.{ base_args, value.args }) else base_args;
+        const extra: []const []const u8 = if (self.prompt.len == 0) &.{ "--no-ui", "--no-session" } else if (projection) |value| value.args else &.{};
+        const args = if (extra.len == 0) base_args else try std.mem.concat(a, []const u8, &.{ base_args, extra });
         var child = try proc.Child.spawn(self.gpa, .{ .argv = args, .cwd = self.cwd, .env = if (projection != null) &projection.?.env else null });
         defer child.deinit();
         self.mutex.lockUncancelable(self.io);
@@ -179,9 +231,13 @@ pub const Turn = struct {
             .sink = .{ .ptr = self, .emit = emit, .permission = permission },
             .tools = &tools,
         };
+        if (self.prompt.len == 0) {
+            rows.* = try omp.discover(link, a);
+            return .completed;
+        }
         return switch (self.backend) {
             .pi => @import("pi.zig").run(link, self.cwd, self.prompt),
-            .omp => @import("omp.zig").run(link, self.cwd, self.prompt),
+            .omp => omp.run(link, self.prompt, selection, self.source == null, self.effort),
             .dsh => @import("dsh.zig").run(link, self.cwd, self.prompt),
         };
     }
@@ -196,7 +252,7 @@ pub const Turn = struct {
     }
 
     fn watchdog(self: *Turn) void {
-        const limit = deadline(self.io, max_turn_ms);
+        const limit = deadline(self.io, if (self.prompt.len == 0) max_discovery_ms else max_turn_ms);
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         while (self.child != null and self.stop_reason == null) {

@@ -121,6 +121,46 @@ test "picker validates its route and all IDs and allows successive commits witho
     try t.expectError(error.NotFound, service.execute(service.revision().?, .{ .pick_models = .{ .target = target, .selection = add } }, waker));
 }
 
+test "managed launch rejects removed and non-chat choices instead of falling back" {
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var service = Service.init(t.allocator, t.io, tmp.dir);
+    defer service.deinit();
+    const id = provider.presets[0].id;
+    const wake = testWaker(&service);
+    _ = try service.execute(service.revision().?, .{ .save_line = .{
+        .id = id,
+        .index = 0,
+        .url = "https://example.test/v1",
+    } }, wake);
+    _ = try service.execute(service.revision().?, .{ .enable = .{ .id = id, .enabled = true } }, wake);
+    _ = try service.execute(service.revision().?, .{ .save_key = .{ .id = id, .key = "fixture-key" } }, wake);
+    const models = [_]struct { id: []const u8, settings: api.ModelSettings }{
+        .{ .id = "first-chat", .settings = .{} },
+        .{ .id = "second-chat", .settings = .{ .reasoning = true, .efforts = 0b11000 } },
+        .{ .id = "image-only", .settings = .{ .purpose = .image } },
+    };
+    for (models) |model| {
+        _ = try service.execute(service.revision().?, .{ .save_model = .{
+            .id = id,
+            .model_id = model.id,
+            .settings = model.settings,
+            .create = true,
+        } }, wake);
+    }
+    const picked = service.source(id, "second-chat") orelse return error.MissingSelectedModel;
+    try t.expectEqualStrings("second-chat", picked.model);
+    try t.expect(picked.reasoning and picked.efforts == 0b11000);
+    try t.expect(service.source(id, "image-only") == null);
+    _ = try service.execute(service.revision().?, .{ .remove_model = .{
+        .id = id,
+        .model = "second-chat",
+    } }, wake);
+    try t.expect(service.source(id, "second-chat") == null);
+    try t.expect(service.source(id, null) != null);
+}
+
 test "detection and sync use each saved route protocol" {
     const t = std.testing;
     var tmp = t.tmpDir(.{});

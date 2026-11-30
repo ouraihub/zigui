@@ -145,7 +145,7 @@ pub const Service = struct {
                 .line_protocols = protocols,
                 .models = models,
                 .keys = keys,
-                .available = launch(item, 0) != null,
+                .available = launch(item, 0, null) != null,
             };
         }
         return projected;
@@ -175,11 +175,14 @@ pub const Service = struct {
         return .{ .allocator = self.gpa, .bytes = try provider.unseal(self.gpa, key.ciphertext) };
     }
 
-    /// Borrows launch data, including a sealed credential, from the current snapshot.
-    pub fn source(self: *const Service, id: u32) ?api.LaunchSource {
+    /// Borrows launch data including a sealed credential from the current snapshot.
+    /// An explicit model must still be a listed chat model; never fall back from it.
+    pub fn source(self: *const Service, id: u32, model: ?[]const u8) ?api.LaunchSource {
         const item = self.find(id) orelse return null;
-        for (self.launch_cursors) |cursor| if (cursor.id == id) return launch(item, cursor.next);
-        return launch(item, 0);
+        for (self.launch_cursors) |cursor| {
+            if (cursor.id == id) return launch(item, cursor.next, model);
+        }
+        return launch(item, 0, model);
     }
 
     pub fn advanceKey(self: *Service, id: u32) void {
@@ -381,11 +384,25 @@ pub const Service = struct {
     }
 };
 
-fn launch(item: provider.Provider, key_ordinal: usize) ?api.LaunchSource {
+fn launch(item: provider.Provider, key_ordinal: usize, selected: ?[]const u8) ?api.LaunchSource {
     if (!item.enabled or item.lines.len == 0) return null;
-    const model = item.firstChatModel() orelse return null;
+    const model = if (selected) |id| blk: {
+        const index = indexOf(item.models, id) orelse return null;
+        break :blk item.models[index];
+    } else item.firstChatModel() orelse return null;
+    const settings = item.modelSettings(model);
+    if (settings.purpose != .chat) return null;
     const key = item.enabledKey(key_ordinal) orelse return null;
-    return .{ .id = item.id, .name = item.name, .url = item.lines[0], .model = model, .key = key.ciphertext, .protocol = contractProtocol(item.lineProtocol(0)) };
+    return .{
+        .id = item.id,
+        .name = item.name,
+        .url = item.lines[0],
+        .model = model,
+        .key = key.ciphertext,
+        .protocol = contractProtocol(item.lineProtocol(0)),
+        .reasoning = settings.reasoning,
+        .efforts = if (settings.reasoning) settings.efforts else 0,
+    };
 }
 
 fn indexOf(strings: []const []const u8, target: []const u8) ?usize {

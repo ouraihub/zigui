@@ -70,6 +70,7 @@ pub const Workbench = struct {
         if (self.engine_manager) |manager| manager.join();
         settings_window.close(self);
         self.agent.deinit();
+        self.agent.closeCatalog();
         locations.close(self);
         if (self.terminal) |terminal| terminal.deinit();
         self.shell.deinit(self.allocator);
@@ -79,6 +80,7 @@ pub const Workbench = struct {
     pub fn beforeDestroy(ptr: *anyopaque) void {
         const self: *Workbench = @ptrCast(@alignCast(ptr));
         self.agent.deinit();
+        self.agent.closeCatalog();
         if (self.engine_manager) |manager| manager.join();
         if (self.model_services) |host| host.stop();
         settings_window.close(self);
@@ -181,8 +183,10 @@ pub const Workbench = struct {
         self.retired_config = null;
         settings_window.afterFrame(self);
         if (self.shell.conversation) |chat| {
-            const source = self.agentSource(chat.activeSource());
-            if (self.agent.handle(chat, self.workspace_path orelse self.agent_home, self.io, self.window.waker(), source)) {
+            const cwd = self.workspace_path orelse self.agent_home;
+            self.agent.refreshCatalog(chat, self.agent_home orelse cwd, self.io, self.window.waker());
+            const source = if (chat.pendingSubmission()) |request| self.agentSource(request) else null;
+            if (self.agent.handle(chat, cwd, self.io, self.window.waker(), source)) {
                 if (source) |selection| self.model_services.?.service.advanceKey(selection.id);
             }
         }
@@ -200,10 +204,24 @@ pub const Workbench = struct {
         if (space.preview == .loading) self.preview_position = position;
     }
 
-    fn agentSource(self: *Workbench, id: ?u32) ?managed.Selection {
+    fn agentSource(self: *Workbench, request: @import("autocode_shell").Conversation.Submission) ?managed.Selection {
         const host = self.model_services orelse return null;
-        const source = host.service.source(id orelse return null) orelse return null;
-        return .{ .dir = self.config_dir orelse return null, .id = source.id, .name = source.name, .url = source.url, .model = source.model, .key = source.key, .protocol = source.protocol };
+        if (request.model) |model| if (model.provider != null) return null;
+        const model_id = if (request.model) |model| model.id else null;
+        const source = host.service.source(request.source orelse return null, model_id) orelse return null;
+        if (request.effort) |effort| {
+            if (source.efforts & (@as(u8, 1) << @backingInt(effort)) == 0) return null;
+        }
+        return .{
+            .dir = self.config_dir orelse return null,
+            .id = source.id,
+            .name = source.name,
+            .url = source.url,
+            .model = source.model,
+            .key = source.key,
+            .protocol = source.protocol,
+            .reasoning = source.reasoning,
+        };
     }
 
     fn languageContext(self: *Workbench) lsp.Controller.Context {

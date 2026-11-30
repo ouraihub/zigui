@@ -22,6 +22,54 @@ test "stopping a blocked permission expires the request and reaps the process" {
     try runPeer(.omp, true);
 }
 
+test "OMP applies exact native model and effort before the prompt" {
+    try runPeerWithSelection(.omp, false, .{ .id = "org/exact-model", .provider = "fixture-native" }, .high, false);
+}
+
+test "OMP does not prompt when selected model readback differs" {
+    try runPeerWithSelection(.omp, false, .{ .id = "org/mismatch", .provider = "fixture-native" }, .high, true);
+}
+
+test "OMP does not prompt when requested effort is clamped" {
+    try runPeerWithSelection(.omp, false, .{ .id = "org/exact-model", .provider = "fixture-native" }, .max, true);
+}
+
+test "managed OMP projects the selected model, then checks its effective route" {
+    try runPeerWithSelection(.omp, false, .{ .id = "org/exact-model" }, .high, false);
+}
+
+test "OMP discovery publishes catalog and advertises only supported efforts" {
+    var temp = testing.tmpDir(.{});
+    defer temp.cleanup();
+    const exe = try std.Io.Dir.cwd().realPathFileAlloc(io, @import("agent_test_options").peer, gpa);
+    defer gpa.free(exe);
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    try env.put("OMP_EXECUTABLE", exe);
+    var cwd_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const cwd = cwd_buf[0..try temp.dir.realPath(io, &cwd_buf)];
+    var wake: Wake = .{};
+    const worker = try Turn.discover(gpa, io, .{ .ptr = &wake, .wakeFn = Wake.wake }, &env, cwd, null);
+    defer worker.deinit();
+    try wake.event.waitTimeout(io, .{ .deadline = .fromNow(io, .{ .clock = .awake, .raw = .fromSeconds(10) }) });
+    const rows = switch (worker.catalog()) {
+        .ready => |rows| rows,
+        else => return error.ExpectedCatalog,
+    };
+    try testing.expectEqual(@as(usize, 2), rows.len);
+    try testing.expectEqualStrings("org/exact-model", rows[0].id);
+    try testing.expectEqualStrings("fixture-native", rows[0].provider);
+    try testing.expectEqualStrings("Exact model", rows[0].label);
+    try testing.expectEqual(@as(u8, 0b1010011), rows[0].efforts);
+    try testing.expectEqualStrings("plain", rows[1].label);
+    try testing.expectEqual(@as(u8, 0), rows[1].efforts);
+    var queue: [Turn.capacity]events.Event = undefined;
+    const batch = worker.take(&queue);
+    defer for (queue[0..batch.len]) |event| Turn.release(gpa, event);
+    try testing.expectEqual(@as(usize, 0), batch.len);
+    try testing.expectEqual(events.Outcome.completed, batch.result.?.outcome);
+}
+
 test "managed launch files select the route protocol without embedding credentials" {
     const provider = @import("autocode_provider");
     const managed = @import("managed.zig");
@@ -49,6 +97,7 @@ test "managed launch files select the route protocol without embedding credentia
                 .model = "chat/test",
                 .key = sealed,
                 .protocol = item.protocol,
+                .reasoning = true,
             });
             const filename = projection.filename;
             {
@@ -59,6 +108,7 @@ test "managed launch files select the route protocol without embedding credentia
                 const expected_url = try std.fmt.allocPrint(arena.allocator(), "\"{s}\"", .{item.url});
                 try testing.expect(std.mem.find(u8, bytes, expected_api) != null);
                 try testing.expect(std.mem.find(u8, bytes, expected_url) != null);
+                try testing.expect(std.mem.find(u8, bytes, "\"reasoning\":true") != null);
                 try testing.expect(std.mem.find(u8, bytes, key) == null);
                 try testing.expectEqualStrings(key, projection.env.get("AUTOCODE_MANAGED_API_KEY").?);
                 try testing.expect(projection.env.get("OPENAI_API_KEY") == null);
@@ -88,6 +138,10 @@ test "isolated manager process stages an install that can be located and removed
 }
 
 fn runPeer(backend: events.Backend, stop: bool) !void {
+    return runPeerWithSelection(backend, stop, null, null, false);
+}
+
+fn runPeerWithSelection(backend: events.Backend, stop: bool, model: ?events.ModelChoice, effort: ?events.Effort, mismatch: bool) !void {
     var temp = testing.tmpDir(.{});
     defer temp.cleanup();
     const exe = try std.Io.Dir.cwd().realPathFileAlloc(io, @import("agent_test_options").peer, gpa);
@@ -102,8 +156,20 @@ fn runPeer(backend: events.Backend, stop: bool) !void {
     try env.put(name, exe);
     var cwd_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const cwd = cwd_buf[0..try temp.dir.realPath(io, &cwd_buf)];
+    const managed = if (model) |choice| choice.provider == null else false;
+    const key = if (managed) try @import("autocode_provider").seal(gpa, "test-key") else null;
+    defer if (key) |secret| gpa.free(secret);
+    const source: ?@import("managed.zig").Selection = if (key) |secret| .{
+        .dir = temp.dir,
+        .id = 7,
+        .name = "Managed fixture",
+        .url = "http://localhost:8080/v1",
+        .model = model.?.id,
+        .key = secret,
+        .reasoning = true,
+    } else null;
     var wake: Wake = .{};
-    const worker = try Turn.start(gpa, io, .{ .ptr = &wake, .wakeFn = Wake.wake }, &env, backend, cwd, "中文 🚀");
+    const worker = try Turn.startWithSource(gpa, io, .{ .ptr = &wake, .wakeFn = Wake.wake }, &env, backend, cwd, "中文 🚀", source, null, model, effort);
     defer worker.deinit();
     const deadline: std.Io.Timeout = .{ .deadline = .fromNow(io, .{ .clock = .awake, .raw = .fromSeconds(10) }) };
     var collected: std.Io.Writer.Allocating = .init(gpa);
@@ -142,6 +208,13 @@ fn runPeer(backend: events.Backend, stop: bool) !void {
             else => {},
         };
         if (batch.result) |terminal| {
+            try testing.expectEqual(mismatch, terminal.selection_failed);
+            if (mismatch) {
+                try testing.expectEqual(events.Outcome.failed, terminal.outcome);
+                try testing.expect(permission == null);
+                try testing.expectEqual(@as(usize, 0), collected.written().len);
+                return;
+            }
             try testing.expect(permission != null);
             try testing.expectEqual(if (stop) events.Outcome.canceled else .completed, terminal.outcome);
             try testing.expectEqualStrings(if (stop) "# Summary\n\n" else "# Summary\n\nDenied.", collected.written());

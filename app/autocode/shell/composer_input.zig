@@ -10,6 +10,8 @@ pub const Sources = struct {
     files: []const Entry = &.{},
     commands: menu.Commands = .{},
     pane_height: ?f32 = null,
+    providers: []const @import("zigui_model_services_view").catalog.Provider = &.{},
+    picker_blocked: bool = false,
 };
 
 pub const State = struct {

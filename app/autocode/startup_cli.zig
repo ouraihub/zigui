@@ -12,6 +12,7 @@ pub const CaptureView = enum {
     extensions,
     model_services,
     model_picker,
+    chat_model_picker,
     model_settings,
     route_settings,
     coding_partners,
@@ -43,6 +44,7 @@ pub const Options = struct {
                 std.mem.eql(u8, args[i], "--capture-settings") or
                 std.mem.eql(u8, args[i], "--capture-model-services") or
                 std.mem.eql(u8, args[i], "--capture-model-picker") or
+                std.mem.eql(u8, args[i], "--capture-chat-model-picker") or
                 std.mem.eql(u8, args[i], "--capture-model-settings") or
                 std.mem.eql(u8, args[i], "--capture-route-settings") or
                 std.mem.eql(u8, args[i], "--capture-coding-partners") or
@@ -61,6 +63,8 @@ pub const Options = struct {
                     .model_services
                 else if (std.mem.eql(u8, args[i], "--capture-model-picker"))
                     .model_picker
+                else if (std.mem.eql(u8, args[i], "--capture-chat-model-picker"))
+                    .chat_model_picker
                 else if (std.mem.eql(u8, args[i], "--capture-model-settings"))
                     .model_settings
                 else if (std.mem.eql(u8, args[i], "--capture-route-settings"))
@@ -128,6 +132,7 @@ test "capture flags select one view and require a path" {
         .{ "--capture-extensions", .extensions },
         .{ "--capture-model-services", .model_services },
         .{ "--capture-model-picker", .model_picker },
+        .{ "--capture-chat-model-picker", .chat_model_picker },
         .{ "--capture-model-settings", .model_settings },
         .{ "--capture-route-settings", .route_settings },
         .{ "--capture-coding-partners", .coding_partners },

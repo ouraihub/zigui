@@ -6,6 +6,8 @@ const codex_replay = agent.codex_replay;
 const session_list = @import("conversation_sidebar.zig");
 const presentation = @import("conversation_view.zig");
 const composer = @import("composer_input.zig");
+const model_picker = @import("chat_model_picker.zig");
+const Provider = @import("zigui_model_services_view").catalog.Provider;
 const Locale = @import("autocode_i18n").Locale;
 
 const Allocator = std.mem.Allocator;
@@ -19,7 +21,10 @@ pub const Session = struct {
     submit_failed: bool = false,
     backend: ?events.Backend = null,
     source: ?u32 = null,
+    model: ?events.ModelChoice = null,
+    effort: ?events.Effort = null,
     source_failed: bool = false,
+    model_rejected: bool = false,
     missing_backend: bool = false,
     retry_enabled: bool = false,
     reveal_end: bool = false,
@@ -28,8 +33,27 @@ pub const Session = struct {
         return .{ .draft = .init(allocator), .transcript = .init(allocator) };
     }
 
+    fn freeModel(model: events.ModelChoice, a: Allocator) void {
+        a.free(model.id);
+        if (model.provider) |provider| a.free(provider);
+    }
+
+    fn copyModel(model: events.ModelChoice, a: Allocator) Allocator.Error!events.ModelChoice {
+        const id = try a.dupe(u8, model.id);
+        errdefer a.free(id);
+        return .{ .id = id, .provider = if (model.provider) |p| try a.dupe(u8, p) else null };
+    }
+
+    fn sameModel(a: events.ModelChoice, b: events.ModelChoice) bool {
+        return std.mem.eql(u8, a.id, b.id) and if (a.provider) |provider|
+            if (b.provider) |other| std.mem.eql(u8, provider, other) else false
+        else
+            b.provider == null;
+    }
+
     fn deinit(self: *Session) void {
         self.transcript.deinit();
+        if (self.model) |model| freeModel(model, self.draft.allocator);
         self.draft.deinit();
         self.* = undefined;
     }
@@ -63,6 +87,13 @@ pub const Conversation = struct {
     running: ?Run = null,
     intent: ?Intent = null,
     submit: ui.TextFieldSubmit = .enter,
+    model_popup: model_picker.State,
+    model_popup_session: ?usize = null,
+    native_models: events.Catalog = .idle,
+    model_refresh: bool = false,
+    model_favorites: std.ArrayList(Favorite) = .empty,
+
+    const Favorite = struct { backend: events.Backend, source: ?u32, choice: events.ModelChoice };
 
     pub const Run = struct { session: usize, turn: u64, stopping: bool = false };
     pub const Intent = union(enum) { send: usize, retry: usize, stop, reply: events.Reply };
@@ -88,6 +119,7 @@ pub const Conversation = struct {
             .allocator = gpa,
             .first = Session.init(gpa),
             .search = ui.EditBuffer.init(gpa),
+            .model_popup = model_picker.State.init(gpa),
         };
     }
 
@@ -96,10 +128,19 @@ pub const Conversation = struct {
         self.sessions.deinit(self.allocator);
         self.first.deinit();
         self.search.deinit();
+        self.model_popup.deinit();
+        for (self.model_favorites.items) |favorite| Session.freeModel(favorite.choice, self.allocator);
+        self.model_favorites.deinit(self.allocator);
         self.* = undefined;
     }
 
-    pub const Submission = struct { backend: events.Backend, source: ?u32, prompt: []const u8 };
+    pub const Submission = struct {
+        backend: events.Backend,
+        source: ?u32,
+        model: ?events.ModelChoice,
+        effort: ?events.Effort,
+        prompt: []const u8,
+    };
 
     /// Borrows the prompt until the host commits the submission or changes the draft.
     pub fn submission(self: *Conversation, index: usize, retry: bool) ?Submission {
@@ -107,7 +148,13 @@ pub const Conversation = struct {
         const session = self.sessionAt(index);
         const prompt = if (retry) session.transcript.lastPrompt() else std.mem.trim(u8, session.draft.text(), " \t\r\n");
         if (prompt.len == 0 or (retry and !session.retry_enabled)) return null;
-        return .{ .backend = session.backend orelse return null, .source = session.source, .prompt = prompt };
+        return .{
+            .backend = session.backend orelse return null,
+            .source = session.source,
+            .model = session.model,
+            .effort = session.effort,
+            .prompt = prompt,
+        };
     }
 
     /// Records the prompt once, even if the child later fails to start. Retrying does not
@@ -118,6 +165,7 @@ pub const Conversation = struct {
         if (!retry) session.draft.setText("") catch unreachable;
         session.submit_failed = false;
         session.source_failed = false;
+        session.model_rejected = false;
         session.missing_backend = false;
         session.retry_enabled = true;
         session.reveal_end = true;
@@ -132,6 +180,11 @@ pub const Conversation = struct {
 
     pub fn sourceFailed(self: *Conversation, index: usize) void {
         self.sessionAtMut(index).source_failed = true;
+    }
+
+    /// The engine rejected or did not confirm the selected options before prompting.
+    pub fn modelRejected(self: *Conversation, index: usize) void {
+        self.sessionAtMut(index).model_rejected = true;
     }
 
     pub fn apply(self: *Conversation, run: Run, event: events.Event) agent.Session.Error!void {
@@ -179,8 +232,112 @@ pub const Conversation = struct {
         return self.sessionAt(self.active).backend;
     }
 
-    pub fn activeSource(self: *const Conversation) ?u32 {
-        return self.sessionAt(self.active).source;
+    /// Only a send/retry carries launch settings; its session need not be the active tab.
+    pub fn pendingSubmission(self: *Conversation) ?Submission {
+        return switch (self.intent orelse return null) {
+            .send => |index| self.submission(index, false),
+            .retry => |index| self.submission(index, true),
+            else => null,
+        };
+    }
+
+    /// Draws the model picker with read-only catalog entries. All settings stay per chat.
+    pub fn drawModels(self: *Conversation, c: *ui.Context, locale: Locale, providers: []const Provider, disabled: bool) void {
+        const session = self.sessionAtMut(self.active);
+        if (self.model_popup_session != self.active) {
+            self.model_popup.deinit();
+            self.model_popup = model_picker.State.init(self.allocator);
+            self.model_popup_session = self.active;
+        }
+        const backend = session.backend orelse return;
+        const provider: ?Provider = if (session.source) |id| found: {
+            for (providers) |p| if (p.id == id) break :found p;
+            break :found null;
+        } else null;
+        var favorites: std.ArrayList(events.ModelChoice) = .empty;
+        for (self.model_favorites.items) |entry| {
+            if (entry.backend == backend and entry.source == session.source)
+                favorites.append(c.alloc(), entry.choice) catch @panic("model favorites allocation");
+        }
+        const intent = model_picker.draw(c, &self.model_popup, .{
+            .locale = locale,
+            .backend = backend,
+            .icons = .{ .cache = self.icons },
+            .native = if (session.source != null) .failed else self.native_models,
+            .managed = provider,
+            .selection = session.model,
+            .effort = session.effort,
+            .favorites = favorites.items,
+            .disabled = disabled or (session.source != null and (provider == null or
+                !provider.?.enabled or provider.?.lines.len == 0 or
+                provider.?.enabledKeyCount() == 0)) or (session.source == null and backend != .omp),
+        }) orelse return;
+        self.applyModelIntent(session, backend, provider, intent) catch {
+            session.submit_failed = true;
+        };
+        c.changed = true;
+    }
+
+    fn applyModelIntent(self: *Conversation, session: *Session, backend: events.Backend, provider: ?Provider, intent: model_picker.Intent) Allocator.Error!void {
+        switch (intent) {
+            .refresh => self.model_refresh = true,
+            .pick => |picked| {
+                const next = if (picked) |choice| try Session.copyModel(choice, self.allocator) else null;
+                if (session.model) |previous| Session.freeModel(previous, self.allocator);
+                session.model = next;
+                session.source_failed = false;
+                session.model_rejected = false;
+                if (session.effort) |effort| {
+                    if (effortMask(provider, self.native_models, next) & effortBit(effort) == 0)
+                        session.effort = null;
+                }
+            },
+            .effort => |picked| {
+                if (picked) |effort| {
+                    if (backend != .omp or effortMask(provider, self.native_models, session.model) &
+                        effortBit(effort) == 0) return;
+                }
+                session.effort = picked;
+                session.model_rejected = false;
+            },
+            .favorite => |picked| {
+                for (self.model_favorites.items, 0..) |favorite, index| {
+                    if (favorite.backend == backend and favorite.source == session.source and
+                        Session.sameModel(favorite.choice, picked))
+                    {
+                        Session.freeModel(self.model_favorites.swapRemove(index).choice, self.allocator);
+                        return;
+                    }
+                }
+                const choice = try Session.copyModel(picked, self.allocator);
+                errdefer Session.freeModel(choice, self.allocator);
+                try self.model_favorites.append(self.allocator, .{
+                    .backend = backend,
+                    .source = session.source,
+                    .choice = choice,
+                });
+            },
+        }
+    }
+
+    fn effortBit(effort: events.Effort) u8 {
+        return @as(u8, 1) << @backingInt(effort);
+    }
+
+    fn effortMask(provider: ?Provider, native: events.Catalog, choice: ?events.ModelChoice) u8 {
+        if (provider) |p| {
+            for (p.models) |model| {
+                if (model.settings.purpose != .chat) continue;
+                if (choice == null or std.mem.eql(u8, choice.?.id, model.id))
+                    return if (model.settings.reasoning) model.settings.efforts else 0;
+            }
+        } else if (choice) |picked| {
+            if (native == .ready) for (native.ready) |model| {
+                if (Session.sameModel(picked, .{ .provider = model.provider, .id = model.id }))
+                    return model.efforts;
+            };
+        }
+        return 0;
     }
 
     pub fn newMenu(self: *Conversation, c: *ui.Context, locale: Locale, in_sidebar: bool) bool {

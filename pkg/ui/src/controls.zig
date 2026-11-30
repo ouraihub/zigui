@@ -53,7 +53,25 @@ pub fn toggleStyled(c: *Context, label: []const u8, value: *bool, opts: ToggleOp
 /// A horizontal unit interval. Drag or click to set it, arrows change it by 0.05,
 /// and Home/End select the bounds. Nonfinite input displays as zero.
 pub fn slider(c: *Context, label: []const u8, value: *f32) void {
-    c.key(label);
+    sliderStyled(c, label, label, value, null);
+}
+
+/// An integer stop in [0, last]. Drag snaps to the nearest stop; arrows move one
+/// stop and Home/End move to the bounds. `key` remains stable as the label changes.
+pub fn discreteSlider(c: *Context, key: []const u8, label: []const u8, value: *usize, last: usize) void {
+    if (last == 0) {
+        value.* = 0;
+        text(c, label, .{});
+        return;
+    }
+    const intervals: f32 = @floatFromInt(last);
+    var fraction = @as(f32, @floatFromInt(@min(value.*, last))) / intervals;
+    sliderStyled(c, key, label, &fraction, intervals);
+    value.* = if (fraction >= 1) last else @intFromFloat(@round(fraction * intervals));
+}
+
+fn sliderStyled(c: *Context, key: []const u8, label: []const u8, value: *f32, intervals: ?f32) void {
+    c.key(key);
     const th = c.theme;
     const m = th.controls;
     const row = div(c).column().itemsStart().gap(m.inset);
@@ -68,18 +86,21 @@ pub fn slider(c: *Context, label: []const u8, value: *f32) void {
         if (c.rectOf(it.id)) |r| {
             if (r.w > 2 * thumb) {
                 fraction = unit((c.input.pointer.x - r.x - thumb) / (r.w - 2 * thumb));
+                if (intervals) |n| fraction = @round(fraction * n) / n;
             }
         }
     }
     if (it.focused) for (c.input.keys()) |e| {
         if (e.mods != (Mods{})) continue;
+        const step = if (intervals) |n| 1 / n else 0.05;
         fraction = switch (e.key) {
-            .left, .down => unit(fraction - 0.05),
-            .right, .up => unit(fraction + 0.05),
+            .left, .down => unit(fraction - step),
+            .right, .up => unit(fraction + step),
             .home => 0,
             .end => 1,
             else => continue,
         };
+        if (intervals) |n| fraction = @round(fraction * n) / n;
     };
     if (fraction != unit(value.*)) {
         value.* = fraction;
@@ -93,6 +114,17 @@ pub fn slider(c: *Context, label: []const u8, value: *f32) void {
         .bg(th.surface_pressed).end();
     div(c).absolute(0, y).size(x, m.track_height).rounded(m.track_height / 2)
         .bg(th.accent).end();
+    if (intervals) |n| {
+        const count: usize = @intFromFloat(@min(n, 32));
+        const dot = @min(m.inset, m.track_height / 2);
+        for (0..count + 1) |i| {
+            const at = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(count));
+            const px = thumb + @max(0, w - 2 * thumb) * at;
+            const ink = if (at <= fraction) th.accent_text else th.muted;
+            div(c).absolute(px - dot / 2, (m.toggle_height - dot) / 2)
+                .size(dot, dot).rounded(dot / 2).bg(ink.withAlpha(ink.a * 0.65)).end();
+        }
+    }
     const r = @max(0, thumb - m.inset);
     div(c).absolute(x - r, m.inset).size(2 * r, 2 * r).rounded(r)
         .border(if (it.focused) th.focus else th.accent, m.focus_width).bg(th.accent_text).end();

@@ -133,7 +133,10 @@ pub const Shell = struct {
             "Autocode";
         const menu_was_open = s.menu.open;
         const settings_were_open = s.settingsOpen();
-        const chat_menu_open = if (s.conversation) |chat| chat.sidebar_menu or chat.central_menu else false;
+        const chat_menu_open = if (s.conversation) |chat|
+            chat.sidebar_menu or chat.central_menu or chat.model_popup.open
+        else
+            false;
         if (s.menu.draw(
             c,
             s.locale,

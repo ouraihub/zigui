@@ -10,9 +10,11 @@ pub const Controller = struct {
     config: ?std.Io.Dir = null,
     engine_operation: bool = false,
     worker: ?*Turn = null,
+    catalog_worker: ?*Turn = null,
     reducer_failed: bool = false,
 
     pub fn receive(self: *Controller, chat: *Chat) void {
+        if (self.catalog_worker) |catalog| chat.native_models = catalog.catalog();
         const worker = self.worker orelse return;
         const run = chat.running.?;
         var queue: [Turn.capacity]events.Event = undefined;
@@ -28,8 +30,38 @@ pub const Controller = struct {
         }
         if (batch.result) |result| {
             chat.finish(run, if (self.reducer_failed) .failed else result.outcome, result.missing);
+            if (result.selection_failed and !self.reducer_failed) chat.modelRejected(run.session);
             self.deinit();
         }
+    }
+
+    /// Queries the OMP catalog only on explicit picker demand, using the native home.
+    pub fn refreshCatalog(self: *Controller, chat: *Chat, root: ?[]const u8, io: std.Io, wake: base.Waker) void {
+        if (!chat.model_refresh) return;
+        chat.model_refresh = false;
+        if (chat.native_models == .loading) return;
+        defer wake.wake();
+        const env = self.env orelse {
+            chat.native_models = .failed;
+            return;
+        };
+        const home = root orelse {
+            chat.native_models = .failed;
+            return;
+        };
+        chat.native_models = .idle;
+        self.closeCatalog();
+        self.catalog_worker = Turn.discover(chat.allocator, io, wake, env, home, self.config) catch {
+            chat.native_models = .failed;
+            return;
+        };
+        chat.native_models = .loading;
+    }
+
+    /// Joins an outstanding catalog worker before the window's wake target disappears.
+    pub fn closeCatalog(self: *Controller) void {
+        if (self.catalog_worker) |catalog| catalog.deinit();
+        self.catalog_worker = null;
     }
 
     /// Reports a turn accepted by the worker, not merely a click or a draft validation.
@@ -54,7 +86,9 @@ pub const Controller = struct {
                 const env = self.env orelse return false;
                 const retry = intent == .retry;
                 const request = chat.submission(index, retry) orelse return false;
-                if (request.source != null and (source == null or source.?.id != request.source.?)) {
+                if (request.source != null and (source == null or source.?.id != request.source.? or
+                    (request.model != null and !std.mem.eql(u8, source.?.model, request.model.?.id))))
+                {
                     chat.sourceFailed(index);
                     waker.wake();
                     return false;
@@ -71,7 +105,19 @@ pub const Controller = struct {
                     waker.wake();
                     return false;
                 };
-                self.worker = Turn.startWithSource(chat.allocator, io, waker, env, request.backend, cwd, chat.turnPrompt(run), source, self.config) catch {
+                self.worker = Turn.startWithSource(
+                    chat.allocator,
+                    io,
+                    waker,
+                    env,
+                    request.backend,
+                    cwd,
+                    chat.turnPrompt(run),
+                    source,
+                    self.config,
+                    request.model,
+                    request.effort,
+                ) catch {
                     chat.finish(run, .failed, false);
                     waker.wake();
                     return false;

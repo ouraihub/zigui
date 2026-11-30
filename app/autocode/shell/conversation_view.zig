@@ -10,7 +10,6 @@ const events = @import("autocode_agent_events");
 const strings = @import("conversation_labels.zig");
 const Locale = @import("autocode_i18n").Locale;
 const labels = strings.labels;
-const backendLabel = strings.backendLabel;
 const composer = @import("composer_input.zig");
 const Command = @import("app_menu.zig").Command;
 
@@ -121,13 +120,15 @@ fn drawComposer(self: *Conversation, session: *Session, c: *ui.Context, locale: 
     };
     const actions = ui.div(c).row().wFull().px(m.gap).itemsCenter();
     defer actions.end();
-    if (session.backend) |backend| ui.badge(c, backendLabel(backend), .neutral);
+    self.drawModels(c, locale, sources.providers, sources.picker_blocked);
     const info = ui.div(c).w(0).grow(1).clip();
     const phase = session.transcript.phase;
     const status = if (run != null and run.?.stopping)
         locale.text(.agent_stopping)
     else if (session.submit_failed)
         locale.text(.message_not_added)
+    else if (session.model_rejected)
+        locale.text(.agent_model_rejected)
     else if (session.source_failed)
         locale.text(.agent_source_unavailable)
     else if (session.missing_backend)

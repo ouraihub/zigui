@@ -53,14 +53,28 @@ pub fn menu(c: *Context, key: []const u8, open: *bool, anchor: types.Id, size: t
     const r = c.rectOf(anchor) orelse return null;
     const bottom = r.y + r.h;
     const y = if (bottom + size.h <= c.size.h) bottom else r.y - size.h;
-    return popup(c, key, open, .{ .x = r.x, .y = y }, size, 0, false);
+    return popup(c, key, open, .{ .x = r.x, .y = y }, size, 0, .menu, null);
+}
+
+/// Aligns the card's right edge to the anchor's right edge, above it when possible.
+/// Falls below if there is more room there; clamps to the window either way.
+/// The full window light-dismisses without click-through. Keyboard and UIA stay
+/// inside the card, and dismissal restores the opener. Call even when closed.
+pub fn menuAboveEnd(c: *Context, key: []const u8, open: *bool, anchor: types.Id, size: types.Size) ?Popup {
+    const r = c.rectOf(anchor) orelse {
+        open.* = false;
+        return popup(c, key, open, .{}, size, 0, .scoped, anchor);
+    };
+    const below = r.y + r.h;
+    const top = if (size.h <= r.y or r.y >= c.size.h - below) r.y - size.h else below;
+    return popup(c, key, open, .{ .x = r.x + r.w - size.w, .y = top }, size, 0, .scoped, anchor);
 }
 
 /// Anchors a menu below a toolbar, leaving the toolbar above it interactive.
 /// `anchor` is in window coordinates; only the area below its bottom light-dismisses.
 pub fn menuBelow(c: *Context, key: []const u8, open: *bool, anchor: types.Rect, size: types.Size) ?Popup {
     const top = math.clamp(anchor.y + anchor.h, 0, c.size.h);
-    return popup(c, key, open, .{ .x = anchor.x }, size, top, false);
+    return popup(c, key, open, .{ .x = anchor.x }, size, top, .menu, null);
 }
 
 /// Opens a centered modal; Tab stays inside, Escape or an outside click dismisses it.
@@ -69,7 +83,7 @@ pub fn dialog(c: *Context, key: []const u8, open: *bool, size: types.Size) ?Popu
     return popup(c, key, open, .{
         .x = (c.size.w - size.w) / 2,
         .y = (c.size.h - size.h) / 2,
-    }, size, 0, true);
+    }, size, 0, .dialog, null);
 }
 
 fn popup(
@@ -79,7 +93,8 @@ fn popup(
     pos: types.Point,
     size: types.Size,
     top: f32,
-    dim: bool,
+    mode: enum { menu, scoped, dialog },
+    opener: ?types.Id,
 ) ?Popup {
     c.key(key);
     const bounds: types.Size = .{ .w = c.size.w, .h = c.size.h - top };
@@ -94,22 +109,20 @@ fn popup(
         return null;
     }
     if (state.previous == null) {
-        state.previous = c.focus;
+        state.previous = opener orelse c.focus;
         c.focus = 0;
     }
-    if (dim) {
-        _ = backdrop.bg(types.Color.black.withAlpha(0.35));
-        c.node(backdrop.index).modal_scope = true;
-    }
+    if (mode == .dialog) _ = backdrop.bg(types.Color.black.withAlpha(0.35));
+    c.node(backdrop.index).modal_scope = mode != .menu;
     c.node(backdrop.index).focus_scope = true;
-    const outside = backdrop.interact(.{ .focusable = false, .cursor = .arrow });
+    const outside = backdrop.interact(.{ .focusable = false, .preserve_focus = opener != null, .cursor = .arrow });
     const m = c.theme.controls;
     const panel = div(c).absolute(fit(pos.x, size.w, bounds.w), fit(pos.y, size.h, bounds.h))
         .size(@min(size.w, bounds.w), @min(size.h, bounds.h)).p(m.gap).gap(m.gap)
         .bg(c.theme.surface).rounded(c.theme.radius).border(c.theme.border, m.stroke).clip();
     c.node(panel.index).name = key;
     c.node(panel.index).semantic = .group;
-    _ = panel.interact(.{ .focusable = false, .cursor = .arrow });
+    _ = panel.interact(.{ .focusable = false, .preserve_focus = opener != null, .cursor = .arrow });
     const p: Popup = .{ .c = c, .backdrop = backdrop, .panel = panel, .open = open, .state = state };
     if (outside.clicked) {
         p.dismiss();

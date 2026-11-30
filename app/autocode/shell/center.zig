@@ -313,6 +313,9 @@ fn pane(app: *shell.Shell, c: *ui.Context, tab: Tab, across: bool, split: bool, 
             .files = files,
             .commands = @import("navigation.zig").enabled(app),
             .pane_height = height,
+            .providers = if (app.preferences.services) |*view| view.providers else &.{},
+            .picker_blocked = app.menu.open or app.settingsOpen() or app.center.split_menu or
+                app.conversation.?.sidebar_menu or app.conversation.?.central_menu,
         })) |cmd| app.dispatchCommand(c, cmd);
     } else if (tab == .extensions) {
         _ = app.extensions.draw(c, locale);

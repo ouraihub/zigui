@@ -1,6 +1,7 @@
 //! OMP JSONL protocol v2 (`--mode rpc-ui`). Prompt results can precede session quiescence.
 const std = @import("std");
 const wire = @import("wire.zig");
+const events = @import("autocode_agent_events");
 const get = wire.get;
 const eq = wire.eq;
 const text = wire.text;
@@ -8,27 +9,14 @@ const text = wire.text;
 const max_frame_bytes = 64 * 1024 * 1024;
 const max_chunks = 65_536;
 
-pub fn run(link: wire.Link, _: []const u8, prompt: []const u8) !wire.Outcome {
-    while (true) {
-        const parsed = try nextFrame(link);
-        defer parsed.deinit();
-        const kind = get(parsed.value, "type");
-        if (eq(kind, "ready")) {
-            const versions = get(parsed.value, "supportedProtocolVersions");
-            if (wire.uint(get(parsed.value, "protocolVersion")) == 2) break;
-            if (versions != .array) return error.Protocol;
-            for (versions.array.items) |version| {
-                if (wire.uint(version) == 2) break;
-            } else return error.Protocol;
-            break;
-        }
-        if (eq(kind, "extension_ui_request")) try dialog(link, parsed.value);
-    }
-
-    try request(link, .{ .type = "negotiate_protocol", .id = "1", .protocolVersion = 2 });
-    try request(link, .{ .type = "set_event_filter", .id = "2", .events = null, .messageUpdates = "delta" });
-    try request(link, .{ .type = "set_ask_dialog", .id = "3", .enabled = true });
-    try request(link, .{ .type = "get_state", .id = "4" });
+pub fn run(link: wire.Link, prompt: []const u8, model: ?events.ModelChoice, native: bool, effort: ?events.Effort) !wire.Outcome {
+    try ready(link, false);
+    try acknowledge(link, .{ .type = "negotiate_protocol", .id = "1", .protocolVersion = 2 });
+    try acknowledge(link, .{ .type = "set_event_filter", .id = "2", .events = null, .messageUpdates = "delta" });
+    try acknowledge(link, .{ .type = "set_ask_dialog", .id = "3", .enabled = true });
+    configure(link, model, native, effort) catch |err| {
+        return if (model != null or effort != null) error.SelectionFailed else err;
+    };
 
     const prompt_id = "5";
     try link.send(.{ .type = "prompt", .id = prompt_id, .message = prompt });
@@ -72,20 +60,117 @@ pub fn run(link: wire.Link, _: []const u8, prompt: []const u8) !wire.Outcome {
     }
 }
 
-fn request(link: wire.Link, command: anytype) !void {
-    try link.send(command);
+fn configure(link: wire.Link, model: ?events.ModelChoice, native: bool, effort: ?events.Effort) !void {
+    if (native) if (model) |choice| {
+        try acknowledge(link, .{ .type = "set_model", .id = "model", .provider = choice.provider.?, .modelId = choice.id });
+    };
+    if (effort) |level| try acknowledge(link, .{ .type = "set_thinking_level", .id = "effort", .level = @tagName(level) });
+    const state = try request(link, .{ .type = "get_state", .id = "4" }, false);
+    defer state.deinit();
+    const data = get(state.value, "data");
+    if (model) |choice| {
+        const actual = get(data, "model");
+        if (!eq(get(actual, "provider"), choice.provider.?) or !eq(get(actual, "id"), choice.id)) return error.Protocol;
+    }
+    if (effort) |level| {
+        if (!eq(get(data, "thinkingLevel"), @tagName(level))) return error.Protocol;
+    }
+}
+
+pub fn discover(link: wire.Link, arena: std.mem.Allocator) ![]const events.Model {
+    try ready(link, true);
+    const negotiated = try request(link, .{ .type = "negotiate_protocol", .id = "1", .protocolVersion = 2 }, true);
+    negotiated.deinit();
+    const reply = try request(link, .{ .type = "get_available_models", .id = "2" }, true);
+    defer reply.deinit();
+    const models = get(get(reply.value, "data"), "models");
+    if (models != .array) return error.Protocol;
+    const rows = try arena.alloc(events.Model, @min(models.array.items.len, 1024));
+    var len: usize = 0;
+    for (models.array.items[0..rows.len]) |model| {
+        const id = field(model, "id") orelse continue;
+        const provider = field(model, "provider") orelse continue;
+        for (rows[0..len]) |row| {
+            if (std.mem.eql(u8, row.provider, provider) and std.mem.eql(u8, row.id, id)) break;
+        } else {
+            rows[len] = try catalogRow(arena, model, id, provider);
+            len += 1;
+        }
+    }
+    return rows[0..len];
+}
+
+fn catalogRow(arena: std.mem.Allocator, model: wire.Value, id: []const u8, provider: []const u8) !events.Model {
+    const label = field(model, "name") orelse id;
+    const levels = get(get(model, "thinking"), "efforts");
+    var efforts: u8 = 0;
+    if (wire.yes(get(model, "reasoning")) and levels == .array) {
+        for (levels.array.items[0..@min(levels.array.items.len, 32)]) |item| {
+            const name = wire.str(item) orelse continue;
+            const level = std.meta.stringToEnum(events.Effort, name) orelse continue;
+            efforts |= @as(u8, 1) << @backingInt(level);
+        }
+        if (efforts != 0) efforts |= 1; // OMP exposes off independently of thinking.efforts.
+    }
+    return .{
+        .id = try arena.dupe(u8, id),
+        .provider = try arena.dupe(u8, provider),
+        .label = try arena.dupe(u8, label),
+        .efforts = efforts,
+    };
+}
+
+fn field(model: wire.Value, key: []const u8) ?[]const u8 {
+    const value = text(model, key) orelse return null;
+    if (value.len == 0 or value.len > 512 or std.mem.indexOfScalar(u8, value, 0) != null) return null;
+    return value;
+}
+
+fn ready(link: wire.Link, discovery: bool) !void {
     while (true) {
         const parsed = try nextFrame(link);
         defer parsed.deinit();
+        const kind = get(parsed.value, "type");
+        if (eq(kind, "ready")) {
+            if (wire.uint(get(parsed.value, "protocolVersion")) == 2) return;
+            const versions = get(parsed.value, "supportedProtocolVersions");
+            if (versions != .array) return error.Protocol;
+            for (versions.array.items) |version| {
+                if (wire.uint(version) == 2) return;
+            }
+            return error.Protocol;
+        }
+        if (eq(kind, "extension_ui_request")) {
+            if (discovery) return error.Protocol;
+            try dialog(link, parsed.value);
+        }
+    }
+}
+
+fn acknowledge(link: wire.Link, command: anytype) !void {
+    const reply = try request(link, command, false);
+    reply.deinit();
+}
+
+fn request(link: wire.Link, command: anytype, discovery: bool) !std.json.Parsed(wire.Value) {
+    try link.send(command);
+    while (true) {
+        const parsed = try nextFrame(link);
+        var matched = false;
+        defer if (!matched) parsed.deinit();
         const frame = parsed.value;
         const kind = get(frame, "type");
         if (eq(kind, "response") and try matchesResponse(frame, command.id, command.type)) {
             if (comptime @hasField(@TypeOf(command), "protocolVersion")) {
                 if (wire.uint(get(get(frame, "data"), "protocolVersion")) != command.protocolVersion) return error.Protocol;
             }
-            return;
+            matched = true;
+            return parsed;
         }
-        if (eq(kind, "extension_ui_request")) try dialog(link, frame);
+        if (eq(kind, "extension_ui_request")) {
+            if (discovery) return error.Protocol;
+            try dialog(link, frame);
+        }
     }
 }
 

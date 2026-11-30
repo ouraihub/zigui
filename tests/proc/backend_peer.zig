@@ -46,8 +46,12 @@ pub fn main(init: std.process.Init) !void {
     const wire: Wire = .{ .input = &reader, .output = &output.interface, .gpa = init.gpa };
     if (std.mem.eql(u8, args[1], "--profile") and std.mem.eql(u8, args[2], "acp")) return dsh(wire);
     if (!std.mem.eql(u8, args[1], "--mode")) return error.WrongMode;
-    if (std.mem.eql(u8, args[2], "rpc")) return piOrOmp(wire, false);
-    if (std.mem.eql(u8, args[2], "rpc-ui") and args.len == 5 and std.mem.eql(u8, args[4], "always-ask")) return piOrOmp(wire, true);
+    if (std.mem.eql(u8, args[2], "rpc")) return piOrOmp(wire, false, false, false);
+    if (std.mem.eql(u8, args[2], "rpc-ui") and (args.len == 5 or args.len == 7 or args.len == 9) and std.mem.eql(u8, args[4], "always-ask")) {
+        if (args.len == 7 and (!std.mem.eql(u8, args[5], "--no-ui") or !std.mem.eql(u8, args[6], "--no-session"))) return error.WrongCatalogFlags;
+        if (args.len == 9 and (!std.mem.eql(u8, args[5], "-e") or !std.mem.eql(u8, args[7], "--model") or !std.mem.eql(u8, args[8], "autocode-7/org/exact-model"))) return error.WrongManagedModel;
+        return piOrOmp(wire, true, args.len == 7, args.len == 9);
+    }
     return error.WrongMode;
 }
 
@@ -59,22 +63,74 @@ fn delta(wire: Wire, text: []const u8) !void {
     try wire.send(.{ .type = "message_update", .assistantMessageEvent = .{ .type = "text_delta", .delta = text } });
 }
 
-fn piOrOmp(wire: Wire, omp: bool) !void {
+fn piOrOmp(wire: Wire, omp: bool, discovery: bool, managed: bool) !void {
     if (omp) {
         try wire.send(.{ .type = "ready", .protocolVersion = 1, .supportedProtocolVersions = [_]u32{ 1, 2 } });
         const negotiate = try wire.command("type", "negotiate_protocol");
         defer negotiate.deinit();
         try response(wire, negotiate.value, .{ .protocolVersion = 2 });
         try wire.send(.{ .type = "session_settled" });
+        if (discovery) {
+            const catalog = try wire.command("type", "get_available_models");
+            defer catalog.deinit();
+            try response(wire, catalog.value, .{ .models = .{
+                .{ .id = "org/exact-model", .provider = "fixture-native", .name = "Exact model", .reasoning = true, .thinking = .{ .efforts = .{ "minimal", "high", "max", "future" } } },
+                .{ .id = "plain", .provider = "other", .reasoning = false },
+                .{ .id = "invalid", .provider = "" },
+            } });
+            const extra = wire.read() catch |err| switch (err) {
+                error.EndOfStream => return,
+                else => return err,
+            };
+            extra.deinit();
+            return error.UnexpectedCatalogCommand;
+        }
         for ([_][]const u8{ "set_event_filter", "set_ask_dialog" }) |name| {
             const cmd = try wire.command("type", name);
             defer cmd.deinit();
             try response(wire, cmd.value, .{});
         }
     }
-    const state = try wire.command("type", "get_state");
+    var state = try wire.read();
+    var selected = false;
+    var mismatch = false;
+    var effort_mismatch = false;
+    if (managed or (omp and equal(get(state.value, "type"), "set_model"))) {
+        if (!managed) {
+            const model = state;
+            defer model.deinit();
+            mismatch = equal(get(model.value, "modelId"), "org/mismatch");
+            if (!equal(get(model.value, "provider"), "fixture-native") or
+                (!mismatch and !equal(get(model.value, "modelId"), "org/exact-model"))) return error.WrongModel;
+            try response(wire, model.value, .{});
+        }
+        {
+            const effort = if (managed) state else try wire.command("type", "set_thinking_level");
+            defer effort.deinit();
+            if (!equal(get(effort.value, "type"), "set_thinking_level")) return error.WrongCommand;
+            effort_mismatch = equal(get(effort.value, "level"), "max");
+            if (!effort_mismatch and !equal(get(effort.value, "level"), "high")) return error.WrongEffort;
+            try response(wire, effort.value, .{});
+        }
+        selected = true;
+        state = try wire.command("type", "get_state");
+    }
     defer state.deinit();
-    try response(wire, state.value, .{ .model = .{ .id = "fixture", .provider = "fixture" } });
+    if (!equal(get(state.value, "type"), "get_state")) return error.WrongCommand;
+    try response(wire, state.value, .{
+        .model = .{
+            .id = if (selected) @as([]const u8, "org/exact-model") else "fixture",
+            .provider = if (managed) @as([]const u8, "autocode-7") else if (selected) "fixture-native" else "fixture",
+        },
+        .thinkingLevel = if (selected) @as([]const u8, "high") else "off",
+    });
+    if (mismatch or effort_mismatch) {
+        const unexpected = try wire.command("type", "prompt");
+        defer unexpected.deinit();
+        // If the worker ignores the mismatch, make the unexpected prompt succeed.
+        try response(wire, unexpected.value, .{ .agentInvoked = false });
+        return;
+    }
     const cmd = try wire.command("type", "prompt");
     defer cmd.deinit();
     if (!equal(get(cmd.value, "message"), "中文 🚀")) return error.WrongPrompt;

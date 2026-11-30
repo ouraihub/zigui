@@ -39,10 +39,37 @@ pub fn run(
     window.frame();
     switch (options.capture_view) {
         .model_services, .model_picker, .model_settings, .route_settings, .coding_partners => return captureSettings(app, options.capture_view, options.capture.?),
+        .chat_model_picker => return captureChatPicker(app, options.capture.?),
         else => {},
     }
     try smoke.exerciseWorkbench(app, options, original_theme);
     if (options.capture) |path| try captureFrame(app, window, path);
+}
+
+fn captureChatPicker(app: *Workbench, path: []const u8) !void {
+    const window = app.window;
+    const chat = app.shell.conversation.?;
+    // Isolated visual fixture: no CLI, model request, or credentials.
+    chat.native_models = .{ .ready = &.{
+        .{ .id = "fixture-chat", .provider = "example", .label = "Example Chat" },
+        .{
+            .id = "fixture-reasoning",
+            .provider = "example",
+            .label = "Example Reasoning",
+            .efforts = 0b0011100,
+        },
+    } };
+    const index = try chat.newSession(.omp);
+    chat.sessionAtMut(index).source = null;
+    window.frame();
+    const zh = app.shell.locale == .zh_cn;
+    try clickWindow(window, if (zh) "OMP · 引擎默认" else "OMP · Engine default");
+    try clickWindow(window, "Example Reasoning (example/fixture-reasoning)");
+    try clickWindow(window, if (zh) "推理强度: 默认" else "Reasoning: Default");
+    window.ctx.input.pushKey(.{ .key = .end });
+    window.frame();
+    if (!chat.model_popup.open or chat.sessionAt(index).effort != .high) return error.ChatPickerMissing;
+    return captureFrame(app, window, path);
 }
 
 fn captureSettings(app: *Workbench, view: cli.CaptureView, path: []const u8) !void {
