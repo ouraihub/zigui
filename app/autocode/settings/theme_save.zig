@@ -154,6 +154,21 @@ pub fn patchTerminal(
     return patchMember(arena, source, normalized, path, encoded);
 }
 
+pub fn patchGeneral(arena: Allocator, source: []const u8, change: contract.General.Change) (json.Error || error{InvalidSettings})![]const u8 {
+    const normalized = try json.normalize(arena, source);
+    const root = try json.parseNormalized(arena, normalized);
+    if (root != .object) return error.InvalidSettings;
+    const key = @tagName(change);
+    const path: []const []const u8 = switch (change) {
+        .restore_unsaved_buffers, .trust_all_worktrees => &.{ "session", key },
+        else => &.{key},
+    };
+    const value = try switch (change) {
+        inline else => |item| std.json.Stringify.valueAlloc(arena, item, .{}),
+    };
+    return patchMember(arena, source, normalized, path, value);
+}
+
 fn patchMember(arena: Allocator, source: []const u8, normalized: []const u8, path: []const []const u8, value: []const u8) (json.Error || error{InvalidSettings})![]const u8 {
     const found = try fields(arena, normalized, .{ path[0], "" });
     if (found.values[0]) |span| {

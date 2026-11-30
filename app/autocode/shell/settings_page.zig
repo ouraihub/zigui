@@ -5,6 +5,7 @@ const settings = @import("autocode_settings_contract");
 const nav = @import("settings_nav.zig");
 const content_view = @import("settings_content.zig");
 const terminal_view = @import("settings_terminal.zig");
+const general_view = @import("settings_general.zig");
 const ThemeChoice = settings.ThemeChoice;
 pub const ModelServices = @import("zigui_model_services_view").Page;
 pub const CodingPartners = @import("coding_partners.zig").Page;
@@ -23,6 +24,8 @@ pub const Change = union(enum) {
     terminal: settings.Terminal.Change,
     edit_terminal_json: void,
     reload_terminal_json: void,
+    general: settings.General.Change,
+    settings_profile: ?[]const u8,
 };
 
 const select_width = 200;
@@ -52,6 +55,11 @@ pub const Page = struct {
     icon_save_failed: bool = false,
     /// Same immutable binding snapshot shown by the workbench's read-only keymap viewer.
     keymap_bindings: []const settings.Binding = &.{},
+    general_settings: settings.General = .{},
+    general_save_failed: bool = false,
+    general_profiles: []const []const u8 = &.{},
+    general_profile: ?[]const u8 = null,
+    update_status: ?[]const u8 = null,
     /// Confirmed user preferences and the size inherited when no override is set.
     terminal_settings: settings.Terminal = .{},
     terminal_buffer_font_size: f32 = 15,
@@ -210,6 +218,7 @@ pub const Page = struct {
         const focus = if (tree_size == null and entry.section == .appearance)
             content_view.drawAppearance(self, c, locale, theme, theme_name, page, null, dropdown_width)
         else switch (entry.content()) {
+            .general, .general_settings, .general_security, .general_recovery, .general_profiles, .general_update => general_view.draw(self, c, locale, page, entry, pane_width),
             .appearance, .language, .theme => content_view.drawAppearance(self, c, locale, theme, theme_name, page, entry, dropdown_width),
             .partners => self.partners.draw(c, locale),
             .services => if (self.services) |*services| services.draw(c, if (locale == .zh_cn) .zh_cn else .en, if (tree_size) |size| @max(0, size.w - nav_width - m.stroke) else @max(0, controls_width)) else drawUnavailable(c, locale, page, entry),

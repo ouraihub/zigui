@@ -37,6 +37,12 @@ pub const Title = struct {
 
 pub const Content = enum {
     unavailable,
+    general,
+    general_settings,
+    general_security,
+    general_recovery,
+    general_profiles,
+    general_update,
     appearance,
     language,
     theme,
@@ -70,12 +76,12 @@ const Category = struct {
 };
 
 const categories = std.EnumArray(Section, Category).init(.{
-    .general = .{ .title = title("General", "常规"), .topics = &.{
-        topic("General Settings", "常规设置"),
-        topic("Security", "安全"),
-        topic("Workspace Restoration", "工作区恢复"),
-        topic("Scoped Settings", "作用域设置"),
-        topic("Auto Update", "自动更新"),
+    .general = .{ .title = title("General", "常规"), .content = .general, .topics = &.{
+        .{ .title = title("General Settings", "常规设置"), .content = .general_settings, .terms = title("accessible close window native path prompts private files redact open behavior reveal", "无障碍 关闭 窗口 系统路径 对话框 私密文件 默认打开方式") },
+        .{ .title = title("Security", "安全"), .content = .general_security, .terms = title("trust projects restricted", "信任项目 受限") },
+        .{ .title = title("Workspace Restoration", "工作区恢复"), .content = .general_recovery, .terms = title("restore unsaved buffers startup", "恢复未保存的缓冲区 启动时恢复") },
+        .{ .title = title("Scoped Settings", "作用域设置"), .content = .general_profiles, .terms = title("settings profiles", "设置配置文件") },
+        .{ .title = title("Auto Update", "自动更新"), .content = .general_update },
     } },
     .appearance = .{ .title = title("Appearance", "外观"), .content = .appearance, .topics = &.{
         .{ .title = title("Language", "语言"), .content = .language, .terms = title("Display language English", "界面语言 简体中文") },

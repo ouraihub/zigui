@@ -192,7 +192,7 @@ pub fn draw(app: *shell.Shell, c: *ui.Context, extent: ui.Size) ?ui.Id {
                 } else if (ui.tabButton(c, "workspace", locale.text(.workspace), app.active_tab == .workspace).clicked) {
                     app.active_tab = .workspace;
                 }
-                if (icon(c, "close-workspace", locale.text(.close_tab), .close, false))
+                if (!app.general.accessible_mode and icon(c, "close-workspace", locale.text(.close_tab), .close, false))
                     app.hideWorkspace();
             } else if (app.conversation == null) {
                 if (icon(c, "open-workspace", locale.text(.open_tab), .plus, false)) app.revealWorkspace();
@@ -201,12 +201,16 @@ pub fn draw(app: *shell.Shell, c: *ui.Context, extent: ui.Size) ?ui.Id {
                 if (ui.tabButton(c, "extensions", locale.text(.extensions), app.active_tab == .extensions).clicked) {
                     app.active_tab = .extensions;
                 }
-                if (icon(c, "close-extensions", locale.text(.ext_close_tab), .close, false)) {
-                    app.extensions_open = false;
-                    if (app.active_tab == .extensions) app.active_tab = companion;
-                    app.focus_request = .center;
-                }
+                if (!app.general.accessible_mode and icon(c, "close-extensions", locale.text(.ext_close_tab), .close, false))
+                    app.hideExtensions();
             }
+        }
+        if (app.general.accessible_mode) {
+            // The scrollable tab strip can hide these even when its tab is still open.
+            if (app.workspace_open and icon(c, "close-workspace", locale.text(.close_tab), .close, false))
+                app.hideWorkspace();
+            if (app.extensions_open and icon(c, "close-extensions", locale.text(.ext_close_tab), .close, false))
+                app.hideExtensions();
         }
         if (state.split != null) {
             if (icon(c, "join-panes", locale.text(.join_panes), .merge_panes, false)) {
@@ -216,7 +220,7 @@ pub fn draw(app: *shell.Shell, c: *ui.Context, extent: ui.Size) ?ui.Id {
         } else {
             // Moving a tab needs a second real item; no blank pane or cloned composer.
             const enabled = app.workspace_open and app.workspace.selection != null and
-                app.active_tab != .extensions and !state.zoomed and !app.settingsOpen() and
+                (app.active_tab == companion or app.active_tab == .workspace) and !state.zoomed and !app.settingsOpen() and
                 (horizontal or vertical);
             splitButton(app, c, enabled, horizontal, vertical);
         }
@@ -336,6 +340,16 @@ fn pane(app: *shell.Shell, c: *ui.Context, tab: Tab, across: bool, split: bool, 
                 .wrap = true,
             });
             ui.text(c, locale.text(.welcome), .{ .color = th.muted, .wrap = true });
+            if (app.conversation != null) {
+                const actions = ui.div(c).wFull().itemsStart().gap(m.gap);
+                defer actions.end();
+                if (ui.button(c, locale.text(.open_folder), .{ .key = "launchpad-folder" }).clicked)
+                    app.dispatchCommand(c, .open_folder);
+                if (ui.button(c, locale.text(.open_file), .{ .key = "launchpad-file" }).clicked)
+                    app.dispatchCommand(c, .open_file);
+                if (ui.button(c, locale.text(.open_recent), .{ .key = "launchpad-recent" }).clicked)
+                    app.dispatchCommand(c, .open_recent);
+            }
         }
     }
     if (split and app.focus_request == null and !app.menu.open and !app.center.split_menu and

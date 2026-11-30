@@ -1,6 +1,7 @@
 //! UI-thread handoff for asynchronous project search and result navigation.
 const project = @import("autocode_project");
 const Workbench = @import("workbench.zig").Workbench;
+const editor = @import("workspace_editor.zig");
 
 /// Takes ownership only of a result for the current query and workspace.
 pub fn receive(
@@ -14,7 +15,21 @@ pub fn receive(
         picker.search_revision != picker.query.?.revision) return;
     if (result.*) |value| {
         if (value) |hits| {
-            picker.search = .{ .result = hits };
+            var visible = hits;
+            if (app.config.general.redact_private_values) {
+                const filtered = visible.arena.allocator().alloc(project.SearchResult.Hit, hits.hits.len) catch {
+                    picker.search = .failed;
+                    return;
+                };
+                var count: usize = 0;
+                for (hits.hits) |hit| {
+                    if (editor.protected(app, hit.path)) continue;
+                    filtered[count] = hit;
+                    count += 1;
+                }
+                visible.hits = filtered[0..count];
+            }
+            picker.search = .{ .result = visible };
             result.* = null;
         } else |_| {
             picker.search = .failed;
@@ -29,6 +44,7 @@ pub fn handle(app: *Workbench) void {
     const worker = app.worker orelse return;
     if (picker.picked_hit) |hit| {
         picker.picked_hit = null;
+        if (editor.protected(app, hit.path)) return;
         app.openPreview(hit.path, null);
         if (app.shell.workspace.preview == .loading) app.preview_position = .{
             .line = hit.line,

@@ -28,6 +28,25 @@ pub const Workspace = struct {
     };
     const LanguageService = @import("autocode_language_contract").State;
 
+    pub const EditAction = enum { begin, save, discard };
+    pub const EditNote = enum { saved, discarded, conflict, failed, invalid_edit, private_draft, memory_only, recovered, restricted, limit };
+
+    /// Borrowed only between host hooks. Masked buffers are never passed to textField.
+    edit: ?*ui.EditBuffer = null,
+    edit_action: ?EditAction = null,
+    edit_note: ?EditNote = null,
+    edit_enabled: bool = false,
+    edit_dirty: bool = false,
+    edit_private: bool = false,
+    edit_memory_only: bool = false,
+    edit_read_only: bool = false,
+    edit_generation: usize = 0,
+    edit_focus: bool = false,
+    confirm_discard: bool = false,
+    masked: bool = false,
+    drafts: []const []const u8 = &.{},
+    draft_request: ?[]const u8 = null,
+
     status: enum { absent, loading, ready, failed } = .absent,
     entries: []const project.Entry = &.{},
     selection: ?[]const u8 = null,
@@ -172,6 +191,13 @@ pub const Workspace = struct {
             const entry = self.entries[index];
             const folder = entry.kind == .directory;
             const closed = folder and self.collapsed.contains(entry.id);
+            var unsaved = false;
+            if (!folder) for (self.drafts) |draft| {
+                if (std.mem.eql(u8, draft, entry.id)) {
+                    unsaved = true;
+                    break;
+                }
+            };
             const selected = if (self.selection) |path| std.mem.eql(u8, path, entry.id) else false;
             c.key(entry.id);
             const row = ui.div(c).row().wFull().h(row_h).shrink(0)
@@ -193,7 +219,7 @@ pub const Workspace = struct {
                 self.icons.chevron(c, !closed);
             } else ui.div(c).w(m.icon_size).shrink(0).end();
             if (folder) self.icons.folder(c, entry.name, !closed) else self.icons.file(c, entry.name);
-            ui.text(c, entry.name, .{ .truncate = true });
+            if (unsaved) ui.textf(c, .{ .truncate = true }, "{s} •", .{entry.name}) else ui.text(c, entry.name, .{ .truncate = true });
             if (!it.clicked) continue;
             if (folder) {
                 if (self.collapsed.fetchRemove(entry.id)) |old| {
@@ -211,7 +237,7 @@ pub const Workspace = struct {
 
     /// Every searchable preview supplies logical lines, even without syntax highlighting.
     pub fn documentLines(self: *const Workspace) ?[]const []const u8 {
-        if (self.selection == null or self.preview != .lines or self.preview.lines.len == 0) return null;
+        if (self.masked or self.edit != null or self.selection == null or self.preview != .lines or self.preview.lines.len == 0) return null;
         return self.preview.lines;
     }
 
@@ -258,12 +284,40 @@ pub const Workspace = struct {
         }
         const opts: ui.TextOptions = .{ .color = c.theme.muted, .wrap = true };
         if (self.status == .absent) return ui.text(c, lang.text(.no_project), opts);
-        const selection = self.selection orelse return ui.text(c, lang.text(.select_file), opts);
+        const selection = self.selection orelse {
+            _ = self.draftBar(c, lang);
+            return ui.text(c, lang.text(.select_file), opts);
+        };
         if (self.language_name) |name| {
             ui.textf(c, .{ .truncate = true, .weight = .semibold }, "{s}  ·  {s}", .{
                 selection, name,
             });
         } else ui.textf(c, .{ .truncate = true, .weight = .semibold }, "{s}", .{selection});
+        const reserved = self.draftBar(c, lang);
+        if (self.masked) return ui.text(c, translated(lang, "私有文件内容已隐藏。", "Private file content is hidden."), opts);
+        if (self.edit) |edit| {
+            c.key(selection);
+            const slot = ui.div(c).wFull();
+            defer slot.end();
+            c.keyInt(self.edit_generation);
+            const field = ui.div(c).wFull();
+            defer field.end();
+            const rows: u16 = @intFromFloat(std.math.clamp(@floor((height - reserved - 2 * c.theme.controls.gap) / (self.font_size * 1.5)), 2, 120));
+            const reply = ui.textField(c, translated(lang, "文档编辑器", "Document editor"), edit, .{ .rows = rows, .mono = true, .font_size = self.font_size, .read_only = self.edit_read_only });
+            if (reply.id == c.focus and !reply.composing and !self.edit_read_only) for (c.input.keys()) |event| {
+                if (event.key == .s and event.mods == (ui.input.Mods{ .ctrl = true }) and (self.edit_dirty or reply.changed)) self.edit_action = .save;
+            };
+            if (self.edit_focus) {
+                c.setFocus(reply.id);
+                self.edit_focus = false;
+            }
+            if (reply.failure != null and self.edit_note != .invalid_edit) {
+                self.edit_note = .invalid_edit;
+                c.changed = true;
+            }
+            if (reply.changed and self.edit_note == .invalid_edit and reply.failure == null) self.edit_note = null;
+            return;
+        }
         switch (self.preview) {
             .none, .loading => ui.text(c, lang.text(.reading), opts),
             .invalid => ui.text(c, lang.text(.invalid_text), opts),
@@ -274,7 +328,7 @@ pub const Workspace = struct {
                     _ = language_service.draw(&self.lsp, c, lang);
                     return ui.text(c, lang.text(.empty_file), opts);
                 }
-                var viewport = @max(0, height - language_service.draw(&self.lsp, c, lang));
+                var viewport = @max(0, height - reserved - language_service.draw(&self.lsp, c, lang));
                 if (self.markdown_doc) |doc| {
                     const toolbar = ui.div(c).row().wFull().gap(c.theme.controls.inset);
                     const prefix = c.theme.font_size * 1.5 + 2 * c.theme.controls.button_pad_y;
@@ -334,6 +388,69 @@ pub const Workspace = struct {
             },
         }
     }
+    fn draftBar(self: *Workspace, c: *ui.Context, lang: Locale) f32 {
+        const m = c.theme.controls;
+        const row_height = c.theme.font_size * 1.5 + 2 * m.button_pad_y;
+        var rows: f32 = 0;
+        if (self.edit != null or (self.edit_enabled and !self.masked and self.preview == .lines)) {
+            const row = ui.div(c).row().wFull().h(row_height).gap(m.inset).itemsCenter();
+            defer row.end();
+            rows += 1;
+            if (self.edit != null) {
+                const save_label = if (self.masked) translated(lang, "保存隐藏的修改", "Save hidden changes") else translated(lang, "保存", "Save");
+                if (ui.button(c, save_label, .{ .key = "save-document", .disabled = !self.edit_dirty or self.edit_read_only }).clicked) self.edit_action = .save;
+                if (ui.button(c, if (self.confirm_discard)
+                    translated(lang, "确认放弃修改", "Confirm discard changes")
+                else if (self.edit_dirty)
+                    translated(lang, "放弃修改…", "Discard changes…")
+                else
+                    translated(lang, "返回预览", "Back to preview"), .{ .key = "discard-document" }).clicked)
+                {
+                    if (self.edit_dirty and !self.confirm_discard) {
+                        self.confirm_discard = true;
+                        c.changed = true;
+                    } else self.edit_action = .discard;
+                }
+            } else if (ui.button(c, translated(lang, "编辑", "Edit"), .{ .key = "edit-document" }).clicked) self.edit_action = .begin;
+        }
+        if (self.drafts.len != 0) {
+            const row = ui.div(c).row().wFull().h(row_height).gap(m.inset).itemsCenter().scrollX();
+            defer row.end();
+            rows += 1;
+            ui.text(c, translated(lang, "未保存：", "Unsaved:"), .{});
+            for (self.drafts) |path| {
+                const name = c.alloc().dupe(u8, path) catch @panic("draft tab: out of memory");
+                if (ui.tabButton(c, path, name, if (self.selection) |selected| std.mem.eql(u8, path, selected) else false).clicked) self.draft_request = path;
+            }
+        }
+        const note = self.edit_note orelse if (self.edit_private and self.edit != null)
+            EditNote.private_draft
+        else if (self.edit_memory_only)
+            EditNote.memory_only
+        else
+            null;
+        if (note) |value| {
+            const message = switch (value) {
+                .saved => translated(lang, "已保存。", "Saved."),
+                .discarded => translated(lang, "已放弃草稿。", "Draft discarded."),
+                .conflict => translated(lang, "磁盘文件已变更或不安全；草稿仍保留。", "File changed on disk or is unsafe; your draft was kept."),
+                .failed => translated(lang, "操作失败；未放弃草稿。", "Operation failed; your draft was not discarded."),
+                .invalid_edit => translated(lang, "编辑未应用。仅支持有限大小的 UTF-8 文本。", "Edit rejected. Only bounded UTF-8 text is supported."),
+                .private_draft => translated(lang, "私有文件草稿不会写入恢复日志。", "Private drafts are never written to recovery storage."),
+                .memory_only => translated(lang, "此草稿仅保存在内存中。请保存后再关闭。", "This draft is only in memory. Save it before closing."),
+                .recovered => translated(lang, "已恢复未保存的草稿。", "Recovered an unsaved draft."),
+                .restricted => translated(lang, "受限项目只允许预览。信任此项目后才能保存。", "Restricted projects are read-only. Trust this project to save."),
+                .limit => translated(lang, "草稿数量已达上限。请保存或放弃现有草稿。", "Draft limit reached. Save or discard a draft before editing another file."),
+            };
+            ui.text(c, message, .{ .color = c.theme.muted, .truncate = true });
+            rows += 1;
+        }
+        return rows * (row_height + m.gap);
+    }
+
+    fn translated(lang: Locale, zh: []const u8, en: []const u8) []const u8 {
+        return if (lang == .zh_cn) zh else en;
+    }
 };
 
 test "source navigation clamps scalar positions and invalidates on replacement" {
@@ -373,4 +490,42 @@ test "source navigation reveals a row outside the initial viewport" {
     tester.frame(view);
     try tester.expectText("distant target");
     try t.expect(!space.navigation.?.reveal);
+}
+
+test "private preview and edit never publish a textbox, secret text, or a clipboard value" {
+    const t = std.testing;
+    var value = ui.EditBuffer.init(t.allocator);
+    defer value.deinit();
+    try value.setText("secret-editor-value");
+    var space: Workspace = .{
+        .status = .ready,
+        .selection = ".env",
+        .preview = .{ .lines = &.{"secret-preview-value"} },
+        .edit = &value,
+        .edit_dirty = true,
+        .edit_private = true,
+    };
+    defer space.deinit(t.allocator);
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 600, .h = 320 } });
+    defer tester.deinit();
+    const view = ui.View.init(&space, struct {
+        fn draw(model: *Workspace, c: *ui.Context) void {
+            model.document(c, .en, 200);
+        }
+    }.draw);
+    tester.frame(view);
+    try t.expectEqualStrings("secret-editor-value", (try tester.node("Document editor")).semantic.textbox.value.?);
+    try tester.click("Document editor");
+    try t.expectEqual((try tester.node("Document editor")).id, tester.ctx.focus);
+    space.masked = true;
+    tester.frame(view);
+    try tester.expectText("Private file content is hidden.");
+    try t.expect(!tester.has("Document editor"));
+    try t.expect(!tester.has("secret-preview-value"));
+    try t.expect(!tester.has("secret-editor-value"));
+    try t.expect(space.documentLines() == null);
+    tester.ctx.input.pushKey(.{ .key = .a, .mods = .{ .ctrl = true } });
+    tester.ctx.input.pushKey(.{ .key = .c, .mods = .{ .ctrl = true } });
+    tester.frame(view);
+    try t.expect(tester.clip.text == null);
 }

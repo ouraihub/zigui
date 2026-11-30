@@ -27,6 +27,7 @@ pub const Kind = contract.Kind;
 pub const Entry = contract.Entry;
 pub const SearchResult = contract.SearchResult;
 pub const max_search_query = contract.max_search_query;
+pub const editor_file = @import("editor_file.zig");
 
 /// Limits a scan. `cancel` is an optional atomic flag owned by the worker; it is borrowed only
 /// for the duration of `scan` and lets superseded work stop without touching UI state.
@@ -309,6 +310,7 @@ pub const Worker = if (builtin.os.tag == .windows) @import("worker.zig").Worker 
 
 test {
     _ = text_search;
+    _ = editor_file;
     if (builtin.os.tag == .windows) _ = @import("worker.zig");
 }
 

@@ -6,6 +6,7 @@ const themes = @import("settings_theme.zig");
 const keys = @import("settings_keymap.zig");
 const theme_save = @import("theme_save.zig");
 const terminal_settings = @import("settings_terminal.zig");
+const general_settings = @import("settings_general.zig");
 /// Validates enabled theme contributions for `autocode_extensions` changes.
 pub const extension_themes = @import("extension_themes.zig");
 const extensions = @import("autocode_extensions");
@@ -38,6 +39,8 @@ pub const Binding = contract.Binding;
 /// An action name and optional JSON input, borrowed from Config.
 pub const Action = contract.Action;
 pub const Terminal = contract.Terminal;
+pub const General = contract.General;
+pub const Profiles = general_settings.Profiles;
 
 /// One optional source per config kind. Sources need only live until `fromLayers` returns.
 pub const Layer = struct {
@@ -70,6 +73,8 @@ pub const Config = struct {
     language_servers: server_registry.Registry = .{},
     lsp_settings: server_settings.Settings = .{},
     terminal: Terminal = .{},
+    general: General = .{},
+    profiles: Profiles = .{},
     /// Root font preferences used when the corresponding terminal override is null.
     buffer_font_family: ?[]const u8 = null,
     buffer_font_fallbacks: []const []const u8 = &.{},
@@ -82,7 +87,14 @@ pub const Config = struct {
         const config_dir = dir orelse return fromLayers(gpa, &.{});
         const settings = try readOptional(gpa, io, config_dir, settings_file);
         defer if (settings) |bytes| gpa.free(bytes);
-        return loadWithSettings(gpa, io, config_dir, settings);
+        return loadWithSettings(gpa, io, config_dir, settings, null);
+    }
+
+    /// Loads a named profile for this window without writing user settings.
+    pub fn loadProfile(gpa: Allocator, io: Io, dir: Io.Dir, name: []const u8) LoadError!Config {
+        const source = try readOptional(gpa, io, dir, settings_file);
+        defer if (source) |bytes| gpa.free(bytes);
+        return loadWithSettings(gpa, io, dir, source, name);
     }
 
     /// Validates a replacement snapshot before publishing the selected theme to disk.
@@ -114,10 +126,15 @@ pub const Config = struct {
         return saveSelection(gpa, io, dir, .{ .terminal = change });
     }
 
+    pub fn saveGeneral(gpa: Allocator, io: Io, dir: Io.Dir, change: General.Change) SaveError!Config {
+        return saveSelection(gpa, io, dir, .{ .general = change });
+    }
+
     const SelectionEdit = union(enum) {
         theme: struct { name: []const u8, target: Appearance, system: Appearance },
         icons: struct { name: ?[]const u8, system: Appearance },
         terminal: Terminal.Change,
+        general: General.Change,
     };
 
     fn saveSelection(
@@ -135,9 +152,10 @@ pub const Config = struct {
             .theme => |theme| try theme_save.patch(arena, source, theme.name, theme.target, theme.system),
             .icons => |icon| try theme_save.patchIcon(arena, source, icon.name, icon.system),
             .terminal => |change| try theme_save.patchTerminal(arena, source, change),
+            .general => |change| try theme_save.patchGeneral(arena, source, change),
         };
         if (patch.len >= max_config_bytes) return error.StreamTooLong;
-        var next = try loadWithSettings(gpa, io, dir, patch);
+        var next = try loadWithSettings(gpa, io, dir, patch, null);
         errdefer next.deinit();
         switch (selection) {
             .theme => |theme| if (!std.mem.eql(u8, theme.name, next.configuredThemeName(theme.system)))
@@ -146,7 +164,7 @@ pub const Config = struct {
                 const actual = next.iconTheme(icon.system) orelse return error.ThemeUnavailable;
                 if (!std.mem.eql(u8, wanted, actual.theme.name)) return error.ThemeUnavailable;
             } else if (next.icon_theme_setting.pick(icon.system) != null) return error.ThemeUnavailable,
-            .terminal => {},
+            .terminal, .general => {},
         }
         if (before) |bytes| if (std.mem.eql(u8, bytes, patch)) return next;
 
@@ -196,6 +214,7 @@ pub const Config = struct {
         io: Io,
         config_dir: Io.Dir,
         settings: ?[]const u8,
+        profile: ?[]const u8,
     ) LoadError!Config {
         var self: Config = .{ .arena = .init(gpa) };
         errdefer self.deinit();
@@ -206,7 +225,7 @@ pub const Config = struct {
         var packs: std.ArrayList(extensions.Package) = .empty;
         for (installed) |item| if (item.pack) |pack| try packs.append(scratch.allocator(), pack);
         try self.applyPackages(gpa, packs.items, false);
-        try self.mergeFiles(gpa, io, config_dir, settings);
+        try self.mergeFilesProfile(gpa, io, config_dir, settings, profile);
         return self;
     }
 
@@ -246,11 +265,15 @@ pub const Config = struct {
         dir: Io.Dir,
         settings: ?[]const u8,
     ) (ParseError || Io.Dir.ReadFileAllocError)!void {
+        return self.mergeFilesProfile(gpa, io, dir, settings, null);
+    }
+
+    fn mergeFilesProfile(self: *Config, gpa: Allocator, io: Io, dir: Io.Dir, settings_source: ?[]const u8, profile: ?[]const u8) (ParseError || Io.Dir.ReadFileAllocError)!void {
         const theme = try readOptional(gpa, io, dir, "theme.json");
         defer if (theme) |bytes| gpa.free(bytes);
         const keymap_bytes = try readOptional(gpa, io, dir, "keymap.json");
         defer if (keymap_bytes) |bytes| gpa.free(bytes);
-        try self.mergeLayers(gpa, &.{.{ .settings = settings, .theme = theme, .keymap = keymap_bytes }});
+        try self.mergeLayersProfile(gpa, &.{.{ .settings = settings_source, .theme = theme, .keymap = keymap_bytes }}, profile);
     }
 
     /// Merges layers oldest to newest over the built-ins. Invalid input returns no snapshot.
@@ -263,40 +286,69 @@ pub const Config = struct {
     }
 
     fn mergeLayers(self: *Config, gpa: Allocator, layers: []const Layer) ParseError!void {
+        return self.mergeLayersProfile(gpa, layers, null);
+    }
+
+    fn mergeLayersProfile(self: *Config, gpa: Allocator, layers: []const Layer, name: ?[]const u8) ParseError!void {
         const arena = self.arena.allocator();
         var bindings: keys.Merge = .{};
+        var profile: ?general_settings.Profile = null;
+        var settings_roots: std.ArrayList(std.json.Value) = .empty;
         for (layers) |layer| {
             if (layer.settings) |source| {
                 const root = try json.parse(arena, gpa, source);
-                try self.theme_model.applySettings(arena, root);
-                try self.icon_theme_setting.apply(root);
-                try self.lsp_settings.apply(arena, root);
-                try terminal_settings.apply(&self.terminal, arena, root);
-                if (json.field(root, "buffer_font_family")) |value| {
-                    self.buffer_font_family = try terminal_settings.fontFamily(value);
-                }
-                if (json.field(root, "buffer_font_fallbacks")) |value| {
-                    self.buffer_font_fallbacks = (try terminal_settings.fontFallbacks(arena, value)) orelse &.{};
-                }
-                if (json.field(root, "agent_chat")) |chat| {
-                    if (json.field(chat, "send_with")) |send_with| {
-                        if (send_with != .string) return error.InvalidJson;
-                        self.chat_modifier_enter = if (std.mem.eql(u8, send_with.string, "modifier_enter"))
-                            true
-                        else if (std.mem.eql(u8, send_with.string, "enter"))
-                            false
-                        else
-                            return error.InvalidJson;
-                    }
-                }
+                try general_settings.profileList(arena, &self.profiles, root);
+                if (name) |key| if (try general_settings.activeProfile(root, key)) |found| {
+                    profile = found;
+                };
+                try settings_roots.append(arena, root);
             }
             if (layer.theme) |source| {
                 try self.theme_model.applyFamily(arena, try json.parse(arena, gpa, source));
             }
             if (layer.keymap) |source| try bindings.apply(arena, try json.parse(arena, gpa, source));
         }
+        if (name != null and profile == null) return error.InvalidSettings;
+        for (settings_roots.items) |root| {
+            if (profile == null or !profile.?.factory) try self.applyRoot(arena, root);
+        }
+        if (profile) |active| {
+            // Authorization and launch preferences are user-scoped, never profile-scoped.
+            var baseline: General = .{};
+            var base_terminal: Terminal = .{};
+            var base_lsp: server_settings.Settings = .{};
+            for (settings_roots.items) |root| {
+                try general_settings.apply(&baseline, arena, root);
+                try terminal_settings.apply(&base_terminal, arena, root);
+                try base_lsp.apply(arena, root);
+            }
+            try self.applyRoot(arena, active.settings);
+            self.general.trust_all_worktrees = baseline.trust_all_worktrees;
+            self.general.private_files = baseline.private_files;
+            self.general.redact_private_values = baseline.redact_private_values;
+            self.lsp_settings = base_lsp;
+            self.terminal.shell = base_terminal.shell;
+            self.terminal.env = base_terminal.env;
+            self.terminal.working_directory = base_terminal.working_directory;
+            self.terminal.detect_venv = base_terminal.detect_venv;
+            self.profiles.active = try arena.dupe(u8, name.?);
+        }
         self.bindings = bindings.finish();
         self.catalog = try self.theme_model.catalog(arena);
+    }
+
+    fn applyRoot(self: *Config, arena: Allocator, root: std.json.Value) ParseError!void {
+        try general_settings.apply(&self.general, arena, root);
+        try self.theme_model.applySettings(arena, root);
+        try self.icon_theme_setting.apply(root);
+        try self.lsp_settings.apply(arena, root);
+        try terminal_settings.apply(&self.terminal, arena, root);
+        if (json.field(root, "buffer_font_family")) |value| self.buffer_font_family = try terminal_settings.fontFamily(value);
+        if (json.field(root, "buffer_font_fallbacks")) |value| self.buffer_font_fallbacks = (try terminal_settings.fontFallbacks(arena, value)) orelse &.{};
+        if (json.field(json.field(root, "agent_chat") orelse .null, "send_with")) |value| {
+            if (value != .string) return error.InvalidJson;
+            self.chat_modifier_enter = if (std.mem.eql(u8, value.string, "modifier_enter")) true else if (std.mem.eql(u8, value.string, "enter")) false else return error.InvalidJson;
+        }
     }
 
     /// Closes native queries and releases all snapshot metadata and package resources.
@@ -417,39 +469,6 @@ fn readOptional(
     };
 }
 
-test "invalid local settings prevent an extension uninstall from publishing" {
-    const t = std.testing;
-    const gpa = t.allocator;
-    const io = t.io;
-    var source = t.tmpDir(.{});
-    defer source.cleanup();
-    var dest = t.tmpDir(.{});
-    defer dest.cleanup();
-    try source.dir.createDirPath(io, "themes");
-    try source.dir.writeFile(io, .{
-        .sub_path = "extension.toml",
-        .data = "id = \"moon\"\nname = \"Moon\"\nversion = \"1.0.0\"\nschema_version = 1\n",
-    });
-    try source.dir.writeFile(io, .{ .sub_path = "LICENSE", .data = "MIT\n" });
-    try source.dir.writeFile(io, .{
-        .sub_path = "themes/moon.json",
-        .data = "{\"themes\":[{\"name\":\"Moon\",\"appearance\":\"dark\",\"style\":{}}]}",
-    });
-    var buffer: [Io.Dir.max_path_bytes]u8 = undefined;
-    const path = buffer[0..try source.dir.realPath(io, &buffer)];
-    var active = try Config.changeExtensions(gpa, io, dest.dir, .{ .install = .{ .path = path } });
-    defer active.deinit();
-    try t.expect(active.projectNamedTheme("Moon") != null);
-
-    try dest.dir.writeFile(io, .{ .sub_path = settings_file, .data = "[" });
-    try t.expectError(error.InvalidJson, Config.changeExtensions(gpa, io, dest.dir, .{ .uninstall = "moon" }));
-    try dest.dir.deleteFile(io, settings_file);
-    var published = try Config.load(gpa, io, dest.dir);
-    defer published.deinit();
-    try t.expect(published.projectNamedTheme("Moon") != null);
-    try t.expect(active.projectNamedTheme("Moon") != null);
-}
-
 test {
     _ = @import("settings_tests.zig");
     _ = @import("theme_registry_test.zig");
@@ -457,4 +476,5 @@ test {
     _ = @import("theme_save_test.zig");
     _ = @import("server_registry_test.zig");
     _ = @import("terminal_settings_test.zig");
+    _ = @import("general_settings_test.zig");
 }

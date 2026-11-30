@@ -65,7 +65,7 @@ pub const Controller = struct {
     }
 
     /// Reports a turn accepted by the worker, not merely a click or a draft validation.
-    pub fn handle(self: *Controller, chat: *Chat, root: ?[]const u8, io: std.Io, waker: base.Waker, source: ?@import("managed.zig").Selection) bool {
+    pub fn handle(self: *Controller, chat: *Chat, root: ?[]const u8, root_inode: ?std.Io.File.INode, io: std.Io, waker: base.Waker, source: ?@import("managed.zig").Selection) bool {
         const intent = chat.intent orelse return false;
         chat.intent = null;
         switch (intent) {
@@ -112,6 +112,7 @@ pub const Controller = struct {
                     env,
                     request.backend,
                     cwd,
+                    root_inode,
                     chat.turnPrompt(run),
                     source,
                     self.config,
@@ -134,6 +135,19 @@ pub const Controller = struct {
         const worker = self.worker orelse return;
         chat.running.?.stopping = true;
         worker.stop();
+    }
+
+    /// Invalidates all intents and joins the project process tree before changing scope.
+    pub fn cancelProject(self: *Controller, chat: *Chat) void {
+        chat.intent = null;
+        chat.model_refresh = false;
+        chat.native_models = .idle;
+        if (self.worker) |worker| worker.stop();
+        self.closeCatalog();
+        if (self.worker == null) return;
+        const run = chat.running.?;
+        self.deinit();
+        chat.finish(run, .canceled, false);
     }
 
     pub fn deinit(self: *Controller) void {

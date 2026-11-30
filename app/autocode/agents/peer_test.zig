@@ -169,7 +169,7 @@ fn runPeerWithSelection(backend: events.Backend, stop: bool, model: ?events.Mode
         .reasoning = true,
     } else null;
     var wake: Wake = .{};
-    const worker = try Turn.startWithSource(gpa, io, .{ .ptr = &wake, .wakeFn = Wake.wake }, &env, backend, cwd, "中文 🚀", source, null, model, effort);
+    const worker = try Turn.startWithSource(gpa, io, .{ .ptr = &wake, .wakeFn = Wake.wake }, &env, backend, cwd, (try temp.dir.stat(io)).inode, "中文 🚀", source, null, model, effort);
     defer worker.deinit();
     const deadline: std.Io.Timeout = .{ .deadline = .fromNow(io, .{ .clock = .awake, .raw = .fromSeconds(10) }) };
     var collected: std.Io.Writer.Allocating = .init(gpa);

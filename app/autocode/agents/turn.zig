@@ -17,6 +17,7 @@ pub const Turn = struct {
     args: std.heap.ArenaAllocator,
     env: *const Map,
     cwd: []const u8,
+    cwd_inode: ?Io.File.INode,
     prompt: []const u8,
     backend: events.Backend,
     source: ?@import("managed.zig").Selection = null,
@@ -51,17 +52,17 @@ pub const Turn = struct {
 
     /// `env` and `waker` must outlive deinit. cwd and prompt are copied before returning.
     pub fn start(gpa: Allocator, io: Io, waker: base.Waker, env: *const Map, backend: events.Backend, cwd: []const u8, prompt: []const u8) !*Turn {
-        return startWithSource(gpa, io, waker, env, backend, cwd, prompt, null, null, null, null);
+        return startWithSource(gpa, io, waker, env, backend, cwd, null, prompt, null, null, null, null);
     }
 
-    pub fn startWithSource(gpa: Allocator, io: Io, waker: base.Waker, env: *const Map, backend: events.Backend, cwd: []const u8, prompt: []const u8, source: ?@import("managed.zig").Selection, config: ?Io.Dir, model: ?events.ModelChoice, effort: ?events.Effort) !*Turn {
+    pub fn startWithSource(gpa: Allocator, io: Io, waker: base.Waker, env: *const Map, backend: events.Backend, cwd: []const u8, cwd_inode: ?Io.File.INode, prompt: []const u8, source: ?@import("managed.zig").Selection, config: ?Io.Dir, model: ?events.ModelChoice, effort: ?events.Effort) !*Turn {
         if (prompt.len == 0 or prompt.len > max_prompt_bytes) return error.InvalidPrompt;
-        return spawn(gpa, io, waker, env, backend, cwd, prompt, source, config, model, effort);
+        return spawn(gpa, io, waker, env, backend, cwd, cwd_inode, prompt, source, config, model, effort);
     }
 
     /// Starts a read-only OMP catalog query. `env`, `waker`, and `config` must outlive deinit.
     pub fn discover(gpa: Allocator, io: Io, waker: base.Waker, env: *const Map, cwd: []const u8, config: ?Io.Dir) !*Turn {
-        return spawn(gpa, io, waker, env, .omp, cwd, "", null, config, null, null);
+        return spawn(gpa, io, waker, env, .omp, cwd, null, "", null, config, null, null);
     }
 
     /// Ready rows and their strings are immutable and valid until deinit.
@@ -71,7 +72,7 @@ pub const Turn = struct {
         return self.catalog_state;
     }
 
-    fn spawn(gpa: Allocator, io: Io, waker: base.Waker, env: *const Map, backend: events.Backend, cwd: []const u8, prompt: []const u8, source: ?@import("managed.zig").Selection, config: ?Io.Dir, model: ?events.ModelChoice, effort: ?events.Effort) !*Turn {
+    fn spawn(gpa: Allocator, io: Io, waker: base.Waker, env: *const Map, backend: events.Backend, cwd: []const u8, cwd_inode: ?Io.File.INode, prompt: []const u8, source: ?@import("managed.zig").Selection, config: ?Io.Dir, model: ?events.ModelChoice, effort: ?events.Effort) !*Turn {
         const self = try gpa.create(Turn);
         errdefer gpa.destroy(self);
         var arena = std.heap.ArenaAllocator.init(gpa);
@@ -79,7 +80,7 @@ pub const Turn = struct {
         const a = arena.allocator();
         const root = try a.dupe(u8, cwd);
         const message = try a.dupe(u8, prompt);
-        self.* = .{ .gpa = gpa, .io = io, .waker = waker, .args = arena, .env = env, .cwd = root, .prompt = message, .backend = backend };
+        self.* = .{ .gpa = gpa, .io = io, .waker = waker, .args = arena, .env = env, .cwd = root, .cwd_inode = cwd_inode, .prompt = message, .backend = backend };
         self.config = config;
         self.effort = effort;
         if (prompt.len == 0) self.catalog_state = .loading;
@@ -193,15 +194,26 @@ pub const Turn = struct {
         defer if (projection) |*value| value.deinit(self.io);
         const extra: []const []const u8 = if (self.prompt.len == 0) &.{ "--no-ui", "--no-session" } else if (projection) |value| value.args else &.{};
         const args = if (extra.len == 0) base_args else try std.mem.concat(a, []const u8, &.{ base_args, extra });
-        var child = try proc.Child.spawn(self.gpa, .{ .argv = args, .cwd = self.cwd, .env = if (projection != null) &projection.?.env else null });
-        defer child.deinit();
-        self.mutex.lockUncancelable(self.io);
-        if (self.stop_reason != null) {
-            self.mutex.unlock(self.io);
-            return error.Stopped;
+        var child: proc.Child = undefined;
+        {
+            // Serialize the final launch with cancellation, not executable resolution.
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            if (self.stop_reason != null) return error.Stopped;
+            const cwd_pin = if (self.cwd_inode) |inode| blk: {
+                const dir = try Io.Dir.openDirAbsolute(self.io, self.cwd, .{ .follow_symlinks = false });
+                errdefer dir.close(self.io);
+                const stat = try dir.stat(self.io);
+                var path: [Io.Dir.max_path_bytes]u8 = undefined;
+                if (stat.kind != .directory or stat.inode != inode or
+                    !std.mem.eql(u8, self.cwd, path[0..try dir.realPath(self.io, &path)])) return error.InvalidRoot;
+                break :blk dir;
+            } else null;
+            defer if (cwd_pin) |dir| dir.close(self.io);
+            child = try proc.Child.spawn(self.gpa, .{ .argv = args, .cwd = self.cwd, .env = if (projection != null) &projection.?.env else null });
+            self.child = &child;
         }
-        self.child = &child;
-        self.mutex.unlock(self.io);
+        defer child.deinit();
         var stderr: ?std.Thread = null;
         var timer: ?std.Thread = null;
         defer {

@@ -21,6 +21,9 @@ const ProviderHost = @import("model_services_adapter.zig").Host;
 const partner_settings = @import("agents/partner_settings.zig");
 const managed = @import("agents/managed.zig");
 const engines = @import("agents/engine_manager.zig");
+const trust = @import("workspace_trust.zig");
+const editor = @import("workspace_editor.zig");
+const update_check = @import("autocode_update");
 
 pub const Workbench = struct {
     allocator: std.mem.Allocator,
@@ -34,6 +37,12 @@ pub const Workbench = struct {
     io: std.Io,
     config_dir: ?std.Io.Dir = null,
     workspace_path: ?[]u8 = null,
+    workspace_trust: trust.State = .{},
+    editor: editor.State = .{},
+    window_routing: ?*@import("platform/windows/window_routing.zig").Listener = null,
+    close_approved: bool = false,
+    updates: ?update_check.Checker = null,
+    update_text: [224]u8 = undefined,
     applied_theme_name: ?[]const u8 = null,
     terminal: ?*Terminal = null,
     terminal_env: ?*const std.process.Environ.Map = null,
@@ -80,6 +89,10 @@ pub const Workbench = struct {
         self.agent.deinit();
         self.agent.closeCatalog();
         locations.close(self);
+        trust.deinit(self);
+        editor.release(self);
+        self.editor.deinit(self.allocator);
+        if (self.updates) |*checker| checker.deinit();
         if (self.terminal) |terminal| terminal.deinit();
         if (self.terminal_buffer) |buffer| self.allocator.free(buffer);
         self.shell.deinit(self.allocator);
@@ -88,6 +101,9 @@ pub const Workbench = struct {
 
     pub fn beforeDestroy(ptr: *anyopaque) void {
         const self: *Workbench = @ptrCast(@alignCast(ptr));
+        if (self.window_routing) |listener| listener.deinit();
+        if (self.updates) |*checker| checker.cancel();
+        trust.closing(self);
         self.agent.deinit();
         self.agent.closeCatalog();
         if (self.engine_manager) |manager| manager.join();
@@ -95,11 +111,31 @@ pub const Workbench = struct {
         settings_window.close(self);
     }
 
+    pub fn allowClose(ptr: *anyopaque) bool {
+        const self: *Workbench = @ptrCast(@alignCast(ptr));
+        if (self.window.picking_path) return false;
+        if (!editor.canLeave(self)) {
+            self.close_approved = false;
+            self.window.waker().wake();
+            return false;
+        }
+        if (self.close_approved) {
+            self.close_approved = false;
+            return true;
+        }
+        if (self.workspace_path == null) return true;
+        trust.requestWindowClose(self);
+        return false;
+    }
+
     pub fn beforeFrame(ptr: *anyopaque) void {
         const self: *Workbench = @ptrCast(@alignCast(ptr));
+        trust.refresh(self);
+        editor.beforeFrame(self);
+        @import("general_updates.zig").refresh(self);
         coding_partners.poll(self);
         if (self.shell.conversation) |chat| {
-            chat.agent_available = self.agent.env != null and !self.agent.engine_operation and (self.workspace_path != null or self.agent_home != null);
+            chat.agent_available = self.agent.env != null and !self.agent.engine_operation and trust.agentDirectory(self) != null;
             chat.default_backend = self.partners.default_backend;
             chat.sources = self.partners.sources;
             self.agent.receive(chat);
@@ -165,7 +201,7 @@ pub const Workbench = struct {
                     update.preview = null;
                     space.preview = .{ .lines = lines };
                     self.refreshHighlights();
-                    if (self.selected) |path| {
+                    if (self.selected) |path| if (!editor.protected(self, path)) {
                         const ext = std.Io.Dir.path.extension(path);
                         if (std.ascii.eqlIgnoreCase(ext, ".md") or
                             std.ascii.eqlIgnoreCase(ext, ".markdown"))
@@ -179,7 +215,7 @@ pub const Workbench = struct {
                                 self.log.warn("app.workspace.markdown_unavailable", .{});
                             }
                         }
-                    }
+                    };
                     if (position) |point| space.jumpTo(point.line, point.column);
                 },
             }
@@ -191,16 +227,26 @@ pub const Workbench = struct {
         if (self.retired_config) |*old| old.deinit();
         self.retired_config = null;
         settings_window.afterFrame(self);
+        const prompting = trust.handle(self);
+        if (trust.takeBlanket(self)) settings_window.saveGeneral(self, .{ .trust_all_worktrees = true });
+        if (trust.takeWindowClose(self)) {
+            self.close_approved = true;
+            self.window.requestClose();
+            return;
+        }
+        if (prompting) return;
+        editor.afterFrame(self);
+        if (locations.handle(self)) return;
         if (self.shell.conversation) |chat| {
-            const cwd = self.workspace_path orelse self.agent_home;
-            self.agent.refreshCatalog(chat, self.agent_home orelse cwd, self.io, self.window.waker());
-            const source = if (chat.pendingSubmission()) |request| self.agentSource(request) else null;
-            if (self.agent.handle(chat, cwd, self.io, self.window.waker(), source)) {
+            if (chat.pendingSubmission() != null and self.workspace_path != null) _ = trust.validateExecutionRoot(self);
+            const cwd = trust.agentDirectory(self);
+            self.agent.refreshCatalog(chat, if (cwd != null) self.agent_home else null, self.io, self.window.waker());
+            const source = if (cwd != null) if (chat.pendingSubmission()) |request| self.agentSource(request) else null else null;
+            if (self.agent.handle(chat, cwd, if (self.workspace_path != null) self.workspace_trust.inode else null, self.io, self.window.waker(), source)) {
                 if (source) |selection| self.model_services.?.service.advanceKey(selection.id);
             }
         }
         terminal_host.applyIntents(self);
-        if (locations.handle(self)) return;
         self.applyExtensionRequest();
         search_host.handle(self);
         const space = &self.shell.workspace;
@@ -210,7 +256,11 @@ pub const Workbench = struct {
         const position = self.shell.preview_position;
         self.shell.preview_position = null;
         self.openPreview(requested, null);
-        if (space.preview == .loading) self.preview_position = position;
+        if (space.preview == .loading) {
+            self.preview_position = position;
+        } else if (position) |point| {
+            if (space.preview == .lines) space.jumpTo(point.line, point.column);
+        }
     }
 
     fn agentSource(self: *Workbench, request: @import("autocode_shell").Conversation.Submission) ?managed.Selection {
@@ -235,14 +285,17 @@ pub const Workbench = struct {
 
     fn languageContext(self: *Workbench) lsp.Controller.Context {
         const space = &self.shell.workspace;
+        const private = if (self.selected) |path| editor.protected(self, path) else false;
         return .{
             .gpa = self.allocator,
             .io = self.io,
             .waker = self.window.waker(),
-            .root = self.workspace_path,
-            .server = if (space.language_name) |name| self.config.languageServer(name) else null,
-            .path = self.selected,
-            .text = if (space.preview == .lines) withoutBom(self.bytes.?) else null,
+            .root = trust.executionRoot(self),
+            .root_inode = self.workspace_trust.inode,
+            .allowed = trust.executionAllowed(self) and !private,
+            .server = if (!private) if (space.language_name) |name| self.config.languageServer(name) else null else null,
+            .path = if (private) null else self.selected,
+            .text = if (!private and space.preview == .lines) withoutBom(self.bytes.?) else null,
             .generation = self.document_generation.value,
         };
     }
@@ -260,6 +313,12 @@ pub const Workbench = struct {
         if (space.preview != .lines) return;
         const point = self.definition_target orelse return;
         self.definition_target = null;
+        self.applyDefinitionTarget(point);
+    }
+
+    fn applyDefinitionTarget(self: *Workbench, point: lsp.Position) void {
+        const space = &self.shell.workspace;
+        if (space.masked or space.preview != .lines) return;
         if (point.line >= space.preview.lines.len) {
             space.lsp.notice = .outside;
             return;
@@ -273,6 +332,15 @@ pub const Workbench = struct {
     pub fn openPreview(self: *Workbench, requested: []const u8, target: ?lsp.Position) void {
         const space = &self.shell.workspace;
         const worker = self.worker orelse return;
+        if (self.config.general.reveal_if_open and space.preview == .lines and
+            self.selected != null and std.mem.eql(u8, self.selected.?, requested))
+        {
+            self.shell.center.zoomed = false;
+            self.shell.revealWorkspace();
+            if (target) |point| self.applyDefinitionTarget(point);
+            self.window.waker().wake();
+            return;
+        }
         space.clearNavigation();
         self.preview_position = null;
         self.shell.path_notice = null;
@@ -294,6 +362,7 @@ pub const Workbench = struct {
         space.show_source = false;
         space.preview = .loading;
         self.shell.revealWorkspace();
+        editor.selected(self);
         worker.select(path, generation) catch {
             space.preview = .failed;
             self.definition_target = null;
@@ -397,6 +466,7 @@ pub const Workbench = struct {
         old.* = next;
         self.refreshHighlights();
         settings_window.settingsChanged(self);
+        editor.beforeFrame(self);
     }
 
     fn refreshHighlights(self: *Workbench) void {
@@ -405,6 +475,7 @@ pub const Workbench = struct {
         if (space.preview != .lines) return;
         const bytes = withoutBom(self.bytes orelse return);
         const path = self.selected orelse return;
+        if (editor.protected(self, path)) return;
         const entry = self.config.languages.match(path) orelse return;
         space.language_name = entry.definition.name;
         const query = entry.query orelse return;

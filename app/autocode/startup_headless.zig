@@ -45,23 +45,25 @@ pub fn run(
             try clickWindow(window, app.shell.locale.text(.terminal));
             return captureFrame(app, window, options.capture.?);
         },
-        .terminal_settings => {
-            app.shell.preferences.show(.terminal);
+        .terminal_settings, .general_settings => |page| {
+            const terminal = page == .terminal_settings;
+            app.shell.preferences.show(if (terminal) .terminal else .general);
             try settings_window.open(app, false, .{ .w = 900, .h = 743 });
-            if (app.shell.preferences.terminal_families.len == 0)
+            if (terminal and app.shell.preferences.terminal_families.len == 0)
                 return error.TerminalFontCatalogMissing;
             const settings = app.settings_window.?;
             // Windows can limit HWND height to the monitor; use the same native text
             // system and view in an offscreen viewport for the full scrolling page.
             var capture = try ui.Tester.initWith(app.allocator, settings.ctx.text, .{
-                .size = .{ .w = 900, .h = 2580 },
+                .size = .{ .w = 900, .h = if (terminal) 2580 else 1620 },
                 .theme = settings.ctx.theme,
             });
             defer capture.deinit();
             capture.frame(settings.view);
-            const layout = if (app.shell.locale == .zh_cn) "显示滚动条" else "Show Scrollbar";
-            const control = try capture.find(layout);
-            if (control.y + control.h > capture.ctx.size.h) return error.TerminalSettingsCaptureClipped;
+            const zh = app.shell.locale == .zh_cn;
+            const last = if (terminal) (if (zh) "显示滚动条" else "Show Scrollbar") else (if (zh) "自动更新" else "Auto Update");
+            const control = try capture.find(last);
+            if (control.y + control.h > capture.ctx.size.h) return error.SettingsCaptureClipped;
             var pixmap = try capture.render(settings.ctx.theme.background);
             defer pixmap.deinit(app.allocator);
             return writeCapture(app, pixmap, options.capture.?);

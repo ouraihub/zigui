@@ -7,6 +7,7 @@ const appearance = @import("platform/windows/appearance.zig");
 const file_icons = @import("icon_provider.zig");
 const partners = @import("coding_partners_host.zig");
 const Workbench = @import("workbench.zig").Workbench;
+const trust = @import("workspace_trust.zig");
 
 /// Reads the operating system appearance.
 pub fn systemAppearance() settings.Appearance {
@@ -33,9 +34,19 @@ pub fn settingsChanged(ptr: *anyopaque) void {
     self.shell.workspace.font_size = prefs.buffer_font_size;
     self.shell.workspace.syntax = prefs.syntax;
     projectTerminal(self, prefs.buffer_font_size);
+    projectGeneral(self);
+    trust.settingsChanged(self);
     if (self.shell.conversation) |chat|
         chat.submit = if (self.config.chat_modifier_enter) .modifier_enter else .enter;
     _ = file_icons.sync(self);
+}
+
+pub fn projectGeneral(self: *Workbench) void {
+    self.shell.general = self.config.general;
+    const page = &self.shell.preferences;
+    page.general_settings = self.config.general;
+    page.general_profiles = self.config.profiles.names;
+    page.general_profile = self.config.profiles.active;
 }
 
 /// Rebinds terminal preferences after startup or configuration replacement.
@@ -124,6 +135,7 @@ fn settingsDestroyed(ptr: *anyopaque) void {
     page.cancelTerminalNumber();
     page.pending_section = null;
     page.detached = false;
+    if (self.shell.security.prompt.kind == .blanket) self.shell.security.prompt.cancel();
     if (page.services) |*service| service.hide();
     if (page.services) |*service| service.busy = false;
     if (!self.window.closed) self.window.waker().wake();
@@ -136,6 +148,7 @@ fn drawSettingsWindow(self: *Workbench, c: *ui.Context) void {
         self.shell.theme_picker.choice,
         self.shell.theme_picker.confirmedName(),
     );
+    if (self.shell.security.prompt.kind == .blanket) self.shell.security.prompt.draw(c, self.shell.locale);
 }
 
 fn settingsBeforeFrame(ptr: *anyopaque) void {
@@ -150,7 +163,7 @@ fn settingsAfterFrame(ptr: *anyopaque) void {
     const waker = window.waker();
     if (self.model_services) |host| host.afterFrame(&self.shell.preferences, waker, window.ctx.clipboard);
     partners.update(self, waker);
-    if (self.shell.preferences.requested != null) self.window.waker().wake();
+    if (self.shell.preferences.requested != null or self.shell.security.prompt.result != null) self.window.waker().wake();
 }
 
 fn saveTheme(self: *Workbench, name: []const u8) void {
@@ -219,6 +232,8 @@ pub fn afterFrame(self: *Workbench) void {
             .terminal => |edit| applyTerminalSettings(self, .{ .terminal = edit }),
             .edit_terminal_json => applyTerminalSettings(self, .edit_terminal_json),
             .reload_terminal_json => applyTerminalSettings(self, .reload_terminal_json),
+            .general => |edit| if (edit == .trust_all_worktrees and edit.trust_all_worktrees) trust.requestBlanket(self) else saveGeneral(self, edit),
+            .settings_profile => |name| applyProfile(self, name),
         }
     }
     if (self.applied_theme_name) |name| {
@@ -244,6 +259,36 @@ pub fn afterFrame(self: *Workbench) void {
         }
         partners.update(self, self.window.waker());
     }
+}
+
+pub fn saveGeneral(self: *Workbench, edit: settings.General.Change) void {
+    const dir = self.config_dir orelse return;
+    const page = &self.shell.preferences;
+    defer wakeSettings(self);
+    const next = settings.Config.saveGeneral(self.allocator, self.io, dir, edit) catch {
+        page.general_save_failed = true;
+        self.log.warn("app.general.save_failed", .{ .code = base.Code.storage });
+        return;
+    };
+    self.replaceConfig(next);
+    page.general_save_failed = false;
+}
+
+fn applyProfile(self: *Workbench, name: ?[]const u8) void {
+    const dir = self.config_dir orelse return;
+    const page = &self.shell.preferences;
+    defer wakeSettings(self);
+    const next = (if (name) |key| settings.Config.loadProfile(self.allocator, self.io, dir, key) else settings.Config.load(self.allocator, self.io, dir)) catch {
+        page.general_save_failed = true;
+        return;
+    };
+    self.replaceConfig(next);
+    page.general_save_failed = false;
+}
+
+fn wakeSettings(self: *Workbench) void {
+    self.window.waker().wake();
+    if (self.settings_window) |window| if (!window.closed) window.waker().wake();
 }
 
 fn loadTerminalFamilies(self: *Workbench) void {
@@ -273,8 +318,7 @@ fn applyTerminalSettings(self: *Workbench, action: TerminalAction) void {
         self.log.warn("app.terminal.settings_failed", .{ .code = base.Code.storage });
         break :failed true;
     };
-    self.window.waker().wake();
-    if (self.settings_window) |window| if (!window.closed) window.waker().wake();
+    wakeSettings(self);
 }
 
 fn applyTerminalSettingsChecked(self: *Workbench, action: TerminalAction) !void {
@@ -286,7 +330,14 @@ fn applyTerminalSettingsChecked(self: *Workbench, action: TerminalAction) !void 
             dir,
             edit,
         )),
-        .reload_terminal_json => self.replaceConfig(try settings.Config.load(self.allocator, self.io, dir)),
+        .reload_terminal_json => {
+            const next = if (self.config.profiles.active) |name|
+                try settings.Config.loadProfile(self.allocator, self.io, dir, name)
+            else
+                try settings.Config.load(self.allocator, self.io, dir);
+            self.replaceConfig(next);
+            self.shell.preferences.general_save_failed = false;
+        },
         .edit_terminal_json => {
             const file = dir.createFile(self.io, "settings.json", .{ .exclusive = true }) catch |err| switch (err) {
                 error.PathAlreadyExists => null,

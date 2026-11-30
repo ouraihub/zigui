@@ -6,6 +6,7 @@ const Terminal = @import("platform/windows/terminal.zig").Terminal;
 const vt = @import("autocode_terminal_contract");
 const native = @import("platform/windows/terminal_win32.zig");
 const links = @import("platform/windows/links.zig");
+const trust = @import("workspace_trust.zig");
 
 /// Coalesce output bells in one snapshot. Disabled bells are never replayed.
 pub fn updateBell(self: *const Workbench, before: vt.Screen, after: vt.Screen) void {
@@ -45,12 +46,39 @@ test "terminal only accepts explicit web URLs for opening" {
     }) |url| try t.expect(!safeLink(url));
 }
 
+/// Forgets both the process and queued input so another project cannot inherit either.
+pub fn stopProject(self: *Workbench) void {
+    const pane = self.shell.terminal orelse return;
+    if (self.terminal) |terminal| terminal.deinit();
+    self.terminal = null;
+    pane.status = if (self.shell.terminal_open) .exited else .idle;
+    pane.screen = .{};
+    pane.shell_name = "cmd.exe";
+    pane.request_count = 0;
+    pane.link = null;
+    pane.scroll = 0;
+    pane.send_failed = false;
+    pane.resetInteraction();
+}
+
 /// Consumes pending UI intents without restarting an existing session on hide/show.
 pub fn applyIntents(self: *Workbench) void {
     const pane = self.shell.terminal orelse return;
     defer pane.link = null;
     defer pane.request_count = 0;
     defer pane.scroll = 0;
+    if (!trust.executionAllowed(self)) {
+        if (self.terminal != null) stopProject(self);
+        if (pane.status != .restricted) {
+            pane.status = .restricted;
+            self.window.waker().wake();
+        }
+        return;
+    }
+    if (pane.status == .restricted) {
+        pane.status = if (self.shell.terminal_open) .exited else .idle;
+        self.window.waker().wake();
+    }
     if (pane.status == .starting) {
         pane.shell_name = "cmd.exe";
         if (self.terminal) |terminal| terminal.deinit();
@@ -100,6 +128,9 @@ pub fn applyIntents(self: *Workbench) void {
 }
 
 fn start(self: *Workbench) !*Terminal {
+    if (!trust.validateExecutionRoot(self)) return error.RestrictedWorkspace;
+    const root = trust.executionRoot(self);
+    if (self.workspace_path != null and root == null) return error.RestrictedWorkspace;
     if (self.terminal_buffer == null)
         self.terminal_buffer = try self.allocator.alloc(vt.Cell, vt.max_cells);
     var scratch: std.heap.ArenaAllocator = .init(self.allocator);
@@ -109,7 +140,7 @@ fn start(self: *Workbench) !*Terminal {
         scratch.allocator(),
         self.io,
         if (self.terminal_fixture) .always_home else prefs.working_directory,
-        self.workspace_path,
+        root,
         self.selected,
         self.agent_home,
     );
@@ -117,7 +148,7 @@ fn start(self: *Workbench) !*Terminal {
     return Terminal.start(self.allocator, self.io, .{
         .cwd = cwd,
         .size = self.shell.terminal.?.size,
-        .workspace_root = self.workspace_path,
+        .workspace_root = root,
         .shell = if (self.terminal_fixture) .{ .program = .{ .program = "cmd" } } else prefs.shell,
         .env = if (self.terminal_fixture) &.{} else prefs.env,
         .base_env = self.terminal_env,

@@ -341,3 +341,28 @@ test "terminal settings display custom values and request changes without mutati
     try tester.click("Always");
     try t.expectEqual(settings.Terminal.Scrollbar.always, page.requested.?.terminal.scrollbar);
 }
+
+test "general choices and temporary profiles request changes without changing the snapshot" {
+    const t = std.testing;
+    const View = struct {
+        fn draw(page: *Page, c: *ui.Context) void {
+            page.drawWindow(c, .en, .configured, settings.light_theme_name);
+        }
+    };
+    var page: Page = .{ .general_profiles = &.{"Quiet"} };
+    defer page.deinit();
+    page.show(.general);
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 900, .h = 1660 } });
+    defer tester.deinit();
+    tester.frame(ui.View.init(&page, View.draw));
+    try tester.click("Accessible Mode");
+    try t.expect(page.requested.?.general.accessible_mode and !page.general_settings.accessible_mode);
+    try tester.click("Default Open Behavior");
+    try tester.click("Open a New Window");
+    try t.expectEqual(settings.General.Open.new_window, page.requested.?.general.default_open_behavior);
+    try tester.click("Active Profile");
+    try tester.click("Quiet");
+    try t.expectEqualStrings("Quiet", page.requested.?.settings_profile.?);
+    try tester.click("Auto Update");
+    try t.expect(!page.requested.?.general.auto_update and page.general_settings.auto_update);
+}

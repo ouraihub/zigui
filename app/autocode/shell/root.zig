@@ -12,6 +12,7 @@ const settings_menu = @import("settings_menu.zig");
 const settings_page = @import("settings_page.zig");
 const nav = @import("navigation.zig");
 const document_nav = @import("document_nav.zig");
+pub const WorkspaceSecurity = @import("workspace_security.zig");
 pub const SettingsPage = settings_page.Page;
 pub const ModelServices = settings_page.ModelServices;
 pub const CodingPartnerProvider = @import("coding_partners.zig").Provider;
@@ -32,7 +33,8 @@ const FocusDestination = enum { sidebar, center };
 const TerminalSettings = @import("autocode_settings_contract").Terminal;
 
 pub const Shell = struct {
-    pub const OpenKind = enum { file, folder, close_project };
+    const General = @import("autocode_settings_contract").General;
+    pub const OpenKind = enum { file, folder, close_project, save_as };
 
     left: LeftDock = .{},
     right: Panel = .{ .open = false, .extent = 248 },
@@ -44,6 +46,7 @@ pub const Shell = struct {
     terminal_frame_dock: ?TerminalSettings.Dock = null,
     active_tab: Tab = .overview,
     workspace_open: bool = true,
+    general: General = .{},
     locale: Locale = .zh_cn,
     workspace: Workspace = .{},
     /// Borrowed for the window lifetime; independent of the active file icon theme.
@@ -52,6 +55,7 @@ pub const Shell = struct {
     terminal: ?*TerminalPane = null,
     focus_request: ?FocusDestination = null,
     project_name: ?[]const u8 = null,
+    security: WorkspaceSecurity.State = .{},
     menu: app_menu.Menu = .{},
     center: central.Center = .{},
     theme_picker: theme_picker.Picker = .{},
@@ -68,6 +72,11 @@ pub const Shell = struct {
     path_notice: ?Message = null,
     open_location: ?OpenKind = null,
     open_failed: bool = false,
+    path_dialog_open: bool = false,
+    path_dialog_kind: OpenKind = .file,
+    path_dialog_value: ?ui.EditBuffer = null,
+    path_dialog_submit: bool = false,
+    path_dialog_failed: bool = false,
 
     /// Starts in the conversation workspace, with files available from the activity rail.
     pub fn showConversationWorkspace(s: *Shell, chat: *Conversation, terminal: *TerminalPane) void {
@@ -94,6 +103,44 @@ pub const Shell = struct {
         s.focus_request = .center;
     }
 
+    pub fn canCloseActive(s: *const Shell) bool {
+        return (s.active_tab == .workspace and s.workspace_open) or
+            (s.active_tab == .extensions and s.extensions_open) or
+            (!s.workspace_open and !s.extensions_open and s.closeEmptyWindow());
+    }
+
+    fn closeEmptyWindow(s: *const Shell) bool {
+        return switch (s.general.when_closing_with_no_tabs) {
+            .keep_window_open => false,
+            .platform_default => @import("builtin").os.tag == .windows,
+            .close_window => true,
+        };
+    }
+
+    pub fn hideExtensions(s: *Shell) void {
+        s.extensions_open = false;
+        if (s.active_tab == .extensions) s.active_tab = if (s.conversation != null) .chat else .overview;
+        s.focus_request = .center;
+    }
+
+    /// Closes the selected item. Chat and Overview are destinations, not closeable tabs.
+    pub fn closeActive(s: *Shell, c: *ui.Context) void {
+        switch (s.active_tab) {
+            .workspace => if (s.workspace_open) {
+                s.hideWorkspace();
+                c.changed = true;
+                return;
+            },
+            .extensions => if (s.extensions_open) {
+                s.hideExtensions();
+                c.changed = true;
+                return;
+            },
+            .overview, .chat => {},
+        }
+        if (!s.workspace_open and !s.extensions_open and s.closeEmptyWindow()) c.request(.close);
+    }
+
     /// Releases central navigation history, owned by the caller's UI allocator.
     pub fn deinit(s: *Shell, gpa: std.mem.Allocator) void {
         s.center.deinit(gpa);
@@ -104,6 +151,7 @@ pub const Shell = struct {
         s.preferences.deinit();
         s.navigation.deinit();
         s.document_nav.deinit();
+        if (s.path_dialog_value) |*value| value.deinit();
     }
 
     /// Shows the extension page as a central tab, reusing it when already open.
@@ -123,13 +171,20 @@ pub const Shell = struct {
     /// True while the management menu or a settings dialog owns focus.
     pub fn settingsOpen(s: *const Shell) bool {
         return s.theme_picker.open or s.icon_picker.open or s.settings_menu.keymap_open or
-            s.settings_menu.open or (s.preferences.open and !s.preferences.detached) or s.navigation.open or s.document_nav.open;
+            s.settings_menu.open or (s.preferences.open and !s.preferences.detached) or s.navigation.open or
+            s.document_nav.open or s.path_dialog_open or s.security.prompt.kind != null;
     }
 
     /// Draws the workspace. Dock preferences are retained across resize and hide/show.
     pub fn view(s: *Shell, c: *ui.Context) void {
         const th = c.theme;
         const m = th.controls;
+        if (s.security.prompt.open and (!s.preferences.detached or s.security.prompt.kind != .blanket) and
+            c.input.preedit == null and c.input.ime_commit == null and c.input.keyPressed(.escape, .{}))
+        {
+            s.security.prompt.cancel();
+            c.input.clearEvents();
+        }
         const title = if (s.project_name) |name|
             c.alloc().print("Autocode  /  {s}", .{name}) catch
                 @panic("workbench caption: out of memory")
@@ -156,6 +211,15 @@ pub const Shell = struct {
         if (s.menu.shortcut(&c.input, menu_was_open or s.menu.open or
             s.center.split_menu or s.settingsOpen() or chat_menu_open or
             c.keyboard_target != 0)) |cmd| s.dispatchMenu(c, cmd);
+        if (!menu_was_open and !s.menu.open and !s.center.split_menu and !s.settingsOpen() and !chat_menu_open and
+            (c.keyboard_target == 0 or c.keyboard_target != s.terminal_focus) and
+            c.input.preedit == null and c.input.ime_commit == null and c.input.keyPressed(.w, .{ .ctrl = true }))
+        {
+            s.closeActive(c);
+        }
+        if (!menu_was_open and !s.menu.open and !s.center.split_menu and !s.settingsOpen() and !chat_menu_open and
+            (c.keyboard_target == 0 or c.keyboard_target != s.terminal_focus) and c.input.preedit == null and c.input.ime_commit == null and
+            c.input.keyPressed(.s, .{ .ctrl = true, .shift = true })) s.dispatchMenu(c, .save_as);
         ui.divider(c);
         const manage_anchor = dock.drawBody(s, c);
         ui.divider(c);
@@ -171,6 +235,9 @@ pub const Shell = struct {
         else
             default_status;
         ui.text(c, s.locale.text(status_label), .{ .size = th.font_size * 0.78, .color = th.muted });
+        s.security.status(c, s.locale);
+        if (s.security.mode == .trusted or s.security.mode == .blanket)
+            c.frame_after_ms = @min(c.frame_after_ms orelse 1000, 1000);
         if (s.terminal != null) {
             ui.spacer(c);
             if (ui.iconButton(c, "status-terminal", s.locale.text(.terminal), .terminal, .{
@@ -196,12 +263,61 @@ pub const Shell = struct {
         };
         if (s.active_tab != .workspace) s.document_nav.open = false;
         s.document_nav.draw(c, s.locale, &s.workspace);
+        s.drawPathDialog(c);
+        if (!s.preferences.detached or s.security.prompt.kind != .blanket)
+            s.security.prompt.draw(c, s.locale);
         if ((menu_was_open or settings_were_open) and !s.menu.open and !s.settingsOpen() and
             !c.hasNode(c.focus))
         {
             s.focus_request = .center;
             c.changed = true;
         }
+    }
+
+    pub fn showPathDialog(s: *Shell, kind: OpenKind) void {
+        if (s.path_dialog_value) |*value| value.deinit();
+        s.path_dialog_value = null;
+        s.path_dialog_kind = kind;
+        s.path_dialog_open = true;
+        s.path_dialog_submit = false;
+        s.path_dialog_failed = false;
+    }
+
+    fn drawPathDialog(s: *Shell, c: *ui.Context) void {
+        const m = c.theme.controls;
+        const line = c.text.lineHeight(.{ .size = c.theme.font_size });
+        const dialog = ui.dialog(c, "open-location-path", &s.path_dialog_open, .{
+            .w = @min(c.size.w, 620),
+            .h = @min(c.size.h, 5 * line + 2 * m.button_pad_y + 8 * m.gap),
+        }) orelse {
+            if (s.path_dialog_value) |*value| value.deinit();
+            s.path_dialog_value = null;
+            return;
+        };
+        defer dialog.end();
+        const folder = s.path_dialog_kind == .folder;
+        const saving = s.path_dialog_kind == .save_as;
+        const title = s.locale.text(if (saving) .save_as else if (folder) .open_folder else .open_file);
+        dialog.setName(title);
+        ui.text(c, title, .{ .weight = .semibold });
+        const label = switch (s.locale) {
+            .en => if (saving) "New file path" else if (folder) "Existing folder path" else "Existing file path",
+            .zh_cn => if (saving) "新文件路径" else if (folder) "现有文件夹路径" else "现有文件路径",
+        };
+        if (s.path_dialog_value == null) {
+            s.path_dialog_value = ui.EditBuffer.init(c.gpa);
+            s.path_dialog_value.?.max_bytes = std.Io.Dir.max_path_bytes;
+            s.path_dialog_value.?.reject_nul = true;
+        }
+        const field = ui.textField(c, label, &s.path_dialog_value.?, .{ .key = "location-path", .placeholder = label });
+        if (c.focus == 0) c.setFocus(c.preferredFocusWithin(dialog.panel.id()) orelse 0);
+        if (field.changed) s.path_dialog_failed = false;
+        if (s.path_dialog_failed) ui.text(c, s.locale.text(if (saving) .save_as_failed else .open_location_failed), .{ .wrap = true });
+        const actions = ui.div(c).row().wFull().itemsCenter().gap(m.gap);
+        defer actions.end();
+        const submit = ui.button(c, title, .{ .key = "open" });
+        const cancel = ui.button(c, if (s.locale == .en) "Cancel" else "取消", .{ .key = "cancel", .variant = .ghost });
+        if (cancel.clicked) dialog.dismiss() else if (submit.clicked or field.submitted) s.path_dialog_submit = true;
     }
 
     /// Runs a menu command as either menu would; used by the release smoke test.
@@ -215,8 +331,9 @@ pub const Shell = struct {
             .quit, .close_window => c.request(.close),
             .open_file => s.open_location = .file,
             .open_folder => s.open_location = .folder,
+            .save_as => s.open_location = .save_as,
             .close_project => s.open_location = .close_project,
-            .close_editor => s.hideWorkspace(),
+            .close_editor => s.closeActive(c),
             .sidebar => s.toggleSidebar(s.left.active),
             .terminal => s.toggleTerminal(c),
             .minimize => c.request(.minimize),
@@ -349,4 +466,46 @@ test {
     _ = @import("file_icons_test.zig");
     _ = @import("navigation_test.zig");
     _ = @import("root_test.zig");
+    _ = WorkspaceSecurity;
+}
+
+test "close active on Windows closes a tab before honoring the empty-window policy" {
+    const t = std.testing;
+    var app: Shell = .{ .locale = .en };
+    defer app.deinit(t.allocator);
+    var tester = try ui.Tester.init(t.allocator, .{});
+    defer tester.deinit();
+    app.general.when_closing_with_no_tabs = .close_window;
+    app.revealWorkspace();
+    tester.frame(ui.View.init(&app, Shell.view));
+    tester.key(.w, .{ .ctrl = true });
+    try t.expect(!app.workspace_open);
+    try t.expect(tester.ctx.action == null);
+    app.general.when_closing_with_no_tabs = .keep_window_open;
+    tester.key(.w, .{ .ctrl = true });
+    try t.expect(tester.ctx.action == null);
+    app.general.when_closing_with_no_tabs = .platform_default;
+    tester.key(.w, .{ .ctrl = true });
+    try t.expectEqual(@import("builtin").os.tag == .windows, tester.ctx.action == .close);
+}
+
+test "accessible navigation can be invoked with the project dock folded" {
+    const t = std.testing;
+    var app: Shell = .{ .locale = .en };
+    defer app.deinit(t.allocator);
+    app.left.panel.open = false;
+    app.workspace.status = .ready;
+    var tester = try ui.Tester.init(t.allocator, .{});
+    defer tester.deinit();
+    const view = ui.View.init(&app, Shell.view);
+    const name = app.locale.text(.go_to_file);
+    tester.frame(view);
+    try t.expect(!tester.has(name));
+    app.general.accessible_mode = true;
+    tester.frame(view);
+    const button = try tester.node(name);
+    try t.expect(button.focusable and button.rect.w > 0);
+    tester.ctx.setFocus(button.id);
+    tester.key(.enter, .{});
+    try t.expect(app.navigation.open);
 }

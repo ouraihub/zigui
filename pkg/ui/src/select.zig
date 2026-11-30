@@ -124,7 +124,7 @@ fn list(
     var ids: [max_choices]types.Id = undefined;
     var focused: ?usize = null;
     for (choices, 0..) |choice, index| {
-        c.key(choice);
+        c.keyInt(index);
         const row = div(c).row().wFull().h(row_h).shrink(0).px(m.gap).gap(m.gap)
             .itemsCenter().rounded(th.radius).clip();
         defer row.end();

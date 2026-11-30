@@ -14,6 +14,9 @@ const Options = @import("startup_cli.zig").Options;
 const startup_headless = @import("startup_headless.zig");
 const theme_pack = @import("startup_theme_pack.zig");
 const runtime_dirs = @import("runtime_dirs.zig");
+const locations = @import("workspace_locations.zig");
+const routing = @import("platform/windows/window_routing.zig");
+const editor = @import("workspace_editor.zig");
 
 const ProviderHost = @import("model_services_adapter.zig").Host;
 const ModelServices = @import("autocode_model_services").Service;
@@ -26,6 +29,8 @@ test {
     _ = @import("model_services_adapter_test.zig");
     _ = @import("workspace_view_test.zig");
     _ = @import("terminal_host.zig");
+    _ = @import("workspace_editor.zig");
+    _ = @import("workspace_trust.zig");
 }
 
 pub fn main(init: std.process.Init) !void {
@@ -42,14 +47,20 @@ pub fn main(init: std.process.Init) !void {
     const log = base.Logger.init(sink.sink(), base.log.ioClock(&io), .info);
     const config_dir = try runtime_dirs.openConfig(io, exe_dir, options.config_dir);
     defer config_dir.close(io);
+    var config = try settings.Config.load(init.gpa, io, config_dir);
+    defer config.deinit();
+    const target = if (smoke) null else locations.startupTarget(init.gpa, io, options) catch null;
+    defer if (target) |value| value.deinit(init.gpa);
+    if (target) |value| {
+        const behavior = options.open_behavior orelse config.general.cli_default_open_behavior;
+        if (options.canRoute() and behavior == .existing_window and routing.forward(init.gpa, io, config_dir, value.path)) return;
+    }
     const History = @import("recent_projects.zig").History;
     var recent: ?History = if (smoke) null else History.load(init.gpa, io, config_dir) catch blk: {
         log.warn("app.projects.recent_load_failed", .{ .code = base.Code.storage });
         break :blk null;
     };
     defer if (recent) |*history| history.deinit(init.gpa);
-    var config = try settings.Config.load(init.gpa, io, config_dir);
-    defer config.deinit();
     const system = settings_window.systemAppearance();
     const prefs = config.projectUi(system);
     var text = try ui.platform.DirectWriteText.init(init.gpa, .{ .log = log });
@@ -123,6 +134,7 @@ pub fn main(init: std.process.Init) !void {
     app.shell.workspace.font_size = prefs.buffer_font_size;
     app.shell.workspace.syntax = prefs.syntax;
     settings_window.projectTerminal(&app, prefs.buffer_font_size);
+    settings_window.projectGeneral(&app);
     var svg_cache = ui.SvgCache.init(init.gpa);
     defer svg_cache.deinit();
     var icon_provider: file_icons.Provider = .{};
@@ -157,6 +169,7 @@ pub fn main(init: std.process.Init) !void {
             .before = Workbench.beforeFrame,
             .after = Workbench.afterFrame,
             .settings_changed = settings_window.settingsChanged,
+            .allow_close = Workbench.allowClose,
             .before_destroy = Workbench.beforeDestroy,
         },
     });
@@ -166,10 +179,24 @@ pub fn main(init: std.process.Init) !void {
     var capture_tree: ?project.Snapshot = null;
     defer if (capture_tree) |*snapshot| snapshot.deinit();
     defer window.deinit();
+    var listener: routing.Listener = .{};
+    defer listener.deinit();
     defer app.deinit();
+    app.editor.write_startup = !smoke;
     if (smoke) return startup_headless.run(&app, options, prefs.theme, init.arena.allocator(), &capture_tree);
     if (options.theme_pack) |id| try theme_pack.openPackPicker(&app, id);
-    if (options.workspace) |path| app.open(path);
+    app.editor.write_startup = !routing.hasPeer(io, config_dir);
+    if (listener.init(&window, io, config_dir)) |_| {
+        app.window_routing = &listener;
+    } else |_| log.warn("app.window.routing_unavailable", .{});
+    app.updates = @import("autocode_update").Checker.init(init.gpa, io);
+    if (target) |value| {
+        locations.apply(&app, value.kind, value.path);
+    } else if (options.openPath() != null) {
+        locations.invalid(&app);
+    } else if (options.replay == null and options.theme_pack == null and options.open_behavior != .new_window) {
+        editor.restore(&app);
+    }
     window.frame();
     log.info("app.workbench.started", .{});
     window.run();

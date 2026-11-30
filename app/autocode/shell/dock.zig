@@ -137,6 +137,7 @@ fn terminalPane(s: *Shell, c: *ui.Context, width: f32, height: f32) void {
     c.key("terminal-container");
     const pane = ui.div(c).w(width).h(height).shrink(0).clip();
     defer pane.end();
+    s.terminal.?.accessible_mode = s.general.accessible_mode;
     if (s.terminal.?.view(c, s.locale, height)) s.toggleTerminal(c);
     if (c.focusWithin(pane.id())) s.terminal_focus = c.focus;
 }
@@ -174,6 +175,14 @@ fn activityBar(s: *Shell, c: *ui.Context) ui.Id {
         if (ui.iconButton(c, "bottom", s.locale.text(.output), .terminal, .{
             .selected = s.bottom.open,
         }).clicked) s.toggleOutput(c);
+    }
+    if (s.general.accessible_mode) {
+        if (ui.iconButton(c, "navigate-file", s.locale.text(.go_to_file), .search, .{
+            .disabled = s.workspace.status != .ready or s.menu.open or s.center.split_menu or s.settingsOpen(),
+        }).clicked) s.dispatchCommand(c, .go_to_file);
+        if (ui.iconButton(c, "show-selected-file", s.locale.text(.reveal_file), .file, .{
+            .disabled = !s.workspace.canRevealSelection() or s.menu.open or s.center.split_menu or s.settingsOpen(),
+        }).clicked) s.dispatchCommand(c, .reveal_file);
     }
     ui.spacer(c);
     const manage = ui.iconButton(c, "manage", s.locale.text(.manage), .gear, .{

@@ -15,6 +15,8 @@ pub const unseal = vault.unseal;
 pub const zero = vault.zero;
 pub const discover = discovery.discover;
 pub const freeModels = discovery.freeModels;
+/// Existing Schannel GET transport; callers must supply a validated URL.
+pub const streamWindowsGet = if (@import("builtin").os.tag == .windows) @import("windows_http.zig").get else @compileError("WinHTTP is Windows-only");
 pub const max_key_bytes = vault.max_key_bytes;
 pub const max_keys = types.max_keys;
 pub const max_line_name_bytes = types.max_line_name_bytes;

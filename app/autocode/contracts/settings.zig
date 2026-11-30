@@ -24,6 +24,44 @@ pub const ThemeInfo = struct {
 pub const light_theme_name = "autocode Light";
 pub const dark_theme_name = "autocode Dark";
 
+/// General user settings. Lists and names borrow the active snapshot.
+pub const General = struct {
+    pub const CloseEmpty = enum { keep_window_open, platform_default, close_window };
+    pub const LastWindow = enum { platform_default, quit_app };
+    pub const Open = enum { existing_window, new_window };
+    pub const Restore = enum { last_session, last_workspace, empty_tab, launchpad };
+    pub const Change = union(enum) {
+        accessible_mode: bool,
+        when_closing_with_no_tabs: CloseEmpty,
+        on_last_window_closed: LastWindow,
+        use_system_path_prompts: bool,
+        use_system_prompts: bool,
+        redact_private_values: bool,
+        cli_default_open_behavior: Open,
+        reveal_if_open: bool,
+        default_open_behavior: Open,
+        trust_all_worktrees: bool,
+        restore_unsaved_buffers: bool,
+        restore_on_startup: Restore,
+        auto_update: bool,
+    };
+
+    accessible_mode: bool = false,
+    when_closing_with_no_tabs: CloseEmpty = .keep_window_open,
+    on_last_window_closed: LastWindow = .platform_default,
+    use_system_path_prompts: bool = true,
+    use_system_prompts: bool = true,
+    redact_private_values: bool = false,
+    private_files: []const []const u8 = &.{ "**/.env*", "**/*.pem", "**/*.key", "**/*.cert", "**/*.crt", "**/secrets.yml" },
+    cli_default_open_behavior: Open = .existing_window,
+    reveal_if_open: bool = false,
+    default_open_behavior: Open = .existing_window,
+    trust_all_worktrees: bool = false,
+    restore_unsaved_buffers: bool = true,
+    restore_on_startup: Restore = .last_session,
+    auto_update: bool = true,
+};
+
 /// An action identifier and its optional, borrowed read-only JSON input.
 pub const Action = struct {
     name: []const u8,

@@ -22,6 +22,8 @@ const sigdn_filesyspath: u32 = 0x80058000;
 
 const clsid_file_open_dialog = GUID.parse("{dc1c5a9c-e88a-4dde-a5a1-60f82a20aef7}");
 const iid_file_open_dialog = GUID.parse("{d57c7288-d4ad-4768-be02-9d969532d960}");
+const clsid_file_save_dialog = GUID.parse("{c0b4e2f3-ba21-4773-8dba-335ec946eb8b}");
+const iid_file_save_dialog = GUID.parse("{84bccd23-5fde-4cdb-aea4-af64b83d78ab}");
 
 /// `IFileOpenDialog` up to `GetResult`; later slots are not called.
 const DialogVtbl = extern struct {
@@ -68,7 +70,7 @@ fn vtable(comptime T: type, object: Self) *const T {
     return slot.*;
 }
 
-pub const Kind = enum { file, folder };
+pub const Kind = enum { file, folder, save };
 
 /// Returns the chosen file-system path in WTF-8 (owned by `gpa`), or null on cancel.
 /// Call on the UI thread; blocks until the dialog closes.
@@ -78,7 +80,9 @@ pub fn pick(gpa: Allocator, owner: ?w.HWND, title: []const u8, kind: Kind) Error
     defer if (init >= 0) CoUninitialize();
 
     var dialog: ?Self = null;
-    if (CoCreateInstance(&clsid_file_open_dialog, null, clsctx_inproc_server, &iid_file_open_dialog, &dialog) < 0)
+    const clsid = if (kind == .save) &clsid_file_save_dialog else &clsid_file_open_dialog;
+    const iid = if (kind == .save) &iid_file_save_dialog else &iid_file_open_dialog;
+    if (CoCreateInstance(clsid, null, clsctx_inproc_server, iid, &dialog) < 0)
         return error.DialogFailed;
     const d = dialog.?;
     const dv = vtable(DialogVtbl, d);
@@ -89,7 +93,10 @@ pub fn pick(gpa: Allocator, owner: ?w.HWND, title: []const u8, kind: Kind) Error
     const selection: u32 = switch (kind) {
         .file => fos_filemustexist,
         .folder => fos_pickfolders,
+        .save => 0,
     };
+    // Save As creates a new file; never prompt for an overwrite we won't perform.
+    if (kind == .save) options &= ~@as(u32, 0x1002);
     if (dv.setOptions(d, options | required | selection) < 0) return error.DialogFailed;
     const wide = std.unicode.wtf8ToWtf16LeAllocZ(gpa, title) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,

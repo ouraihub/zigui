@@ -293,7 +293,8 @@ pub fn enabled(s: *const @import("root.zig").Shell) menu.Commands {
         commands.remove(.go_to_file);
         commands.remove(.find_project);
     }
-    if (s.active_tab != .workspace or !s.workspace_open) commands.remove(.close_editor);
+    if (!s.canCloseActive()) commands.remove(.close_editor);
+    if (s.active_tab != .workspace or s.workspace.edit == null or s.workspace.masked or s.workspace.edit_read_only) commands.remove(.save_as);
     if (s.active_tab != .workspace or s.workspace.documentLines() == null) {
         commands.remove(.find_document);
         commands.remove(.go_to_line);

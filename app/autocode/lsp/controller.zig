@@ -141,7 +141,9 @@ pub const Controller = struct {
         gpa: Allocator,
         io: Io,
         waker: base.Waker,
+        allowed: bool,
         root: ?[]const u8,
+        root_inode: Io.File.INode,
         server: ?settings.server_registry.Resolved,
         path: ?[]const u8,
         text: ?[]const u8,
@@ -149,6 +151,10 @@ pub const Controller = struct {
     };
 
     pub fn beforeFrame(self: *Controller, view: *View, ctx: Context, storage: []u8) ?Navigation {
+        if (!ctx.allowed) {
+            self.reset(view, ctx.gpa);
+            return null;
+        }
         const runtime = self.runtime orelse return null;
         if (ctx.text == null) return null;
         const server = ctx.server;
@@ -210,6 +216,10 @@ pub const Controller = struct {
     }
 
     pub fn afterFrame(self: *Controller, view: *View, ctx: Context) void {
+        if (!ctx.allowed) {
+            self.reset(view, ctx.gpa);
+            return;
+        }
         const runtime = self.runtime orelse return;
         if (view.intent) |intent| {
             view.intent = null;
@@ -221,6 +231,7 @@ pub const Controller = struct {
                     self.begin(view, ctx, runtime, server) catch failed(view, .unavailable);
                 },
                 .approve, .decline => {
+                    if (view.status != .approval) return;
                     const plan = self.plan orelse return;
                     grants.save(ctx.gpa, ctx.io, runtime.config, plan.key, if (intent == .approve) .allow else .deny) catch {
                         self.stop(view, ctx.gpa);
@@ -284,11 +295,13 @@ pub const Controller = struct {
 
     fn start(self: *Controller, view: *View, ctx: Context, server: settings.server_registry.Resolved) !void {
         const plan = &self.plan.?;
+        if (!std.mem.eql(u8, plan.root, ctx.root orelse return error.InvalidRoot)) return error.InvalidRoot;
         self.session = try lsp.Session.start(ctx.gpa, ctx.io, ctx.waker, .{
             .argv = plan.argv,
             .executable_digest = plan.candidate.sha256,
             .env = &plan.env,
             .cwd = plan.root,
+            .cwd_inode = ctx.root_inode,
             .root_uri = plan.root_uri,
             .configuration = server.configuration,
             .initialization_options = server.initialization_options,

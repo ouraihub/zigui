@@ -18,7 +18,7 @@ const blink_half_period_ms = 500;
 const MouseButtons = packed struct(u3) { left: bool = false, middle: bool = false, right: bool = false };
 
 pub const TerminalPane = struct {
-    pub const Status = enum { idle, starting, failed, running, exited };
+    pub const Status = enum { idle, starting, failed, running, exited, restricted };
     const Request = union(enum) { send: vt.Input, paste };
     status: Status = .idle,
     screen: vt.Screen = .{},
@@ -26,6 +26,7 @@ pub const TerminalPane = struct {
     shell_name: []const u8 = "cmd.exe",
     prefs: Terminal = .{},
     system_auto_hide_scrollbars: bool = true,
+    accessible_mode: bool = false,
     font: ui.text_system.Font = .{},
     focus_input: bool = false,
     send_failed: bool = false,
@@ -110,6 +111,19 @@ pub const TerminalPane = struct {
             if (self.send_failed)
                 ui.text(c, locale.text(.terminal_send_failed), .{ .color = th.muted, .truncate = true });
             ui.spacer(c);
+            if (self.accessible_mode and self.screen.history_len != 0 and !self.screen.alternate) {
+                const previous = if (locale == .en) "Previous terminal page" else "上一页终端记录";
+                const next = if (locale == .en) "Next terminal page" else "下一页终端记录";
+                const page: i32 = @max(1, self.screen.size.rows);
+                if (ui.iconButton(c, "history-older", previous, .chevron_left, .{
+                    .size = 26,
+                    .disabled = self.screen.scroll_offset >= self.screen.history_len,
+                }).clicked) self.scroll = page;
+                if (ui.iconButton(c, "history-newer", next, .chevron_right, .{
+                    .size = 26,
+                    .disabled = self.screen.scroll_offset == 0,
+                }).clicked) self.scroll = -page;
+            }
             break :blk ui.iconButton(c, "hide", locale.text(.close_terminal), .close, .{
                 .size = 26,
             }).clicked;
@@ -120,13 +134,14 @@ pub const TerminalPane = struct {
         if (self.status != .running) {
             const actions = ui.div(c).wFull().p(th.controls.gap).itemsStart().gap(th.controls.inset);
             defer actions.end();
-            const message: i18n.Message = switch (self.status) {
-                .idle, .starting => .terminal_starting,
-                .failed => .terminal_start_failed,
-                .exited => .terminal_closed,
+            const message = switch (self.status) {
+                .idle, .starting => locale.text(.terminal_starting),
+                .failed => locale.text(.terminal_start_failed),
+                .exited => locale.text(.terminal_closed),
+                .restricted => if (locale == .zh_cn) "受限模式下无法启动终端。" else "The terminal is unavailable in Restricted Mode.",
                 .running => unreachable,
             };
-            ui.text(c, locale.text(message), .{ .color = th.muted, .wrap = true });
+            ui.text(c, message, .{ .color = th.muted, .wrap = true });
             if ((self.status == .failed or self.status == .exited) and
                 ui.button(c, locale.text(.restart_terminal), .{ .key = "start" }).clicked)
             {

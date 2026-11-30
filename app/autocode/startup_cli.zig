@@ -1,6 +1,7 @@
 //! Autocode startup flags. Options borrow argument bytes from the caller.
 const std = @import("std");
 const Locale = @import("autocode_i18n").Locale;
+const General = @import("autocode_settings_contract").General;
 
 pub const CaptureView = enum {
     workbench,
@@ -9,6 +10,7 @@ pub const CaptureView = enum {
     theme,
     keymap,
     settings,
+    general_settings,
     extensions,
     model_services,
     model_picker,
@@ -25,6 +27,8 @@ pub const Options = struct {
     smoke: bool = false,
     config_dir: ?[]const u8 = null,
     workspace: ?[]const u8 = null,
+    location: ?[]const u8 = null,
+    open_behavior: ?General.Open = null,
     locale: ?Locale = null,
     capture: ?[]const u8 = null,
     capture_view: CaptureView = .workbench,
@@ -32,11 +36,31 @@ pub const Options = struct {
     theme_pack: ?[]const u8 = null,
     smoke_theme: ?ThemeAction = null,
 
+    pub fn openPath(self: Options) ?[]const u8 {
+        return self.workspace orelse self.location;
+    }
+
+    /// Launch modes that change the window itself must not be sent as path requests.
+    pub fn canRoute(self: Options) bool {
+        return !self.smoke and self.capture == null and self.replay == null and
+            self.theme_pack == null and self.locale == null;
+    }
+
     pub fn parse(args: []const [:0]const u8) error{InvalidArgument}!Options {
         var result: Options = .{};
+        var positional_only = false;
         var i: usize = 1;
         while (i < args.len) : (i += 1) {
-            if (std.mem.eql(u8, args[i], "--hidden-smoke") and !result.smoke) {
+            if (positional_only) {
+                if (result.openPath() != null or args[i].len == 0) return error.InvalidArgument;
+                result.location = args[i];
+            } else if (std.mem.eql(u8, args[i], "--")) {
+                if (i + 1 == args.len) return error.InvalidArgument;
+                positional_only = true;
+            } else if (std.mem.eql(u8, args[i], "--new-window") or std.mem.eql(u8, args[i], "--reuse-window")) {
+                if (result.open_behavior != null) return error.InvalidArgument;
+                result.open_behavior = if (std.mem.eql(u8, args[i], "--new-window")) .new_window else .existing_window;
+            } else if (std.mem.eql(u8, args[i], "--hidden-smoke") and !result.smoke) {
                 result.smoke = true;
             } else if ((std.mem.eql(u8, args[i], "--capture-workbench") or
                 std.mem.eql(u8, args[i], "--capture-menu") or
@@ -44,6 +68,7 @@ pub const Options = struct {
                 std.mem.eql(u8, args[i], "--capture-theme") or
                 std.mem.eql(u8, args[i], "--capture-keymap") or
                 std.mem.eql(u8, args[i], "--capture-settings") or
+                std.mem.eql(u8, args[i], "--capture-general-settings") or
                 std.mem.eql(u8, args[i], "--capture-model-services") or
                 std.mem.eql(u8, args[i], "--capture-model-picker") or
                 std.mem.eql(u8, args[i], "--capture-chat-model-picker") or
@@ -53,7 +78,7 @@ pub const Options = struct {
                 std.mem.eql(u8, args[i], "--capture-terminal-settings") or
                 std.mem.eql(u8, args[i], "--capture-terminal") or
                 std.mem.eql(u8, args[i], "--capture-extensions")) and result.capture == null and
-                i + 1 < args.len and args[i + 1].len != 0)
+                i + 1 < args.len and pathOperand(args[i + 1]))
             {
                 result.capture_view = if (std.mem.eql(u8, args[i], "--capture-menu"))
                     .menu
@@ -81,6 +106,8 @@ pub const Options = struct {
                     .terminal
                 else if (std.mem.eql(u8, args[i], "--capture-settings"))
                     .settings
+                else if (std.mem.eql(u8, args[i], "--capture-general-settings"))
+                    .general_settings
                 else if (std.mem.eql(u8, args[i], "--capture-extensions"))
                     .extensions
                 else
@@ -88,29 +115,29 @@ pub const Options = struct {
                 i += 1;
                 result.capture = args[i];
             } else if (std.mem.eql(u8, args[i], "--config-dir") and result.config_dir == null and
-                i + 1 < args.len and args[i + 1].len != 0)
+                i + 1 < args.len and pathOperand(args[i + 1]))
             {
                 i += 1;
                 result.config_dir = args[i];
             } else if (std.mem.eql(u8, args[i], "--theme-pack") and result.theme_pack == null and
-                i + 1 < args.len and args[i + 1].len != 0)
+                i + 1 < args.len and pathOperand(args[i + 1]))
             {
                 i += 1;
                 result.theme_pack = args[i];
             } else if ((std.mem.eql(u8, args[i], "--smoke-import-theme") or
                 std.mem.eql(u8, args[i], "--smoke-install-theme")) and
-                result.smoke_theme == null and i + 1 < args.len and args[i + 1].len != 0)
+                result.smoke_theme == null and i + 1 < args.len and pathOperand(args[i + 1]))
             {
                 const install = std.mem.eql(u8, args[i], "--smoke-install-theme");
                 i += 1;
                 result.smoke_theme = if (install) .{ .install = args[i] } else .{ .import = args[i] };
-            } else if (std.mem.eql(u8, args[i], "--workspace") and result.workspace == null and
+            } else if (std.mem.eql(u8, args[i], "--workspace") and result.openPath() == null and
                 i + 1 < args.len and std.Io.Dir.path.isAbsolute(args[i + 1]))
             {
                 i += 1;
                 result.workspace = args[i];
             } else if (std.mem.eql(u8, args[i], "--replay-codex") and result.replay == null and
-                i + 1 < args.len and args[i + 1].len != 0)
+                i + 1 < args.len and pathOperand(args[i + 1]))
             {
                 i += 1;
                 result.replay = args[i];
@@ -119,6 +146,9 @@ pub const Options = struct {
             {
                 i += 1;
                 result.locale = Locale.parse(args[i]) orelse return error.InvalidArgument;
+            } else if (args[i].len != 0 and args[i][0] != '-' and result.openPath() == null) {
+                // std.process already decoded Windows quoting, including spaces/backslashes.
+                result.location = args[i];
             } else return error.InvalidArgument;
         }
         if (result.smoke_theme != null and (!result.smoke or result.config_dir == null or
@@ -137,6 +167,7 @@ test "capture flags select one view and require a path" {
         .{ "--capture-theme", .theme },
         .{ "--capture-keymap", .keymap },
         .{ "--capture-settings", .settings },
+        .{ "--capture-general-settings", .general_settings },
         .{ "--capture-extensions", .extensions },
         .{ "--capture-model-services", .model_services },
         .{ "--capture-model-picker", .model_picker },
@@ -195,4 +226,24 @@ test "startup options retain path and locale validation" {
         &.{ "autocode", "--unknown" },
     };
     for (invalid) |args| try std.testing.expectError(error.InvalidArgument, Options.parse(args));
+}
+
+test "positional paths retain decoded spaces and do not swallow flags" {
+    const t = std.testing;
+    const options = try Options.parse(&.{ "autocode", "--config-dir", "config", "a path/甲.txt", "--reuse-window" });
+    try t.expectEqualStrings("a path/甲.txt", options.openPath().?);
+    try t.expectEqual(General.Open.existing_window, options.open_behavior.?);
+    try t.expect(options.canRoute());
+    const new = try Options.parse(&.{ "autocode", "--new-window", "--", "--filename" });
+    try t.expectEqualStrings("--filename", new.openPath().?);
+    try t.expectEqual(General.Open.new_window, new.open_behavior.?);
+    try t.expectError(error.InvalidArgument, Options.parse(&.{ "autocode", "one", "two" }));
+    try t.expectError(error.InvalidArgument, Options.parse(&.{ "autocode", "--new-window", "--reuse-window" }));
+    try t.expect(!(try Options.parse(&.{ "autocode", "--hidden-smoke" })).canRoute());
+    try t.expectError(error.InvalidArgument, Options.parse(&.{ "autocode", "--config-dir", "--reuse-window", "project" }));
+    try t.expectError(error.InvalidArgument, Options.parse(&.{ "autocode", "--capture-settings", "--new-window" }));
+}
+
+fn pathOperand(arg: []const u8) bool {
+    return arg.len != 0 and !std.mem.startsWith(u8, arg, "--");
 }

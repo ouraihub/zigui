@@ -7,35 +7,30 @@ const nav = @import("settings_nav.zig");
 const Page = @import("settings_page.zig").Page;
 const localized = @import("settings_content.zig").localized;
 
-// Rust SettingsWindow uses a 32 px content gutter and a 24 px top inset.
-const terminal_gutter = 32;
-const terminal_row_height = 74;
-const terminal_control_height = 28;
+const rows = @import("settings_rows.zig");
+const terminal_control_height = rows.control_height;
+const terminalSelect = rows.select;
+const terminalValueWidth = rows.valueWidth;
+const terminalRow = rows.row;
+const terminalLabel = rows.label;
+const terminalName = rows.name;
+const terminalDetail = rows.detail;
+const drawTerminalJsonRow = rows.jsonRow;
 
 pub fn drawTerminal(self: *Page, c: *ui.Context, locale: i18n.Locale, page: ui.Div, entry: nav.Entry, page_width: f32) ui.Id {
     const theme = c.theme;
     defer c.theme = theme;
-    c.theme.font_size *= 0.875;
-    c.theme.radius = 4;
-    c.theme.controls.icon_size = 14;
-    c.theme.controls.button_pad_x = 8;
-    c.theme.controls.toggle_height = 20;
-    const gutter = @min(terminal_gutter, @max(0, page_width / 12));
-    _ = page.px(gutter).gap(24);
-    c.node(page.index).style.padding.top = 24;
-    const header = drawTerminalHeader(self, c, locale);
-
-    const body = ui.div(c).wFull().h(0).grow(1).scrollY();
-    c.node(body.index).name = localized(locale, "Terminal preferences", "终端设置内容");
-    c.node(body.index).semantic = .group;
+    const layout = rows.setup(c, page, page_width);
+    const header = rows.header(c, locale, localized(locale, "Reload terminal settings from JSON", "从 JSON 重新加载终端设置"));
+    if (header.edit) self.requested = .edit_terminal_json;
+    if (header.reload) self.requested = .reload_terminal_json;
+    const body = rows.body(c, locale, entry, localized(locale, "Terminal preferences", "终端设置内容"));
     defer body.end();
-    drawTerminalTitle(c, locale, entry);
     if (self.terminal_save_failed)
         ui.text(c, localized(locale, "Could not save or reload terminal settings.", "无法保存或重新加载终端设置。"), .{ .color = c.theme.muted, .wrap = true });
     const content = entry.content();
-    const available = @max(0, page_width - 2 * gutter);
-    const stacked = available < 26 * c.theme.font_size;
-    const width = @min(240, if (stacked) available else available / 2);
+    const stacked = layout.stacked;
+    const width = layout.width;
     var first: ?ui.Id = null;
     if (terminalGroup(c, locale, content, .terminal_environment, .{ .en = "Environment", .zh = "环境" }, false)) {
         first = drawTerminalEnvironment(self, c, locale, width, stacked);
@@ -47,50 +42,11 @@ pub fn drawTerminal(self: *Page, c: *ui.Context, locale: i18n.Locale, page: ui.D
     drawTerminalOptions(self, c, locale, content, stacked, width);
     ui.divider(c);
     ui.div(c).h(12).shrink(0).end();
-    return first orelse header;
-}
-
-fn drawTerminalHeader(self: *Page, c: *ui.Context, locale: i18n.Locale) ui.Id {
-    const bar = ui.div(c).row().wFull().h(22).shrink(0).itemsCenter().gap(8);
-    defer bar.end();
-    const badge = ui.div(c).row().hFull().px(4).center().rounded(c.theme.radius).bg(c.theme.surface_pressed);
-    ui.text(c, localized(locale, "User", "用户"), .{ .color = c.theme.accent });
-    badge.end();
-    const name = ui.div(c).grow(1).shrink(1).clip();
-    ui.text(c, "autocode", .{ .truncate = true });
-    name.end();
-    const reload_name = localized(locale, "Reload terminal settings from JSON", "从 JSON 重新加载终端设置");
-    const reload = ui.iconButton(c, "reload-terminal-json", reload_name, .refresh, .{ .size = 22 });
-    if (reload.clicked) self.requested = .{ .reload_terminal_json = {} };
-    ui.tooltip(c, reload.id, reload_name);
-    const edit = ui.div(c).row();
-    defer edit.end();
-    if (ui.button(c, localized(locale, "Edit in settings.json", "在 settings.json 中编辑"), .{
-        .key = "edit-terminal-json",
-        .height = 22,
-        .truncate = true,
-    }).clicked) self.requested = .{ .edit_terminal_json = {} };
-    return c.node(c.node(edit.index).first_child).id;
-}
-
-fn drawTerminalTitle(c: *ui.Context, locale: i18n.Locale, entry: nav.Entry) void {
-    const title = ui.div(c).wFull().minH(24).justifyCenter().shrink(0);
-    ui.text(c, entry.label(locale), .{ .size = c.theme.font_size * (8.0 / 7.0), .wrap = true });
-    title.end();
-    ui.div(c).h(12).shrink(0).end();
-}
-
-fn terminalSection(c: *ui.Context, name: []const u8) void {
-    const section = ui.div(c).wFull().h(27).py(2).shrink(0);
-    terminalDetail(c, name);
-    section.end();
+    return first orelse header.id;
 }
 
 fn terminalGroup(c: *ui.Context, locale: i18n.Locale, content: nav.Content, group: nav.Content, title: nav.Title, spaced: bool) bool {
-    if (content != .terminal) return content == group;
-    if (spaced) ui.div(c).h(21).shrink(0).end();
-    terminalSection(c, title.text(locale));
-    return true;
+    return rows.group(c, locale, content, .terminal, group, title, spaced);
 }
 
 fn drawTerminalEnvironment(self: *Page, c: *ui.Context, locale: i18n.Locale, width: f32, stacked: bool) ui.Id {
@@ -392,61 +348,4 @@ fn terminalStepper(self: *Page, c: *ui.Context, locale: i18n.Locale, key: []cons
 
 fn frameFormat(c: *ui.Context, comptime format: []const u8, args: anytype) []const u8 {
     return std.fmt.allocPrint(c.alloc(), format, args) catch @panic("terminal settings: out of memory");
-}
-
-fn terminalSelect(c: *ui.Context, key: []const u8, name: []const u8, choices: []const []const u8, selected: ?usize, placeholder: []const u8, width: f32) ui.SelectResponse {
-    const value = if (selected) |index| choices[index] else placeholder;
-    return ui.select(c, name, choices, selected, .{
-        .key = key,
-        .width = terminalValueWidth(c, value, width),
-        .menu_width = width,
-        .placeholder = placeholder,
-        .compact = true,
-        .height = terminal_control_height,
-    });
-}
-
-fn terminalValueWidth(c: *ui.Context, value: []const u8, max_width: f32) f32 {
-    const m = c.theme.controls;
-    return @min(max_width, @ceil(c.text.width(value, .{ .size = c.theme.font_size })) + m.icon_size + m.inset + 16);
-}
-
-fn terminalRow(c: *ui.Context, stacked: bool) ui.Div {
-    // 74 px plus the divider on one-line descriptions; grow for wrapping or stacked controls.
-    ui.divider(c);
-    const m = c.theme.controls;
-    const row = ui.div(c).wFull().minH(terminal_row_height).py(12).gap(m.gap).shrink(0);
-    return if (stacked) row.itemsEnd() else row.row().itemsCenter();
-}
-
-fn terminalLabel(c: *ui.Context, stacked: bool) ui.Div {
-    const label = ui.div(c).gap(2);
-    return if (stacked) label.wFull() else label.grow(1).shrink(1);
-}
-
-fn terminalName(c: *ui.Context, text: []const u8) void {
-    ui.text(c, text, .{ .truncate = true });
-}
-
-fn terminalDetail(c: *ui.Context, text: []const u8) void {
-    ui.text(c, text, .{ .wrap = true, .color = c.theme.muted, .size = c.theme.font_size * (6.0 / 7.0) });
-}
-
-fn drawTerminalJsonRow(c: *ui.Context, locale: i18n.Locale, stacked: bool, name: []const u8, description: []const u8, detail: ?[]const u8, key: []const u8, accessible_name: []const u8) bool {
-    const row = terminalRow(c, stacked);
-    defer row.end();
-    const label = terminalLabel(c, stacked);
-    terminalName(c, name);
-    terminalDetail(c, description);
-    if (detail) |value| terminalDetail(c, value);
-    label.end();
-    const action = ui.div(c).row().shrink(0);
-    defer action.end();
-    return ui.button(c, localized(locale, "Edit in settings.json", "在 settings.json 中编辑"), .{
-        .key = key,
-        .accessible_name = accessible_name,
-        .height = terminal_control_height,
-        .pad_x = 12,
-        .truncate = true,
-    }).clicked;
 }

@@ -2,7 +2,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 pub const Range = struct { start: usize, end: usize };
-pub const Error = Allocator.Error || error{ InvalidUtf8, InvalidRange };
+pub const Error = Allocator.Error || error{ InvalidUtf8, InvalidRange, TooLarge };
 
 pub const EditBuffer = struct {
     allocator: Allocator,
@@ -11,6 +11,10 @@ pub const EditBuffer = struct {
     history_start: usize = 0,
     history_len: usize = 0,
     revision: u64 = 0,
+    max_bytes: usize = std.math.maxInt(usize),
+    reject_nul: bool = false,
+    /// Account for a carriage return per newline in a CRLF-backed value.
+    crlf_budget: bool = false,
 
     const Undo = struct { range: Range, removed: []u8, selection: Range };
 
@@ -83,7 +87,15 @@ pub const EditBuffer = struct {
     fn check(self: *const EditBuffer, range: Range, insert: []const u8) Error!void {
         if (range.start > range.end or !boundary(self.text(), range.start) or
             !boundary(self.text(), range.end)) return error.InvalidRange;
-        if (!std.unicode.utf8ValidateSlice(insert)) return error.InvalidUtf8;
+        const kept = self.text().len - (range.end - range.start);
+        if (kept > self.max_bytes or insert.len > self.max_bytes - kept) return error.TooLarge;
+        if (self.crlf_budget) {
+            const extra = std.mem.count(u8, self.text()[0..range.start], "\n") +
+                std.mem.count(u8, self.text()[range.end..], "\n") + std.mem.count(u8, insert, "\n");
+            if (extra > self.max_bytes - kept - insert.len) return error.TooLarge;
+        }
+        if (!std.unicode.utf8ValidateSlice(insert) or
+            (self.reject_nul and std.mem.indexOfScalar(u8, insert, 0) != null)) return error.InvalidUtf8;
     }
 
     fn clearHistory(self: *EditBuffer) void {

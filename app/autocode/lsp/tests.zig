@@ -9,6 +9,53 @@ test {
     _ = @import("uri.zig");
 }
 
+test "restricted workspaces cannot prepare or approve a language server" {
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var env = std.process.Environ.Map.init(t.allocator);
+    defer env.deinit();
+    const root = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+    defer t.allocator.free(root);
+    const definition: settings.server_registry.Definition = .{
+        .id = "fixture",
+        .name = "Fixture",
+        .source_id = "fixture",
+        .languages = &.{"Fixture"},
+        .language_ids = &.{.{ .language = "Fixture", .id = "fixture" }},
+        .command = "never-installed-workspace-fixture.exe",
+        .settings_key = "fixture",
+    };
+    var wake_target: u8 = 0;
+    const ctx: Controller.Context = .{
+        .gpa = t.allocator,
+        .io = t.io,
+        .waker = .{ .ptr = &wake_target, .wakeFn = struct {
+            fn wake(_: *anyopaque) void {}
+        }.wake },
+        .allowed = false,
+        .root = root,
+        .root_inode = (try tmp.dir.stat(t.io)).inode,
+        .server = .{ .definition = &definition, .language_id = "fixture", .path = null, .args = &.{}, .configuration = null, .initialization_options = null },
+        .path = "main.fixture",
+        .text = "non-executable fixture",
+        .generation = 1,
+    };
+    var controller: Controller = .{ .runtime = .{ .env = &env, .config = tmp.dir, .exe = tmp.dir } };
+    var view: View = .{};
+    defer controller.reset(&view, t.allocator);
+    var storage: [32]u8 = undefined;
+    try t.expect(controller.beforeFrame(&view, ctx, &storage) == null);
+    try t.expect(controller.preparation == null and controller.session == null);
+    view.intent = .prepare;
+    controller.afterFrame(&view, ctx);
+    try t.expect(view.intent == null and controller.preparation == null and controller.session == null);
+    view.intent = .approve;
+    controller.afterFrame(&view, ctx);
+    try t.expect(view.intent == null and controller.preparation == null and controller.session == null);
+    try t.expectError(error.FileNotFound, tmp.dir.statFile(t.io, "language-server-grants.json", .{}));
+}
+
 test "local zls honors authorization, resolves a definition, reports a diagnostic, and exits" {
     const t = std.testing;
     const io = t.io;
@@ -45,6 +92,8 @@ test "local zls honors authorization, resolves a definition, reports a diagnosti
             fn wake(_: *anyopaque) void {}
         }.wake },
         .root = root,
+        .root_inode = (try tmp.dir.stat(io)).inode,
+        .allowed = true,
         .server = server,
         .path = "main.zig",
         .text = source,

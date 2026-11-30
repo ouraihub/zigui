@@ -41,6 +41,27 @@ pub fn addWorkbench(
         provider.linkSystemLibrary("crypt32", .{});
         provider.linkSystemLibrary("winhttp", .{});
     }
+    const update = b.createModule(.{
+        .root_source_file = b.path("app/autocode/features/update_check.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "zigui_base", .module = base },
+            .{ .name = "zigui_net", .module = net },
+            .{ .name = "autocode_provider", .module = provider },
+        },
+    });
+    const update_options = b.addOptions();
+    var manifest_diagnostics: std.zon.parse.Diagnostics = undefined;
+    const manifest = std.zon.parse.fromSlice(struct { version: []const u8 }, .{
+        .gpa = b.allocator,
+        .arena = b.allocator,
+        .source = @embedFile("../build.zig.zon"),
+        .diagnostics = &manifest_diagnostics,
+        .ignore_unknown_fields = true,
+    }) catch @panic("could not read build.zig.zon version");
+    update_options.addOption([]const u8, "version", manifest.version);
+    update.addOptions("autocode_update_options", update_options);
     const locale = b.createModule(.{
         .root_source_file = b.path("app/autocode/i18n/root.zig"),
         .target = target,
@@ -128,6 +149,10 @@ pub fn addWorkbench(
         "test-workbench",
         "Run workspace, project, settings and extension tests",
     );
+    const update_tests = b.addRunArtifact(b.addTest(.{ .root_module = update }));
+    b.step("test-autocode-update", "Test update checks with local metadata only").dependOn(&update_tests.step);
+    test_workbench.dependOn(&update_tests.step);
+    all.dependOn(&update_tests.step);
     const shell_tests = b.addRunArtifact(b.addTest(.{ .root_module = shell }));
     test_workbench.dependOn(&shell_tests.step);
     all.dependOn(&shell_tests.step);
@@ -245,6 +270,7 @@ pub fn addWorkbench(
             .{ .name = "zigui_proc", .module = proc },
             .{ .name = "autocode_agent_events", .module = agent_events },
             .{ .name = "autocode_provider", .module = provider },
+            .{ .name = "autocode_update", .module = update },
             .{ .name = "zigui_model_services_view", .module = model_services_view },
             .{ .name = "autocode_model_services_contract", .module = model_services_contract },
             .{ .name = "autocode_model_services", .module = model_services },

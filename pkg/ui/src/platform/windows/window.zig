@@ -52,6 +52,8 @@ pub const FrameHooks = struct {
     before: *const fn (*anyopaque) void,
     after: *const fn (*anyopaque) void,
     settings_changed: ?*const fn (*anyopaque) void = null,
+    /// Return false to defer a user close request. Programmatic teardown is unaffected.
+    allow_close: ?*const fn (*anyopaque) bool = null,
     /// Releases host-owned wake sources before the native window is destroyed.
     before_destroy: ?*const fn (*anyopaque) void = null,
 };
@@ -180,6 +182,10 @@ pub const Window = struct {
         if (self.closed) return;
         _ = w.ShowWindow(self.hwnd, if (w.IsIconic(self.hwnd) != 0) w.SW_RESTORE else w.SW_SHOW);
         _ = w.SetForegroundWindow(self.hwnd);
+    }
+
+    pub fn requestClose(self: *Window) void {
+        if (!self.closed) self.act(.close);
     }
 
     /// Requests a frame from any thread. Stop callers before destroying the window.
@@ -368,6 +374,12 @@ pub const Window = struct {
             },
             w.WM_PAINT => rendering.present(self),
             w.WM_ERASEBKGND => return 1,
+            w.WM_CLOSE => {
+                if (self.frame_hooks) |hooks| if (hooks.allow_close) |allow| {
+                    if (!allow(hooks.ptr)) return 0;
+                };
+                return null;
+            },
             w.WM_DESTROY => {
                 if (self.frame_hooks) |hooks| if (hooks.before_destroy) |notify| notify(hooks.ptr);
                 self.closed = true;

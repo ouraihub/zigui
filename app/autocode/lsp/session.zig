@@ -184,7 +184,7 @@ pub const Session = struct {
         self.run() catch |err| self.fail(err);
     }
 
-    fn spawn(self: *Session, options: model.Options) !proc.Child {
+    fn spawn(self: *Session, child: *proc.Child, options: model.Options) !void {
         const pin = if (options.executable_digest) |digest| blk: {
             if (options.argv.len == 0) return error.InvalidArgument;
             break :blk try @import("launch.zig").verified(
@@ -195,24 +195,33 @@ pub const Session = struct {
             );
         } else null;
         defer if (pin) |file| file.close(self.io);
-        return proc.Child.spawn(self.gpa, .{
+        const cwd_pin = if (options.cwd_inode) |inode| blk: {
+            const cwd = options.cwd orelse return error.InvalidRoot;
+            const dir = try Io.Dir.openDirAbsolute(self.io, cwd, .{ .follow_symlinks = false });
+            errdefer dir.close(self.io);
+            const stat = try dir.stat(self.io);
+            var path: [Io.Dir.max_path_bytes]u8 = undefined;
+            if (stat.kind != .directory or stat.inode != inode or
+                !std.mem.eql(u8, cwd, path[0..try dir.realPath(self.io, &path)])) return error.InvalidRoot;
+            break :blk dir;
+        } else null;
+        defer if (cwd_pin) |dir| dir.close(self.io);
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (self.stopping) return error.SessionStopped;
+        child.* = try proc.Child.spawn(self.gpa, .{
             .argv = options.argv,
             .env = options.env,
             .cwd = options.cwd,
         });
+        self.job = child;
     }
 
     fn run(self: *Session) !void {
         const options = self.launch.options;
-        var child = try self.spawn(options);
+        var child: proc.Child = undefined;
+        try self.spawn(&child, options);
         defer child.deinit();
-        self.mutex.lockUncancelable(self.io);
-        if (self.stopping) {
-            self.mutex.unlock(self.io);
-            return;
-        }
-        self.job = &child;
-        self.mutex.unlock(self.io);
         var stdout: ?std.Thread = null;
         var stderr: ?std.Thread = null;
         var timer: ?std.Thread = null;
