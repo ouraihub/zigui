@@ -78,6 +78,13 @@ float glyphCoverage(Instance i, float2 p) {
     return atlas.Load(int3(int2(i.uv.xy + d), 0));
 }
 
+float3 subpixelCoverage(Instance i, float2 p) {
+    float2 d = floor(p) - i.rect.xy;
+    if (any(d < 0) || any(d >= i.uv.zw)) return 0;
+    int3 t = int3(int2(i.uv.xy + d * float2(3, 1)), 0);
+    return float3(atlas.Load(t), atlas.Load(t + int3(1, 0, 0)), atlas.Load(t + int3(2, 0, 0)));
+}
+
 float segmentCoverage(Instance i, float2 p) {
     float2 a = i.uv.xy;
     float2 d = i.uv.zw - a;
@@ -174,6 +181,26 @@ float4 pixel(Varying input) : SV_Target {
             }
             break;
         }
+        case 6: {
+            float3 rgb = subpixelCoverage(i, p);
+            src = i.color * ((rgb.r + rgb.g + rgb.b) / 3);
+            break;
+        }
     }
     return src.a > 0 ? src * clip_cov : 0;
+}
+
+struct SubpixelOutput {
+    float4 ink : SV_Target0;
+    float4 coverage : SV_Target1;
+};
+
+SubpixelOutput pixelSubpixel(Varying input) {
+    Instance i = instances[input.index];
+    float2 p = input.position.xy;
+    float3 coverage = subpixelCoverage(i, p) * clipCoverage(i, p);
+    SubpixelOutput result;
+    result.ink = float4(i.color.rgb * coverage, 0);
+    result.coverage = float4(i.color.a * coverage, 0);
+    return result;
 }

@@ -186,6 +186,70 @@ test "glyphs: one per visible character, emoji from a fallback face, all in the 
     try testing.expect(d.faces.count() >= 2);
 }
 
+test "Windows coverage mode changes painted pixels but not measured layout" {
+    var d = try system();
+    defer d.deinit();
+    var theme: ui.Theme = .light;
+    theme.font_size = 21;
+    theme.text = .hex(0x000000);
+    const Labels = struct {
+        fn view(_: *const u8, c: *ui.Context) void {
+            ui.text(c, "Smoothing", .{});
+        }
+    };
+    var t = try ui.Tester.initWith(testing.allocator, d.system(), .{ .theme = theme, .scale = 1.25 });
+    defer t.deinit();
+    const dummy: u8 = 0;
+    const view = ui.View.init(&dummy, Labels.view);
+
+    t.ctx.theme.text_rendering = .grayscale;
+    t.frame(view);
+    const rect = try t.find("Smoothing");
+    const prior_width = d.system().width("Smoothing", theme.textStyle(.{}));
+    var gray = try t.render(.white);
+    defer gray.deinit(testing.allocator);
+    var some_gray_edge = false;
+    for (gray.data) |p| {
+        try testing.expect(!hasColor(p));
+        some_gray_edge = some_gray_edge or (p != 0xffffffff and p != 0xff000000);
+    }
+    try testing.expect(some_gray_edge);
+
+    t.ctx.theme.text_rendering = .subpixel;
+    t.frame(view);
+    try testing.expectEqual(rect, try t.find("Smoothing"));
+    const hits = d.cache.hits;
+    try testing.expectEqual(prior_width, d.system().width("Smoothing", theme.textStyle(.{})));
+    try testing.expectEqual(hits + 1, d.cache.hits);
+    var subpixel = try t.render(.white);
+    defer subpixel.deinit(testing.allocator);
+    var some_subpixel_edge = false;
+    for (subpixel.data) |p| {
+        try testing.expectEqual(@as(u32, 255), p >> 24);
+        some_subpixel_edge = some_subpixel_edge or hasColor(p);
+    }
+    try testing.expect(some_subpixel_edge);
+
+    var transparent = try t.render(ui.Color.white.withAlpha(0));
+    defer transparent.deinit(testing.allocator);
+    var some_translucent_edge = false;
+    for (transparent.data) |p| {
+        try testing.expect(!hasColor(p));
+        const alpha = p >> 24;
+        some_translucent_edge = some_translucent_edge or (alpha > 0 and alpha < 255);
+    }
+    try testing.expect(some_translucent_edge);
+
+    const generation = d.system().atlas().generation;
+    t.ctx.theme.text_rendering = .grayscale;
+    t.frame(view);
+    try testing.expectEqual(generation, d.system().atlas().generation);
+}
+
+fn hasColor(p: u32) bool {
+    return p & 255 != (p >> 8) & 255 or p & 255 != (p >> 16) & 255;
+}
+
 test "10,000 repeated layouts are served from the cache" {
     var d = try system();
     defer d.deinit();
@@ -254,12 +318,14 @@ test "native snapshot: mixed scripts, emoji, bold and wrapping at 1x and 2x" {
             .size = .{ .w = 260, .h = 190 },
             .scale = scale,
         });
+        t.ctx.theme.text_rendering = .grayscale;
         defer t.deinit();
         const z: u8 = 0;
         t.frame(ui.View.init(&z, Sample.view));
         var pm = try t.render(.white);
         defer pm.deinit(testing.allocator);
-        try @import("native_snapshot.zig").expect(pm, if (scale == 1) "text_1x" else "text_2x");
+        const name = if (scale == 1) "text_gray_1x" else "text_gray_2x";
+        try @import("native_snapshot.zig").expect(pm, name);
     }
     _ = base;
     _ = options;

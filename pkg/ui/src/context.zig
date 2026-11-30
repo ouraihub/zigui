@@ -195,6 +195,8 @@ pub const Context = struct {
     /// Requests to the window, made while building; read after the frame.
     /// The pointer's shape: the hot box's cursor, answered from the last layout.
     cursor: intent.Cursor = .arrow,
+    /// Focused editor that requested a hidden pointer; native pointer input clears it.
+    pointer_hidden_owner: Id = 0,
     /// Rectangles of a frameless window's title bar, from this frame's layout.
     regions: std.ArrayList(intent.RegionRect) = .empty,
     /// A window action asked for in this frame (a title bar button), done after it.

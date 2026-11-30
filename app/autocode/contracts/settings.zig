@@ -24,6 +24,97 @@ pub const ThemeInfo = struct {
 pub const light_theme_name = "autocode Light";
 pub const dark_theme_name = "autocode Dark";
 
+pub const Typeface = struct {
+    font: ui.text_system.Font = .{},
+    size: f32 = 15,
+    weight: ui.text_system.Weight = .regular,
+    line_height: f32 = 1.618,
+};
+
+pub const EditorAppearance = struct {
+    pub const MultiCursor = enum { alt, ctrl_or_cmd };
+    pub const CursorShape = enum { bar, block, underline, hollow };
+    pub const HideMouse = enum { never, on_typing, on_typing_and_action };
+    pub const LineHighlight = enum { none, gutter, line, all };
+
+    multi_cursor_modifier: MultiCursor = .alt,
+    cursor_blink: bool = true,
+    cursor_animation: bool = false,
+    cursor_shape: CursorShape = .bar,
+    hide_mouse: HideMouse = .on_typing_and_action,
+    reduce_motion: bool = false,
+    unnecessary_code_fade: f32 = 0.3,
+    current_line_highlight: LineHighlight = .all,
+    selection_highlight: bool = true,
+    rounded_selection: bool = true,
+    minimum_contrast_for_highlights: f32 = 45,
+    show_wrap_guides: bool = true,
+    wrap_guides: []const u16 = &.{},
+};
+
+pub const AppearanceSettings = struct {
+    pub const Mode = enum { system, light, dark };
+    pub const Variant = enum { fixed, dynamic };
+    pub const Language = enum { en, zh_cn };
+    pub const LineHeight = enum { comfortable, standard, custom };
+    pub const Rendering = enum { platform_default, subpixel, grayscale };
+    pub const ThemeSelection = struct {
+        variant: Variant = .dynamic,
+        mode: Mode = .system,
+        light: ?[]const u8 = null,
+        dark: ?[]const u8 = null,
+        fixed: ?[]const u8 = null,
+    };
+    pub const Change = union(enum) {
+        ui_language: ?Language,
+        theme_variant: ThemeSelection,
+        theme_name: []const u8,
+        theme_mode: Mode,
+        theme_light: []const u8,
+        theme_dark: []const u8,
+        icon_variant: ThemeSelection,
+        icon_name: ?[]const u8,
+        icon_mode: Mode,
+        icon_light: ?[]const u8,
+        icon_dark: ?[]const u8,
+        buffer_font_family: ?[]const u8,
+        buffer_font_size: ?f32,
+        buffer_font_weight: u16,
+        buffer_line_height: LineHeight,
+        custom_line_height: f32,
+        ui_font_family: ?[]const u8,
+        ui_font_size: ?f32,
+        ui_font_weight: u16,
+        markdown_font_family: ?[]const u8,
+        markdown_code_font_family: ?[]const u8,
+        markdown_font_size: ?f32,
+        text_rendering_mode: Rendering,
+        multi_cursor_modifier: EditorAppearance.MultiCursor,
+        cursor_blink: bool,
+        cursor_animation: bool,
+        cursor_shape: EditorAppearance.CursorShape,
+        hide_mouse: EditorAppearance.HideMouse,
+        reduce_motion: bool,
+        unnecessary_code_fade: f32,
+        current_line_highlight: EditorAppearance.LineHighlight,
+        selection_highlight: bool,
+        rounded_selection: bool,
+        minimum_contrast_for_highlights: f32,
+        show_wrap_guides: bool,
+    };
+
+    language: ?Language = null,
+    ui: Typeface = .{ .size = 16 },
+    buffer: Typeface = .{},
+    line_height: LineHeight = .comfortable,
+    markdown_family: ?[]const u8 = null,
+    markdown_code_family: ?[]const u8 = null,
+    markdown_size: ?f32 = null,
+    markdown_font_fallbacks: ?[]const []const u8 = null,
+    rendering: Rendering = .platform_default,
+    editor: EditorAppearance = .{},
+};
+
 /// General user settings. Lists and names borrow the active snapshot.
 pub const General = struct {
     pub const CloseEmpty = enum { keep_window_open, platform_default, close_window };

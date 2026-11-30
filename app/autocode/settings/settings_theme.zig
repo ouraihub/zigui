@@ -107,18 +107,21 @@ const Definition = struct {
 
 /// Mutable during loading only. Persistent consumers use `UiSettings` snapshots.
 pub const Merge = struct {
-    ui_font_size: f32 = 16,
-    buffer_font_size: f32 = 15,
     selection: Selection = .{ .dynamic = .{} },
     global_override: Patch = .{},
     named_overrides: std.StringHashMapUnmanaged(Patch) = .empty,
     definitions: std.StringHashMapUnmanaged(Definition) = .empty,
 
+    pub fn describe(self: *const Merge) contract.AppearanceSettings.ThemeSelection {
+        return switch (self.selection) {
+            .fixed => |fixed| .{ .variant = .fixed, .fixed = fixed, .light = light_name, .dark = dark_name },
+            .dynamic => |d| .{ .mode = @fromBackingInt(@intCast(@backingInt(d.mode))), .light = d.light, .dark = d.dark },
+        };
+    }
+
     /// Applies partial settings, including global and per-name style overrides.
     pub fn applySettings(self: *Merge, arena: Allocator, root: Value) Error!void {
         if (root != .object) return error.InvalidSettings;
-        if (json.field(root, "ui_font_size")) |v| self.ui_font_size = try fontSize(v);
-        if (json.field(root, "buffer_font_size")) |v| self.buffer_font_size = try fontSize(v);
         if (json.field(root, "theme")) |v| switch (v) {
             .string => self.selection = .{ .fixed = name(v) orelse return error.InvalidSettings },
             .object => {
@@ -265,7 +268,6 @@ pub const Merge = struct {
         if (definition) |def| theme = def.patch.apply(theme);
         theme = self.global_override.apply(theme);
         if (named) |patch| theme = patch.apply(theme);
-        theme.font_size = self.ui_font_size;
         theme.controls.button_pad_y = 3;
         theme.controls.button_pad_x = 9;
         theme.controls.icon_size = 19;
@@ -280,7 +282,7 @@ pub const Merge = struct {
                 },
             },
             .appearance = appearance,
-            .buffer_font_size = self.buffer_font_size,
+            .buffer_font_size = 15,
         };
     }
 };
@@ -288,18 +290,6 @@ pub const Merge = struct {
 fn lessThan(_: void, a: ThemeInfo, b: ThemeInfo) bool {
     if (a.appearance != b.appearance) return a.appearance == .dark;
     return std.mem.order(u8, a.name, b.name) == .lt;
-}
-
-fn fontSize(value: Value) Error!f32 {
-    const size: f32 = switch (value) {
-        .integer => @floatFromInt(value.integer),
-        .float => @floatCast(value.float),
-        .number_string => std.fmt.parseFloat(f32, value.number_string) catch
-            return error.InvalidSettings,
-        else => return error.InvalidSettings,
-    };
-    if (!std.math.isFinite(size) or size <= 0) return error.InvalidSettings;
-    return size;
 }
 
 fn name(value: Value) ?[]const u8 {

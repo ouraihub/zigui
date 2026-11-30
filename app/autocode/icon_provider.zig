@@ -50,7 +50,7 @@ pub fn sync(app: *Workbench) bool {
     app.shell.preferences.icon_theme = if (confirmed) |entry| entry.theme.name else null;
     const provider = app.icons orelse return false;
     const active = app.config.iconThemeNamed(picker.effectiveName());
-    const fallback = provider.defaultEntry(system);
+    const fallback = provider.defaultEntry(app.config.icon_theme_setting.effectiveAppearance(system));
     const changed = provider.entry != active or provider.fallback != fallback;
     provider.entry = active;
     provider.fallback = fallback;

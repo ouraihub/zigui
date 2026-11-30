@@ -1,6 +1,7 @@
 //! Semantic colors and sizes. Widgets read these, never literal colors, so an app restyles
 //! itself by swapping one value.
 const Color = @import("types.zig").Color;
+const text_mod = @import("text.zig");
 
 /// Logical sizing tokens for value controls and separators.
 pub const ControlMetrics = struct {
@@ -38,7 +39,31 @@ pub const Theme = struct {
     tab_selected_background: ?Color = null,
     radius: f32 = 6,
     font_size: f32 = 14,
+    /// Borrowed for as long as this theme is used. Applies to proportional text by default.
+    font: text_mod.Font = .{},
+    font_weight: text_mod.Weight = .regular,
+    reduce_motion: bool = false,
+    text_rendering: text_mod.RenderingMode = .platform_default,
     controls: ControlMetrics = .{},
+
+    pub const TextStyleOptions = struct {
+        size: ?f32 = null,
+        weight: ?text_mod.Weight = null,
+        mono: bool = false,
+        /// A complete replacement: `.{}` selects the native default instead of the theme font.
+        font: ?text_mod.Font = null,
+    };
+
+    /// Use the same resolved style to measure and paint. Monospace requests bypass the
+    /// proportional theme family unless the caller explicitly supplies a font.
+    pub fn textStyle(th: Theme, opts: TextStyleOptions) text_mod.TextStyle {
+        return .{
+            .size = opts.size orelse th.font_size,
+            .weight = opts.weight orelse th.font_weight,
+            .mono = opts.mono,
+            .font = opts.font orelse if (opts.mono) .{} else th.font,
+        };
+    }
 
     pub const light: Theme = .{
         .background = .hex(0xffffff),

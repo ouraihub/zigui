@@ -6,6 +6,7 @@ const nav = @import("settings_nav.zig");
 const content_view = @import("settings_content.zig");
 const terminal_view = @import("settings_terminal.zig");
 const general_view = @import("settings_general.zig");
+const appearance_view = @import("settings_appearance.zig");
 const ThemeChoice = settings.ThemeChoice;
 pub const ModelServices = @import("zigui_model_services_view").Page;
 pub const CodingPartners = @import("coding_partners.zig").Page;
@@ -16,19 +17,16 @@ pub const Density = enum { standard, compact };
 
 /// One preference change for the host to apply after building the view.
 pub const Change = union(enum) {
-    theme: ThemeChoice,
     density: Density,
-    locale: i18n.Locale,
-    /// Theme name, or null to use the built-in default.
-    icon_theme: ?[]const u8,
     terminal: settings.Terminal.Change,
     edit_terminal_json: void,
     reload_terminal_json: void,
     general: settings.General.Change,
     settings_profile: ?[]const u8,
+    appearance: settings.AppearanceSettings.Change,
+    edit_appearance_json,
+    reload_appearance_json,
 };
-
-const select_width = 200;
 
 /// Retains page visibility and the workbench's current density; no config or I/O ownership.
 pub const Page = struct {
@@ -60,6 +58,13 @@ pub const Page = struct {
     general_profiles: []const []const u8 = &.{},
     general_profile: ?[]const u8 = null,
     update_status: ?[]const u8 = null,
+    appearance_settings: settings.AppearanceSettings = .{},
+    appearance_theme: settings.AppearanceSettings.ThemeSelection = .{},
+    appearance_icons: settings.AppearanceSettings.ThemeSelection = .{},
+    appearance_themes: []const settings.ThemeInfo = &.{},
+    appearance_save_failed: bool = false,
+    appearance_font_target: ?appearance_view.FontTarget = null,
+    appearance_font_picker: @import("terminal_font_picker.zig").Picker = .{ .terminal = false },
     /// Confirmed user preferences and the size inherited when no override is set.
     terminal_settings: settings.Terminal = .{},
     terminal_buffer_font_size: f32 = 15,
@@ -74,6 +79,7 @@ pub const Page = struct {
         self.partners.deinit();
         if (self.nav_query) |*query| query.deinit();
         self.terminal_font_picker.deinit();
+        self.appearance_font_picker.deinit();
         self.cancelTerminalNumber();
     }
 
@@ -118,6 +124,8 @@ pub const Page = struct {
 
     fn applySelection(self: *Page, entry: nav.Entry, focus_content: bool) void {
         self.terminal_font_picker.open = false;
+        self.appearance_font_picker.open = false;
+        self.appearance_font_picker.deinit();
         self.cancelTerminalNumber();
         if (self.section == .services and entry.section != .services) {
             if (self.services) |*services| services.hide();
@@ -135,7 +143,7 @@ pub const Page = struct {
         self: *Page,
         c: *ui.Context,
         locale: i18n.Locale,
-        theme: ThemeChoice,
+        _: ThemeChoice,
         theme_name: []const u8,
     ) void {
         if (self.detached or self.native) return;
@@ -149,6 +157,8 @@ pub const Page = struct {
             .{ .w = @max(0, c.size.w - 24), .h = @max(0, c.size.h - 60) };
         const dialog = ui.dialog(c, "workbench-settings", &self.open, size) orelse {
             self.terminal_font_picker.open = false;
+            self.appearance_font_picker.open = false;
+            self.appearance_font_picker.deinit();
             if (self.services) |*services| services.hide();
             self.pending_section = null;
             self.all_categories = false;
@@ -167,6 +177,8 @@ pub const Page = struct {
                 .truncate = true,
             }).clicked) {
                 self.terminal_font_picker.open = false;
+                self.appearance_font_picker.open = false;
+                self.appearance_font_picker.deinit();
                 dialog.dismiss();
                 return;
             }
@@ -174,17 +186,17 @@ pub const Page = struct {
         const panel_h = @min(size.h, c.size.h);
         const tree_h = @max(0, panel_h - 3 * m.gap - row_h);
         const tree_w = @max(0, @min(size.w, c.size.w) - 2 * m.gap);
-        self.drawContent(c, locale, theme, theme_name, dialog.panel.id(), if (compact) null else .{ .w = tree_w, .h = tree_h });
+        self.drawContent(c, locale, theme_name, dialog.panel.id(), if (compact) null else .{ .w = tree_w, .h = tree_h });
     }
 
-    pub fn drawWindow(self: *Page, c: *ui.Context, locale: i18n.Locale, theme: ThemeChoice, theme_name: []const u8) void {
+    pub fn drawWindow(self: *Page, c: *ui.Context, locale: i18n.Locale, _: ThemeChoice, theme_name: []const u8) void {
         const title_h = 26;
         ui.titleBarSized(c, "", title_h);
         ui.divider(c);
-        self.drawContent(c, locale, theme, theme_name, null, .{ .w = c.size.w, .h = @max(0, c.size.h - title_h - c.theme.controls.stroke) });
+        self.drawContent(c, locale, theme_name, null, .{ .w = c.size.w, .h = @max(0, c.size.h - title_h - c.theme.controls.stroke) });
     }
 
-    fn drawContent(self: *Page, c: *ui.Context, locale: i18n.Locale, theme: ThemeChoice, theme_name: []const u8, fallback: ?ui.Id, tree_size: ?ui.Size) void {
+    fn drawContent(self: *Page, c: *ui.Context, locale: i18n.Locale, theme_name: []const u8, fallback: ?ui.Id, tree_size: ?ui.Size) void {
         const m = c.theme.controls;
         c.key(if (tree_size != null) "settings-with-tree" else "settings-compact");
         const content = ui.div(c).wFull().h(0).grow(1);
@@ -214,12 +226,9 @@ pub const Page = struct {
         } else _ = page.wFull().h(0);
         const pane_width = if (tree_size) |size| size.w - nav_width - m.stroke else @min(520, c.size.w);
         const controls_width = pane_width - (if (tree_size != null) 4 * m.gap else 2 * m.gap);
-        const dropdown_width = @min(select_width, @max(0, 0.67 * controls_width));
-        const focus = if (tree_size == null and entry.section == .appearance)
-            content_view.drawAppearance(self, c, locale, theme, theme_name, page, null, dropdown_width)
-        else switch (entry.content()) {
+        const focus: ?ui.Id = switch (entry.content()) {
             .general, .general_settings, .general_security, .general_recovery, .general_profiles, .general_update => general_view.draw(self, c, locale, page, entry, pane_width),
-            .appearance, .language, .theme => content_view.drawAppearance(self, c, locale, theme, theme_name, page, entry, dropdown_width),
+            .appearance, .language, .theme, .buffer_font, .ui_font, .markdown_font, .text_rendering, .cursor, .highlighting, .guides => appearance_view.draw(self, c, locale, theme_name, page, entry, pane_width),
             .partners => self.partners.draw(c, locale),
             .services => if (self.services) |*services| services.draw(c, if (locale == .zh_cn) .zh_cn else .en, if (tree_size) |size| @max(0, size.w - nav_width - m.stroke) else @max(0, controls_width)) else drawUnavailable(c, locale, page, entry),
             .keymap => content_view.drawKeymap(self.keymap_bindings, c, locale, page, entry),

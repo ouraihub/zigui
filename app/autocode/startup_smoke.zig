@@ -2,7 +2,6 @@
 const std = @import("std");
 const ui = @import("zigui_ui");
 const settings = @import("autocode_settings");
-const Locale = @import("autocode_i18n").Locale;
 const Workbench = @import("workbench.zig").Workbench;
 const settings_window = @import("settings_window.zig");
 const Options = @import("startup_cli.zig").Options;
@@ -83,30 +82,17 @@ pub fn exerciseWorkbench(app: *Workbench, options: Options, original_theme: ui.T
         window.ctx.input.pushKey(.{ .key = .enter });
         window.frame();
         if (app.shell.menu.open or !app.shell.preferences.open) return error.SettingsMissing;
-        if (options.capture != null) {
-            window.ctx.input.pushKey(.{ .key = .enter });
-            window.frame();
-            window.frame();
-        }
         if (options.capture == null) {
-            // Focus starts at the theme dropdown; the next one holds the density choices.
-            const gap = window.ctx.theme.controls.gap;
-            for ([_]ui.input.Key{ .tab, .enter, .down, .enter }) |key| {
-                window.ctx.input.pushKey(.{ .key = key });
-                window.frame();
-            }
-            if (app.shell.preferences.density != .compact or
-                window.ctx.theme.controls.gap >= gap) return error.DensitySwitchFailed;
             const before = app.shell.locale;
-            const desired: Locale = if (before == .en) .zh_cn else .en;
-            // The file icon dropdown sits between density and language.
-            for ([_]ui.input.Key{ .tab, .tab, .enter, .down, .enter }) |key| {
-                window.ctx.input.pushKey(.{ .key = key });
-                window.frame();
-            }
-            if (app.shell.locale != desired or !app.shell.preferences.open) {
-                return error.LocaleSwitchFailed;
-            }
+            try clickWindow(window, before.text(.settings_language));
+            // Smoke must not change portable user settings.
+            const choice = if (before == .en) "简体中文" else "English";
+            for (window.ctx.nodes.items) |node| {
+                if (node.interactive and std.mem.eql(u8, node.name orelse continue, choice)) break;
+            } else return error.LocaleChoicesMissing;
+            window.ctx.input.pushKey(.{ .key = .escape });
+            window.frame();
+            if (!app.shell.preferences.open) return error.SettingsClosedOnDropdownDismissal;
         }
     }
     if (options.capture == null or options.capture_view == .extensions) {

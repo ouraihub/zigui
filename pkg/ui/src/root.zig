@@ -90,6 +90,7 @@ pub const TextFieldResponse = @import("text_field.zig").Response;
 pub const TextFieldSubmit = @import("text_field.zig").Submit;
 pub const EditRange = @import("edit_buffer.zig").Range;
 pub const replaceCompletion = @import("text_field.zig").replaceCompletion;
+pub const contrast = @import("contrast.zig");
 pub const completionPopup = @import("completion_popup.zig").draw;
 pub const CompletionItem = @import("completion_popup.zig").Item;
 pub const CompletionState = @import("completion_popup.zig").State;
@@ -115,4 +116,6 @@ test {
     _ = @import("input.zig");
     _ = @import("canvas.zig");
     _ = @import("raster.zig");
+    _ = @import("edit_buffer.zig");
+    _ = @import("editor_grapheme.zig");
 }

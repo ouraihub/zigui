@@ -12,10 +12,12 @@ const Scene = struct {
     sibling: ?*ui.EditBuffer = null,
     submits: usize = 0,
     failed: bool = false,
+    count: usize = 0,
 
     fn draw(s: *Scene, c: *ui.Context) void {
         if (s.sibling) |value| _ = ui.textField(c, s.label, value, .{ .key = "other" });
         const r = ui.textField(c, s.label, &s.value, s.options);
+        s.count = r.selections.len;
         if (r.failure != null) s.failed = true;
         if (r.submitted) s.submits += 1;
     }
@@ -192,4 +194,98 @@ test "adaptive editor uses visual lines for caret, clicks, selection and IME" {
     try testing.expect(std.mem.endsWith(u8, scene.value.text(), "end\n"));
     t.key(.enter, ctrl);
     try testing.expectEqual(@as(usize, 2), scene.submits);
+}
+
+test "multicursor edits and undoes selected graphemes atomically, then yields to IME" {
+    var scene: Scene = .{ .value = .init(testing.allocator), .options = .{ .rows = 4, .appearance = .{ .multi_cursor_modifier = .alt } } };
+    defer scene.value.deinit();
+    const first = "e\u{301}";
+    const second = "👩🏽‍💻";
+    try scene.value.setText(first ++ "\n" ++ second ++ "\nz");
+    var t = try ui.Tester.init(testing.allocator, .{});
+    defer t.deinit();
+    const view = ui.View.init(&scene, Scene.draw);
+    t.frame(view);
+    const r = try t.find("Field");
+    const pad = t.ctx.theme.controls.gap;
+    const h = t.ctx.text.lineHeight(.{ .size = t.ctx.theme.font_size });
+    const p: ui.Point = .{ .x = r.x + pad, .y = r.y + pad + 1 };
+    const q: ui.Point = .{ .x = p.x, .y = p.y + h };
+    t.clickAt(p);
+    t.ctx.input.pointer_mods = .{ .alt = true };
+    t.clickAt(q);
+    try testing.expectEqual(@as(usize, 2), scene.count);
+    t.clickAt(q);
+    try testing.expectEqual(@as(usize, 1), scene.count);
+    t.clickAt(q);
+    t.key(.right, extending);
+    const rev = scene.value.revision;
+    t.key(.x, ctrl);
+    try testing.expectEqualStrings(first ++ "\n" ++ second, t.clip.text.?);
+    try testing.expectEqualStrings("\n\nz", scene.value.text());
+    try testing.expectEqual(rev + 1, scene.value.revision);
+    t.key(.z, ctrl);
+    try testing.expectEqual(@as(usize, 2), scene.count);
+    try testing.expectEqualStrings(first ++ "\n" ++ second ++ "\nz", scene.value.text());
+    t.typeText("!");
+    try testing.expectEqualStrings("!\n!\nz", scene.value.text());
+    t.key(.z, ctrl);
+    t.key(.v, ctrl);
+    try testing.expectEqualStrings(first ++ "\n" ++ second ++ "\n" ++ first ++ "\n" ++ second ++ "\nz", scene.value.text());
+    t.key(.z, ctrl);
+    t.ctx.input.preedit = .{ .owner = t.ctx.focus, .text = "中", .caret = "中".len };
+    t.frame(view);
+    try testing.expectEqual(@as(usize, 1), scene.count);
+    t.ctx.input.preedit = null;
+    t.ctx.input.ime_commit = "中";
+    t.frame(view);
+    try testing.expectEqualStrings("中\n" ++ second ++ "\nz", scene.value.text());
+    try testing.expect(!scene.failed);
+}
+
+test "editor appearance paints, schedules motion and preserves logical caret" {
+    var scene: Scene = .{ .value = .init(testing.allocator), .options = .{ .rows = 3 } };
+    defer scene.value.deinit();
+    try scene.value.setText("same same\nsame");
+    var t = try ui.Tester.init(testing.allocator, .{});
+    defer t.deinit();
+    const view = ui.View.init(&scene, Scene.draw);
+    t.frame(view);
+    t.key(.tab, .{});
+    t.key(.left, .{ .ctrl = true, .shift = true });
+    var plain = try t.render(.white);
+    defer plain.deinit(testing.allocator);
+    scene.options.appearance = .{
+        .current_line_highlight = .all,
+        .selection_highlight = true,
+        .rounded_selection = true,
+        .minimum_contrast_for_highlights = 90,
+        .show_wrap_guides = true,
+        .wrap_guides = &.{14},
+        .cursor_shape = .hollow,
+        .cursor_blink = true,
+        .cursor_animation = true,
+        .hide_mouse = .on_typing_and_action,
+    };
+    t.frame(view);
+    try testing.expectEqual(@as(?u32, 500), t.ctx.frame_after_ms);
+    var styled = try t.render(.white);
+    defer styled.deinit(testing.allocator);
+    try testing.expect(!std.mem.eql(u32, plain.data, styled.data));
+    t.ctx.time_ms = 500;
+    t.frame(view);
+    var blink_off = try t.render(.white);
+    defer blink_off.deinit(testing.allocator);
+    try testing.expect(!std.mem.eql(u32, styled.data, blink_off.data));
+    const initial = t.ctx.ime_caret.?.rect;
+    t.key(.end, .{});
+    try testing.expectEqual(@as(?u32, 16), t.ctx.frame_after_ms);
+    try testing.expect(t.ctx.ime_caret.?.rect.x > initial.x);
+    try testing.expectEqual(t.ctx.focus, t.ctx.pointer_hidden_owner);
+    scene.options.appearance.reduce_motion = true;
+    t.frame(view);
+    try testing.expect(t.ctx.frame_after_ms == null);
+    scene.options.appearance.hide_mouse = .never;
+    t.frame(view);
+    try testing.expectEqual(@as(ui.Id, 0), t.ctx.pointer_hidden_owner);
 }

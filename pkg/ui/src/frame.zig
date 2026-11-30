@@ -34,6 +34,7 @@ pub const InteractOptions = struct {
 pub fn runFrame(c: *Context, view: context.View) void {
     c.frame_no += 1;
     c.action = null;
+    c.text.setRenderingMode(c.theme.text_rendering);
     answerInput(c);
     var builds: u32 = 0;
     while (true) {

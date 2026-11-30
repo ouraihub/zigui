@@ -2,6 +2,7 @@
 pub const State = struct {
     /// Zero-based position; `character` counts UTF-16 code units.
     pub const Position = struct { line: u32, character: u32 };
+    pub const Range = struct { start: Position, end: Position };
     pub const Notice = enum { unavailable, no_definition, outside, failed, changed };
 
     status: enum { hidden, idle, preparing, approval, starting, ready, denied, failed } = .hidden,
@@ -10,6 +11,8 @@ pub const State = struct {
     notice: ?Notice = null,
     details: []const u8 = "",
     diagnostics: []const u8 = "",
+    /// Borrowed from the controller for the current read-only document generation.
+    unnecessary: []const Range = &.{},
     target: ?Position = null,
     reveal: ?usize = null,
 };

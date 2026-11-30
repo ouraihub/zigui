@@ -25,6 +25,8 @@ pub const Renderer = struct {
     vs: *Com,
     ps: *Com,
     blend: *Com,
+    ps_subpixel: *Com,
+    blend_subpixel: *Com,
     frame: *Com,
     swap: ?SwapChain = null,
     offscreen: ?Offscreen = null,
@@ -50,8 +52,20 @@ pub const Renderer = struct {
         errdefer api.release(ps);
         const blend = try api.premulBlend(dev);
         errdefer api.release(blend);
+        const ps_subpixel = try compiler.shader(dev, source, "pixelSubpixel", "ps_5_0", false);
+        errdefer api.release(ps_subpixel);
+        const blend_subpixel = try api.subpixelBlend(dev);
+        errdefer api.release(blend_subpixel);
         const frame = try api.buffer(dev, &.{ .bytes = 16, .bind = 0x4 }); // CONSTANT_BUFFER
-        return .{ .device = device, .vs = vs, .ps = ps, .blend = blend, .frame = frame };
+        return .{
+            .device = device,
+            .vs = vs,
+            .ps = ps,
+            .blend = blend,
+            .ps_subpixel = ps_subpixel,
+            .blend_subpixel = blend_subpixel,
+            .frame = frame,
+        };
     }
 
     /// As `init`, plus a vsynced flip-discard swapchain. The HWND must outlive this renderer.
@@ -82,6 +96,8 @@ pub const Renderer = struct {
         if (self.image_texture) |*tex| tex.deinit();
         if (self.buffer) |*buffer| buffer.deinit();
         api.release(self.frame);
+        api.release(self.blend_subpixel);
+        api.release(self.ps_subpixel);
         api.release(self.blend);
         api.release(self.ps);
         api.release(self.vs);
@@ -177,9 +193,20 @@ pub const Renderer = struct {
         );
         defer api.endDraw(ctx);
         var first: usize = 0;
+        var subpixel = false;
+        const opaque_target = clear[3] == 1;
         while (first < instances.len) {
             var end = first + 1;
             const instance = instances[first];
+            const use_subpixel = opaque_target and instance.kind == .glyph_subpixel;
+            if (use_subpixel != subpixel) {
+                api.setPixelPipeline(
+                    ctx,
+                    if (use_subpixel) self.ps_subpixel else self.ps,
+                    if (use_subpixel) self.blend_subpixel else self.blend,
+                );
+                subpixel = use_subpixel;
+            }
             const image_view = if (instance.kind == .image) blk: {
                 const index = instance.extra[0];
                 if (!(index >= 0 and index < @as(f32, @floatFromInt(images.len)))) {
@@ -187,7 +214,9 @@ pub const Renderer = struct {
                 }
                 break :blk try self.uploadImage(images[@intFromFloat(index)]);
             } else blk: {
-                while (end < instances.len and instances[end].kind != .image) end += 1;
+                while (end < instances.len and instances[end].kind != .image and
+                    (opaque_target and instances[end].kind == .glyph_subpixel) == use_subpixel) : (end += 1)
+                {}
                 break :blk null;
             };
             const constants = extern struct { size: [2]f32, first: u32, pad: u32 };

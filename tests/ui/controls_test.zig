@@ -86,6 +86,37 @@ test "gallery snapshots cover light and focused dark controls with images" {
     }
 }
 
+test "text widgets inherit typography, with deliberate regular, native and mono overrides" {
+    const Labels = struct {
+        fn view(_: *const u8, c: *ui.Context) void {
+            ui.text(c, "Theme", .{});
+            ui.text(c, "Override", .{ .size = 12, .weight = .regular, .font = .{} });
+            ui.text(c, "Mono", .{ .mono = true });
+            ui.text(c, "Custom mono", .{ .mono = true, .font = .{ .family = "Custom mono" } });
+        }
+    };
+    var theme: ui.Theme = .light;
+    theme.font = .{ .family = "Configured", .fallbacks = &.{"Fallback"} };
+    theme.font_size = 19;
+    theme.font_weight = .semibold;
+    var t = try ui.Tester.init(testing.allocator, .{ .theme = theme });
+    defer t.deinit();
+    const dummy: u8 = 0;
+    t.frame(ui.View.init(&dummy, Labels.view));
+    const inherited = (try t.node("Theme")).content.text.style;
+    try testing.expectEqualStrings("Configured", inherited.font.family.?);
+    try testing.expectEqualStrings("Fallback", inherited.font.fallbacks[0]);
+    try testing.expectEqual(theme.font_weight, inherited.weight);
+    try testing.expectEqual(theme.font_size, inherited.size);
+    const overridden = (try t.node("Override")).content.text.style;
+    try testing.expectEqual(ui.text_system.Weight.regular, overridden.weight);
+    try testing.expectEqual(@as(f32, 12), overridden.size);
+    try testing.expect(overridden.font.family == null and overridden.font.fallbacks.len == 0);
+    const mono = (try t.node("Mono")).content.text.style;
+    try testing.expect(mono.mono and mono.font.family == null);
+    try testing.expectEqualStrings("Custom mono", (try t.node("Custom mono")).content.text.style.font.family.?);
+}
+
 test "image rejects a buffer whose length does not match its dimensions" {
     var t = try ui.Tester.init(testing.allocator, .{});
     defer t.deinit();

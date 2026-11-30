@@ -7,6 +7,7 @@ pub const Picker = struct {
     open: bool = false,
     query: ?ui.EditBuffer = null,
     index: usize = 0,
+    terminal: bool = true,
 
     pub fn deinit(self: *Picker) void {
         if (self.query) |*query| query.deinit();
@@ -16,7 +17,7 @@ pub const Picker = struct {
     /// Returns a family borrowed from the installed catalog, or null without a selection.
     pub fn draw(self: *Picker, c: *ui.Context, locale: Locale, families: []const []const u8) ?[]const u8 {
         const m = c.theme.controls;
-        const line = c.text.lineHeight(.{ .size = c.theme.font_size });
+        const line = c.text.lineHeight(c.theme.textStyle(.{}));
         const row_height = line + 2 * m.button_pad_y;
         const chrome = line + row_height + 5 * m.gap;
         const height = @min(c.size.h, chrome + 8 * row_height);
@@ -25,7 +26,9 @@ pub const Picker = struct {
             return null;
         };
         defer popup.end();
-        popup.setName(if (locale == .zh_cn) "选择终端字体族" else "Choose terminal font family");
+        popup.setName(if (self.terminal)
+            (if (locale == .zh_cn) "选择终端字体族" else "Choose terminal font family")
+        else if (locale == .zh_cn) "选择字体族" else "Choose font family");
         if (self.query == null) {
             self.query = .init(c.gpa);
             self.index = 0;

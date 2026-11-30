@@ -1,5 +1,5 @@
 //! The DirectWrite text system: system fonts, fallback (CJK, emoji) by DirectWrite's own
-//! font fallback, line breaking by `IDWriteTextLayout`, grayscale glyphs in the shared atlas.
+//! font fallback, line breaking by `IDWriteTextLayout`, and glyph coverage in the shared atlas.
 //! Results are cached by string, style and width (dwrite_cache.zig). UI thread only.
 //! A failed DirectWrite call is logged with its HRESULT and the text degrades (estimated
 //! widths, one line, no glyphs) instead of failing the frame.
@@ -40,6 +40,8 @@ pub const DirectWriteText = struct {
     gpa: Allocator,
     log: base.Logger,
     factory: *Com,
+    factory2: *Com,
+    coverage: api.Coverage,
     atlas_store: text.Atlas,
     max_atlas: u16,
     /// Scratch for one call: UTF-16, metrics, lookup keys.
@@ -52,10 +54,14 @@ pub const DirectWriteText = struct {
     pub fn init(gpa: Allocator, opts: Options) InitError!DirectWriteText {
         const factory = try api.createFactory();
         errdefer factory.release();
+        const factory2 = try factory.factory2();
+        errdefer factory2.release();
         return .{
             .gpa = gpa,
             .log = opts.log,
             .factory = factory,
+            .factory2 = factory2,
+            .coverage = api.systemCoverage(false),
             .atlas_store = try text.Atlas.init(gpa, opts.atlas_side, opts.atlas_side),
             .max_atlas = opts.max_atlas,
             .tmp = .init(gpa),
@@ -74,6 +80,7 @@ pub const DirectWriteText = struct {
         d.glyph_cache.deinit(d.gpa);
         d.atlas_store.deinit(d.gpa);
         d.tmp.deinit();
+        d.factory2.release();
         d.factory.release();
         d.* = undefined;
     }
@@ -122,6 +129,7 @@ pub const DirectWriteText = struct {
         .wrap = wrap,
         .shapeLine = shapeLine,
         .atlas = atlas,
+        .setRenderingMode = setRenderingMode,
     };
 
     fn self(p: *anyopaque) *DirectWriteText {
@@ -136,10 +144,18 @@ pub const DirectWriteText = struct {
         return &self(p).atlas_store;
     }
 
+    fn setRenderingMode(p: *anyopaque, mode: text.RenderingMode) void {
+        self(p).coverage = switch (mode) {
+            .platform_default => api.systemCoverage(false),
+            .subpixel => api.systemCoverage(true),
+            .grayscale => .grayscale,
+        };
+    }
+
     fn width(p: *anyopaque, str: []const u8, style: TextStyle) f32 {
         const d = self(p);
         _ = d.tmp.reset(.retain_capacity);
-        const k = Cache.key(d.tmp.allocator(), .width, style, 0, str) catch
+        const k = Cache.key(d.tmp.allocator(), .width, style, 0, str, .grayscale) catch
             return estimate(str, style);
         if (d.cache.find(k)) |v| return v.width;
         const w = d.measure(str, style) catch {
@@ -164,7 +180,7 @@ pub const DirectWriteText = struct {
             no_limit
         else
             @intFromFloat(@max(0, @round(max_w * 8)));
-        const k = try Cache.key(d.tmp.allocator(), .lines, style, eighths, str);
+        const k = try Cache.key(d.tmp.allocator(), .lines, style, eighths, str, .grayscale);
         if (d.cache.find(k)) |v| return arena.dupe(text.Line, v.lines);
         const w = if (eighths == no_limit) unbounded else @as(f32, @floatFromInt(eighths)) / 8;
         const lines = d.lineBreaks(str, style, w) catch |err| switch (err) {
@@ -189,16 +205,17 @@ pub const DirectWriteText = struct {
     ) text.Atlas.Error![]text.Glyph {
         const d = self(p);
         _ = d.tmp.reset(.retain_capacity);
-        const k = try Cache.key(d.tmp.allocator(), .glyphs, style, @bitCast(scale), str);
+        const k = try Cache.key(d.tmp.allocator(), .glyphs, style, @bitCast(scale), str, d.coverage);
         if (d.cache.find(k)) |v| return arena.dupe(text.Glyph, v.glyphs);
         var col: glyphs.Collector = .{
-            .factory = d.factory,
+            .factory = d.factory2,
             .gpa = d.gpa,
             .arena = d.tmp.allocator(),
             .atlas = &d.atlas_store,
             .cache = &d.glyph_cache,
             .faces = &d.faces,
             .scale = scale,
+            .coverage = d.coverage,
             .max_atlas = d.max_atlas,
         };
         const drawn = d.drawLine(&col, str, style);

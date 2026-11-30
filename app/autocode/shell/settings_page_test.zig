@@ -366,3 +366,43 @@ test "general choices and temporary profiles request changes without changing th
     try tester.click("Auto Update");
     try t.expect(!page.requested.?.general.auto_update and page.general_settings.auto_update);
 }
+
+test "appearance rows align controls and save the requested theme and editor values" {
+    const t = std.testing;
+    const View = struct {
+        fn draw(page: *Page, c: *ui.Context) void {
+            page.drawWindow(c, .en, .configured, settings.light_theme_name);
+        }
+    };
+    var page: Page = .{
+        .appearance_theme = .{ .light = settings.light_theme_name, .dark = settings.dark_theme_name },
+        .appearance_themes = &.{
+            .{ .name = settings.light_theme_name, .appearance = .light },
+            .{ .name = settings.dark_theme_name, .appearance = .dark },
+        },
+        .terminal_families = &.{ "Consolas", "Segoe UI" },
+    };
+    defer page.deinit();
+    page.show(.appearance);
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 900, .h = 3320 } });
+    defer tester.deinit();
+    tester.frame(ui.View.init(&page, View.draw));
+    const lang = try tester.find("Display language");
+    const font = try tester.find("Buffer font family");
+    try t.expectApproxEqAbs(lang.x + lang.w, font.x + font.w, 1);
+    try t.expectApproxEqAbs(@as(f32, 28), font.h, 1);
+    try tester.click("Theme appearance");
+    tester.key(.up, .{});
+    tester.key(.enter, .{});
+    try t.expectEqual(.dark, page.requested.?.appearance.theme_mode);
+    try tester.click("Buffer font family");
+    try tester.click("Search fonts");
+    tester.typeText("Consolas");
+    tester.key(.enter, .{});
+    try t.expectEqualStrings("Consolas", page.requested.?.appearance.buffer_font_family.?);
+    try tester.click("Cursor blink");
+    try t.expect(!page.requested.?.appearance.cursor_blink);
+    try tester.scroll("Appearance preferences", .{ .y = 10000 });
+    try tester.click("Edit in settings.json: Wrap guides");
+    try t.expect(page.requested.? == .edit_appearance_json);
+}

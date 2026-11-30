@@ -4,7 +4,6 @@ const ui = @import("zigui_ui");
 const base = @import("zigui_base");
 const shell = @import("autocode_shell");
 const settings = @import("autocode_settings");
-const appearance = @import("platform/windows/appearance.zig");
 const Workbench = @import("workbench.zig").Workbench;
 const settings_window = @import("settings_window.zig");
 const project = @import("autocode_project");
@@ -84,6 +83,7 @@ pub fn main(init: std.process.Init) !void {
         .log = log,
         .io = io,
         .config_dir = config_dir,
+        .locale_override = options.locale,
         .terminal_env = init.environ_map,
         .terminal_fixture = smoke,
         .terminal_font_source = .{ .text = &text, .arena = init.arena.allocator() },
@@ -95,7 +95,7 @@ pub fn main(init: std.process.Init) !void {
             .exe = exe_dir,
         } },
         .shell = .{
-            .locale = options.locale orelse appearance.displayLocale(),
+            .locale = settings_window.displayLocale(&config, options.locale),
             .recent_projects = if (recent) |*history| history.items() else &.{},
         },
         .engine_manager = &engines,
@@ -133,6 +133,7 @@ pub fn main(init: std.process.Init) !void {
     app.applied_theme_name = startup_theme;
     app.shell.workspace.font_size = prefs.buffer_font_size;
     app.shell.workspace.syntax = prefs.syntax;
+    settings_window.projectAppearance(&app, prefs.buffer_font_size);
     settings_window.projectTerminal(&app, prefs.buffer_font_size);
     settings_window.projectGeneral(&app);
     var svg_cache = ui.SvgCache.init(init.gpa);

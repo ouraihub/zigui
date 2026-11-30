@@ -169,7 +169,7 @@ fn venv(arena: Allocator, value: Value) Error!?[]const []const u8 {
 
 const Feature = @import("zigui_ui").text_system.Feature;
 
-fn fontFeatures(arena: Allocator, value: Value) Error![]const Feature {
+pub fn fontFeatures(arena: Allocator, value: Value) Error![]const Feature {
     if (value == .null) return &.{};
     if (value != .object or value.object.count() > 128) return error.InvalidSettings;
     const result = try arena.alloc(Feature, value.object.count());

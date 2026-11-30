@@ -80,7 +80,7 @@ pub fn draw(c: *ui.Context, node: u32, screen: vt.Screen, style: ui.text_system.
             const flat = row * cols + i;
             const selected = if (selection) |s| flat >= @min(s.start, s.end) and flat <= @max(s.start, s.end) else false;
             const bg = if (selected) c.theme.accent.withAlpha(0.35) else colors(cell, foreground, background)[1];
-            const fg = ensureContrast(colors(cell, foreground, background)[0], bg, options.minimum_contrast);
+            const fg = ui.contrast.ensureForeground(colors(cell, foreground, background)[0], bg, options.minimum_contrast);
             if (text.len > 0 and !std.mem.eql(u8, text, " ")) {
                 var face = style;
                 if (cell.bold) face.weight = .bold;
@@ -118,28 +118,6 @@ pub fn draw(c: *ui.Context, node: u32, screen: vt.Screen, style: ui.text_system.
         cv.text(p, marked.text, style, foreground);
         cv.rect(.{ .x = p.x, .y = p.y + m.cell_h - 1, .w = c.text.width(marked.text, style), .h = 1 }, c.theme.accent, 0);
     }
-}
-
-fn luminance(c: ui.Color) f32 {
-    const linear = struct {
-        fn f(v: f32) f32 {
-            return if (v <= 0.04045) v / 12.92 else std.math.pow(f32, (v + 0.055) / 1.055, 2.4);
-        }
-    };
-    return 0.2126 * linear.f(c.r) + 0.7152 * linear.f(c.g) + 0.0722 * linear.f(c.b);
-}
-
-fn apca(fg: ui.Color, bg: ui.Color) f32 {
-    const y1 = luminance(fg);
-    const y2 = luminance(bg);
-    const norm = if (y2 > y1) (std.math.pow(f32, y2, 0.56) - std.math.pow(f32, y1, 0.57)) * 1.14 else (std.math.pow(f32, y2, 0.65) - std.math.pow(f32, y1, 0.62)) * 1.14;
-    return @abs(norm) * 100;
-}
-
-fn ensureContrast(fg: ui.Color, bg: ui.Color, minimum: f32) ui.Color {
-    const target = std.math.clamp(minimum, 0, 106);
-    if (target == 0 or apca(fg, bg) >= target) return fg;
-    return if (apca(ui.Color.white, bg) >= apca(ui.Color.black, bg)) ui.Color.white else ui.Color.black;
 }
 
 fn colors(cell: vt.Cell, foreground: ui.Color, background: ui.Color) [2]ui.Color {

@@ -51,9 +51,13 @@ const e_not_sufficient_buffer: HRESULT = @bitCast(@as(u32, 0x8007007A));
 
 pub const word_wrapping_no_wrap: u32 = 1;
 pub const line_spacing_uniform: u32 = 1;
-pub const rendering_mode_natural_symmetric: u32 = 5;
-pub const measuring_mode_natural: u32 = 0;
-pub const texture_cleartype_3x1: u32 = 1;
+const rendering_mode_aliased: u32 = 1;
+const rendering_mode_natural_symmetric: u32 = 5;
+const measuring_mode_natural: u32 = 0;
+const grid_fit_enabled: u32 = 2;
+
+/// Grayscale also uses the single-byte (historically ALIASED_1x1) texture.
+pub const TextureType = enum(u32) { single = 0, cleartype = 1 };
 const font_style_normal: u32 = 0;
 const font_stretch_normal: u32 = 5;
 
@@ -113,6 +117,30 @@ pub const ClusterMetrics = extern struct {
 };
 
 extern "dwrite" fn DWriteCreateFactory(u32, *const Guid, *?*Com) callconv(.winapi) HRESULT;
+extern "user32" fn SystemParametersInfoW(u32, u32, *anyopaque, u32) callconv(.winapi) i32;
+
+pub const Coverage = enum(u2) {
+    grayscale,
+    aliased,
+    rgb,
+    bgr,
+
+    pub fn texture(c: Coverage) TextureType {
+        return if (c == .rgb or c == .bgr) .cleartype else .single;
+    }
+};
+
+pub fn systemCoverage(force_subpixel: bool) Coverage {
+    if (!force_subpixel) {
+        var smooth: i32 = undefined;
+        if (SystemParametersInfoW(0x004a, 0, &smooth, 0) != 0 and smooth == 0) return .aliased;
+        var smoothing_type: u32 = undefined;
+        if (SystemParametersInfoW(0x200a, 0, &smoothing_type, 0) == 0 or smoothing_type != 2) return .grayscale;
+    }
+    var orientation: u32 = undefined;
+    // SPI_GETFONTSMOOTHINGORIENTATION: 0 = BGR, 1 = RGB.
+    return if (SystemParametersInfoW(0x2012, 0, &orientation, 0) != 0 and orientation == 0) .bgr else .rgb;
+}
 
 pub fn createFactory() Error!*Com {
     var out: ?*Com = null;
@@ -157,6 +185,10 @@ pub const Com = extern struct {
         var out: ?*Com = null;
         try check(f.slot(3, F)(f, &out, 0));
         return out orelse error.DirectWrite;
+    }
+
+    pub fn factory2(f: *Com) Error!*Com {
+        return f.queryInterface(&iid_factory2);
     }
 
     pub fn createTextFormat(
@@ -218,34 +250,20 @@ pub const Com = extern struct {
         return out orelse error.DirectWrite;
     }
 
-    pub fn createGlyphRunAnalysis(
-        f: *Com,
-        run: *const GlyphRun,
-        pixels_per_dip: f32,
-        baseline_x: f32,
-        baseline_y: f32,
-    ) Error!*Com {
-        const F = *const fn (
-            *Com,
-            *const GlyphRun,
-            f32,
-            ?*const Matrix,
-            u32,
-            u32,
-            f32,
-            f32,
-            *?*Com,
-        ) callconv(.winapi) HRESULT;
+    /// IDWriteFactory2, slot 30. The caller supplies an em size and origin in physical pixels.
+    pub fn createGlyphRunAnalysis(f: *Com, run: *const GlyphRun, x: f32, coverage: Coverage) Error!*Com {
+        const F = *const fn (*Com, *const GlyphRun, ?*const Matrix, u32, u32, u32, u32, f32, f32, *?*Com) callconv(.winapi) HRESULT;
         var out: ?*Com = null;
-        try check(f.slot(23, F)(
+        try check(f.slot(30, F)(
             f,
             run,
-            pixels_per_dip,
             null,
-            rendering_mode_natural_symmetric,
+            if (coverage == .aliased) rendering_mode_aliased else rendering_mode_natural_symmetric,
             measuring_mode_natural,
-            baseline_x,
-            baseline_y,
+            grid_fit_enabled,
+            if (coverage.texture() == .cleartype) 0 else 1, // CLEARTYPE or GRAYSCALE
+            x,
+            0,
             &out,
         ));
         return out orelse error.DirectWrite;
@@ -366,17 +384,16 @@ pub const Com = extern struct {
 
     // IDWriteGlyphRunAnalysis
 
-    pub fn alphaTextureBounds(a: *Com) Error!Rect {
+    pub fn alphaTextureBounds(a: *Com, texture_type: TextureType) Error!Rect {
         var r: Rect = undefined;
-        const F = *const fn (*Com, u32, *Rect) callconv(.winapi) HRESULT;
-        try check(a.slot(3, F)(a, texture_cleartype_3x1, &r));
+        const F = *const fn (*Com, TextureType, *Rect) callconv(.winapi) HRESULT;
+        try check(a.slot(3, F)(a, texture_type, &r));
         return r;
     }
 
-    /// Three bytes per pixel (ClearType's subpixels), rows of `bounds`' width.
-    pub fn createAlphaTexture(a: *Com, bounds: *const Rect, out: []u8) Error!void {
-        const F = *const fn (*Com, u32, *const Rect, [*]u8, u32) callconv(.winapi) HRESULT;
-        try check(a.slot(4, F)(a, texture_cleartype_3x1, bounds, out.ptr, @intCast(out.len)));
+    pub fn createAlphaTexture(a: *Com, texture_type: TextureType, bounds: *const Rect, out: []u8) Error!void {
+        const F = *const fn (*Com, TextureType, *const Rect, [*]u8, u32) callconv(.winapi) HRESULT;
+        try check(a.slot(4, F)(a, texture_type, bounds, out.ptr, @intCast(out.len)));
     }
 };
 

@@ -118,7 +118,8 @@ fn sliderStyled(c: *Context, key: []const u8, label: []const u8, value: *f32, di
     const it = track.interact(.{ .name = label });
     const thumb = if (discrete) |opts| blk: {
         var label_width: f32 = 0;
-        for (opts.stops) |stop| label_width = @max(label_width, c.text.width(stop, .{ .size = th.font_size * 0.8 }));
+        const style = th.textStyle(.{ .size = th.font_size * 0.8 });
+        for (opts.stops) |stop| label_width = @max(label_width, c.text.width(stop, style));
         const icon_width = if (opts.icon != null) m.icon_size + m.inset else 0;
         break :blk @min(w / 3, @ceil((label_width + icon_width) / 2) + m.inset + 1);
     } else h / 2;

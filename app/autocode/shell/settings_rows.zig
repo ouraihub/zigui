@@ -74,7 +74,7 @@ pub fn select(c: *ui.Context, key: []const u8, title: []const u8, choices: []con
 
 pub fn valueWidth(c: *ui.Context, value: []const u8, max_width: f32) f32 {
     const m = c.theme.controls;
-    return @min(max_width, @ceil(c.text.width(value, .{ .size = c.theme.font_size })) + m.icon_size + m.inset + 16);
+    return @min(max_width, @ceil(c.text.width(value, c.theme.textStyle(.{}))) + m.icon_size + m.inset + 16);
 }
 
 pub fn row(c: *ui.Context, stacked: bool) ui.Div {

@@ -1,7 +1,6 @@
 //! Glyphs of a laid-out line: a text renderer DirectWrite calls back with each glyph run
 //! (fallback fonts included), and the rasterizer that puts each glyph's coverage in the atlas
-//! once per face, glyph, pixel size and quarter-pixel phase. Grayscale: ClearType's three
-//! subpixels averaged, so the same bitmap works on any background and in the CPU renderer.
+//! once per face, glyph, pixel size, quarter-pixel phase and coverage mode.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const api = @import("dwrite_api.zig");
@@ -15,6 +14,7 @@ pub const GlyphKey = struct {
     em_px: u32,
     /// Horizontal subpixel position, quarters of a pixel.
     phase: u2,
+    coverage: api.Coverage,
 };
 
 /// A rasterized glyph: where its bitmap is, relative to its pen position on the baseline.
@@ -39,6 +39,7 @@ pub const Collector = struct {
     cache: *Cache,
     faces: *Faces,
     scale: f32,
+    coverage: api.Coverage,
     max_atlas: u16,
     glyphs: std.ArrayList(text.Glyph) = .empty,
     failed: ?anyerror = null,
@@ -54,6 +55,7 @@ pub const Collector = struct {
             .glyph = g,
             .em_px = @bitCast(run.em_size * c.scale),
             .phase = phase,
+            .coverage = c.coverage,
         };
         const e = c.cache.get(key) orelse try c.rasterize(key, g, run);
         const slot = e.slot orelse return;
@@ -61,6 +63,7 @@ pub const Collector = struct {
             .x = @as(i32, @intFromFloat(base_x)) + e.left,
             .y = @as(i32, @intFromFloat(@round(pen.y * c.scale))) + e.top,
             .slot = slot,
+            .subpixel = key.coverage.texture() == .cleartype,
         });
     }
 
@@ -68,7 +71,7 @@ pub const Collector = struct {
         const zero: f32 = 0;
         const one: api.GlyphRun = .{
             .face = run.face,
-            .em_size = run.em_size,
+            .em_size = @bitCast(key.em_px),
             .count = 1,
             .indices = @ptrCast(&g),
             .advances = @ptrCast(&zero),
@@ -76,25 +79,24 @@ pub const Collector = struct {
             .sideways = run.sideways,
             .bidi_level = run.bidi_level,
         };
-        const phase_dip = @as(f32, @floatFromInt(key.phase)) / 4 / c.scale;
-        const analysis = try c.factory.createGlyphRunAnalysis(&one, c.scale, phase_dip, 0);
+        const phase_px = @as(f32, @floatFromInt(key.phase)) / 4;
+        const analysis = try c.factory.createGlyphRunAnalysis(&one, phase_px, key.coverage);
         defer analysis.release();
-        const b = try analysis.alphaTextureBounds();
+        const texture_type = key.coverage.texture();
+        const b = try analysis.alphaTextureBounds(texture_type);
         var entry: GlyphEntry = .{ .slot = null };
         if (b.right > b.left and b.bottom > b.top) {
-            const w: u16 = @intCast(b.right - b.left);
-            const h: u16 = @intCast(b.bottom - b.top);
-            const rgb = try c.arena.alloc(u8, @as(usize, w) * h * 3);
-            try analysis.createAlphaTexture(&b, rgb);
-            const slot = try c.reserve(w, h);
-            for (0..h) |y| {
-                const dst = c.atlas.row(slot, @intCast(y));
-                const src = rgb[y * w * 3 ..][0 .. w * 3];
-                for (dst, 0..) |*d, x| {
-                    const sum = @as(u16, src[x * 3]) + src[x * 3 + 1] + src[x * 3 + 2];
-                    d.* = @intCast((sum + 1) / 3);
-                }
+            const channels: usize = if (texture_type == .cleartype) 3 else 1;
+            const w = @as(usize, @intCast(b.right - b.left)) * channels;
+            const h: usize = @intCast(b.bottom - b.top);
+            if (w >= c.max_atlas or h >= c.max_atlas) return entry;
+            const pixels = try c.arena.alloc(u8, w * h);
+            try analysis.createAlphaTexture(texture_type, &b, pixels);
+            if (key.coverage == .bgr) {
+                for (0..pixels.len / 3) |i| std.mem.swap(u8, &pixels[i * 3], &pixels[i * 3 + 2]);
             }
+            const slot = try c.reserve(@intCast(w), @intCast(h));
+            for (0..h) |y| @memcpy(c.atlas.row(slot, @intCast(y)), pixels[y * w ..][0..w]);
             c.atlas.markDirty(slot);
             entry = .{ .slot = slot, .left = b.left, .top = b.top };
         }

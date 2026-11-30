@@ -303,7 +303,7 @@ fn numberOption(self: *Page, c: *ui.Context, locale: i18n.Locale, stacked: bool,
         self.requested = .{ .terminal = @unionInit(Terminal.Change, key, if (T == f32) next else @as(T, @intFromFloat(next))) };
 }
 
-fn terminalStepper(self: *Page, c: *ui.Context, locale: i18n.Locale, key: []const u8, name: []const u8, value: f32, step: f32, min: f32, max: f32, comptime fmt: []const u8) ?f32 {
+pub fn terminalStepper(self: *Page, c: *ui.Context, locale: i18n.Locale, key: []const u8, name: []const u8, value: f32, step: f32, min: f32, max: f32, comptime fmt: []const u8) ?f32 {
     const m = c.theme.controls;
     c.key(key);
     const stepper = ui.div(c).row().itemsCenter().shrink(0).rounded(c.theme.radius).bg(c.theme.surface).border(c.theme.border, m.stroke);

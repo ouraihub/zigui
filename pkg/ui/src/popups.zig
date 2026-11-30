@@ -158,12 +158,15 @@ pub const Toast = struct {
         const size = labelSize(c, t.label);
         const gap = c.theme.controls.gap;
         labelAt(c, t.label, .{ .x = c.size.w - size.w - gap, .y = c.size.h - size.h - gap }, size);
-        c.animate();
+        if (c.theme.reduce_motion) {
+            const delay: u32 = @intCast(@min(t.until_ms - now_ms, math.maxInt(u32)));
+            c.frame_after_ms = @min(c.frame_after_ms orelse delay, delay);
+        } else c.animate();
     }
 };
 
 fn labelSize(c: *Context, label: []const u8) types.Size {
-    const style = @import("text.zig").TextStyle{ .size = c.theme.font_size };
+    const style = c.theme.textStyle(.{});
     const pad = 2 * c.theme.controls.gap;
     return .{
         .w = @min(c.size.w, c.text.width(label, style) + pad),

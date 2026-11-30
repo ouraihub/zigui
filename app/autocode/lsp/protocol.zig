@@ -9,6 +9,7 @@ pub const Diagnostic = struct {
     range: Range,
     severity: enum { @"error", warning, information, hint, unknown },
     message: []const u8,
+    unnecessary: bool = false,
 };
 pub const Location = struct { uri: []const u8, position: Position };
 pub const Sync = enum { full, reopen };
@@ -55,6 +56,12 @@ pub fn diagnostic(value: Value) ?Diagnostic {
     if (end < message.len) while (end != 0 and message[end] & 0xc0 == 0x80) {
         end -= 1;
     };
+    const unnecessary = tagged: {
+        const tags = get(value, "tags") orelse break :tagged false;
+        if (tags != .array) break :tagged false;
+        for (tags.array.items) |tag| if (integer(tag) == 1) break :tagged true;
+        break :tagged false;
+    };
     return .{
         .range = range(get(value, "range") orelse return null) orelse return null,
         .severity = switch (integer(get(value, "severity")) orelse 0) {
@@ -65,6 +72,7 @@ pub fn diagnostic(value: Value) ?Diagnostic {
             else => .unknown,
         },
         .message = message[0..end],
+        .unnecessary = unnecessary,
     };
 }
 
@@ -151,7 +159,7 @@ pub fn initialize(writer: *std.Io.Writer, scratch: []u8, root_uri: []const u8, o
             .general = .{ .positionEncodings = [_][]const u8{"utf-16"} },
             .workspace = .{ .configuration = true },
             .textDocument = .{
-                .publishDiagnostics = .{ .versionSupport = true },
+                .publishDiagnostics = .{ .versionSupport = true, .tagSupport = .{ .valueSet = [_]u8{1} } },
                 .definition = .{ .linkSupport = true },
             },
         },
@@ -235,6 +243,19 @@ pub const Reply = struct {
         } });
     }
 };
+
+test "diagnostic fade requires the numeric Unnecessary tag" {
+    const t = std.testing;
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const prefix = "{\"message\":\"unused binding\",\"severity\":4,\"range\":{\"start\":{\"line\":0,\"character\":1},\"end\":{\"line\":0,\"character\":4}}";
+    for ([_][]const u8{ "}", ",\"tags\":[2,\"1\",1.0]}", ",\"tags\":1}" }) |suffix| {
+        const json = try std.mem.concat(arena.allocator(), u8, &.{ prefix, suffix });
+        try t.expect(!diagnostic(try std.json.parseFromSliceLeaky(Value, arena.allocator(), json, .{})).?.unnecessary);
+    }
+    const tagged = try std.json.parseFromSliceLeaky(Value, arena.allocator(), prefix ++ ",\"tags\":[2,1]}", .{});
+    try t.expect(diagnostic(tagged).?.unnecessary);
+}
 
 test "definition null, location, arrays, and a link's selection range" {
     const t = std.testing;

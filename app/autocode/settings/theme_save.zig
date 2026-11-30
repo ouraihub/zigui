@@ -169,10 +169,47 @@ pub fn patchGeneral(arena: Allocator, source: []const u8, change: contract.Gener
     return patchMember(arena, source, normalized, path, value);
 }
 
+pub fn patchAppearance(arena: Allocator, source: []const u8, change: contract.AppearanceSettings.Change) (json.Error || error{InvalidSettings})![]const u8 {
+    const normalized = try json.normalize(arena, source);
+    if (try json.parseNormalized(arena, normalized) != .object) return error.InvalidSettings;
+    const path: []const []const u8 = switch (change) {
+        .theme_name, .theme_variant => &.{"theme"},
+        .theme_mode => &.{ "theme", "mode" },
+        .theme_light => &.{ "theme", "light" },
+        .theme_dark => &.{ "theme", "dark" },
+        .icon_name, .icon_variant => &.{"icon_theme"},
+        .icon_mode => &.{ "icon_theme", "mode" },
+        .icon_light => &.{ "icon_theme", "light" },
+        .icon_dark => &.{ "icon_theme", "dark" },
+        .cursor_animation => &.{ "cursor_animation", "enabled" },
+        .custom_line_height => &.{"buffer_line_height"},
+        .markdown_font_family => &.{ "markdown_preview", "font_family" },
+        .markdown_code_font_family => &.{ "markdown_preview", "code_font_family" },
+        .markdown_font_size => &.{ "markdown_preview", "font_size" },
+        else => &.{@tagName(change)},
+    };
+    const encoded = try switch (change) {
+        .theme_variant, .icon_variant => |selection| if (selection.variant == .fixed)
+            std.json.Stringify.valueAlloc(arena, selection.fixed, .{})
+        else
+            std.json.Stringify.valueAlloc(arena, .{ .mode = selection.mode, .light = selection.light, .dark = selection.dark }, .{}),
+        .ui_language => |value| std.json.Stringify.valueAlloc(arena, if (value) |lang| (if (lang == .en) "en" else "zh-CN") else "system", .{}),
+        .reduce_motion => |value| std.json.Stringify.valueAlloc(arena, if (value) "on" else "off", .{}),
+        .multi_cursor_modifier => |value| std.json.Stringify.valueAlloc(arena, if (value == .alt) "alt" else "cmd_or_ctrl", .{}),
+        .custom_line_height => |value| std.json.Stringify.valueAlloc(arena, .{ .custom = value }, .{}),
+        inline else => |value| std.json.Stringify.valueAlloc(arena, value, .{}),
+    };
+    return patchMember(arena, source, normalized, path, encoded);
+}
+
 fn patchMember(arena: Allocator, source: []const u8, normalized: []const u8, path: []const []const u8, value: []const u8) (json.Error || error{InvalidSettings})![]const u8 {
     const found = try fields(arena, normalized, .{ path[0], "" });
     if (found.values[0]) |span| {
         if (path.len == 1) return splice(arena, source, span, value);
+        if (std.mem.eql(u8, normalized[span.start..span.end], "null")) {
+            const inner = try patchMember(arena, "{}", "{}", path[1..], value);
+            return splice(arena, source, span, inner);
+        }
         if (normalized[span.start] != '{') return error.InvalidSettings;
         const inner = try patchMember(arena, source[span.start..span.end], normalized[span.start..span.end], path[1..], value);
         return splice(arena, source, span, inner);

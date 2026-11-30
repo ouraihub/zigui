@@ -14,6 +14,35 @@ pub fn systemAppearance() settings.Appearance {
     return if (appearance.prefersDark()) .dark else .light;
 }
 
+const Locale = @import("autocode_i18n").Locale;
+
+pub fn displayLocale(config: *const settings.Config, override: ?Locale) Locale {
+    return override orelse if (config.appearance.language) |lang| switch (lang) {
+        .en => .en,
+        .zh_cn => .zh_cn,
+    } else appearance.displayLocale();
+}
+
+pub fn projectAppearance(self: *Workbench, buffer_size: f32) void {
+    const a = self.config.appearance;
+    self.shell.locale = displayLocale(self.config, self.locale_override);
+    const page = &self.shell.preferences;
+    page.appearance_settings = a;
+    page.appearance_theme = self.config.theme_model.describe();
+    page.appearance_icons = self.config.icon_theme_setting.describe();
+    page.appearance_themes = self.config.themeCatalog();
+    const space = &self.shell.workspace;
+    space.editor_appearance = a.editor;
+    space.buffer_typeface = a.buffer;
+    var prose = a.ui;
+    prose.size = a.markdown_size orelse buffer_size;
+    prose.font.family = a.markdown_family orelse a.ui.font.family;
+    prose.font.fallbacks = a.markdown_font_fallbacks orelse a.ui.font.fallbacks;
+    space.markdown_typeface = prose;
+    space.markdown_code_font = a.buffer.font;
+    space.markdown_code_font.family = a.markdown_code_family orelse a.buffer.font.family;
+}
+
 /// Projects the current preferences into both windows.
 pub fn settingsChanged(ptr: *anyopaque) void {
     const self: *Workbench = @ptrCast(@alignCast(ptr));
@@ -30,9 +59,17 @@ pub fn settingsChanged(ptr: *anyopaque) void {
         theme.controls.button_pad_y *= 0.75;
     }
     self.window.ctx.theme = theme;
-    if (self.settings_window) |window| window.ctx.theme = settingsWindowTheme(theme, name);
+    if (self.settings_window) |window| {
+        window.ctx.theme = settingsWindowTheme(theme, name);
+        if (!window.closed) window.waker().wake();
+    }
     self.shell.workspace.font_size = prefs.buffer_font_size;
     self.shell.workspace.syntax = prefs.syntax;
+    const locale_before = self.shell.locale;
+    projectAppearance(self, prefs.buffer_font_size);
+    if (locale_before != self.shell.locale) {
+        if (self.extensions) |host| host.refresh(&self.shell.extensions, self.shell.locale);
+    }
     projectTerminal(self, prefs.buffer_font_size);
     projectGeneral(self);
     trust.settingsChanged(self);
@@ -132,6 +169,8 @@ fn settingsDestroyed(ptr: *anyopaque) void {
     partners.dismissRemoval(self);
     page.open = false;
     page.terminal_font_picker.open = false;
+    page.appearance_font_picker.open = false;
+    page.appearance_font_picker.deinit();
     page.cancelTerminalNumber();
     page.pending_section = null;
     page.detached = false;
@@ -196,7 +235,6 @@ pub fn afterFrame(self: *Workbench) void {
     const page = &self.shell.preferences;
     loadTerminalFamilies(self);
     var update_appearance = false;
-    var locale_changed = false;
     if (picker.requested) |choice| {
         picker.requested = null;
         if (!picker.persist) {
@@ -217,23 +255,18 @@ pub fn afterFrame(self: *Workbench) void {
     if (page.requested) |change| {
         page.requested = null;
         switch (change) {
-            .theme => |choice| {
-                picker.choice = choice;
-            },
             .density => |density| {
                 page.density = density;
                 update_appearance = true;
             },
-            .locale => |locale| {
-                locale_changed = self.shell.locale != locale;
-                self.shell.locale = locale;
-            },
-            .icon_theme => |name| file_icons.save(self, name),
             .terminal => |edit| applyTerminalSettings(self, .{ .terminal = edit }),
             .edit_terminal_json => applyTerminalSettings(self, .edit_terminal_json),
             .reload_terminal_json => applyTerminalSettings(self, .reload_terminal_json),
             .general => |edit| if (edit == .trust_all_worktrees and edit.trust_all_worktrees) trust.requestBlanket(self) else saveGeneral(self, edit),
             .settings_profile => |name| applyProfile(self, name),
+            .appearance => |edit| saveAppearance(self, edit),
+            .edit_appearance_json => applyAppearanceJson(self, false),
+            .reload_appearance_json => applyAppearanceJson(self, true),
         }
     }
     if (self.applied_theme_name) |name| {
@@ -241,10 +274,7 @@ pub fn afterFrame(self: *Workbench) void {
     }
     if (update_appearance) settingsChanged(self);
     if (file_icons.sync(self)) self.window.waker().wake();
-    if (update_appearance or locale_changed) {
-        self.window.waker().wake();
-        if (self.settings_window) |window| if (!window.closed) window.waker().wake();
-    }
+    if (update_appearance) wakeSettings(self);
     if (self.native_settings and page.open and (page.focus_content or self.settings_window == null)) {
         open(self, true, null) catch {
             self.log.warn("app.settings.window_failed", .{});
@@ -274,6 +304,30 @@ pub fn saveGeneral(self: *Workbench, edit: settings.General.Change) void {
     page.general_save_failed = false;
 }
 
+fn saveAppearance(self: *Workbench, edit: settings.AppearanceSettings.Change) void {
+    const page = &self.shell.preferences;
+    defer wakeSettings(self);
+    const next = if (self.config_dir) |dir| settings.Config.saveAppearance(self.allocator, self.io, dir, edit) else error.ConfigUnavailable;
+    if (next) |config| {
+        switch (edit) {
+            .ui_language => self.locale_override = null,
+            .theme_variant, .theme_name, .theme_mode, .theme_light, .theme_dark => self.shell.theme_picker.choice = .configured,
+            .icon_variant, .icon_name, .icon_mode, .icon_light, .icon_dark => self.shell.icon_picker.choice = .configured,
+            else => {},
+        }
+        self.replaceConfig(config);
+        page.appearance_save_failed = false;
+    } else |_| {
+        page.appearance_save_failed = true;
+        self.log.warn("app.appearance.save_failed", .{ .code = base.Code.storage });
+    }
+}
+
+fn applyAppearanceJson(self: *Workbench, reload: bool) void {
+    defer wakeSettings(self);
+    self.shell.preferences.appearance_save_failed = if (applyTerminalSettingsChecked(self, if (reload) .reload_terminal_json else .edit_settings_json)) false else |_| true;
+}
+
 fn applyProfile(self: *Workbench, name: ?[]const u8) void {
     const dir = self.config_dir orelse return;
     const page = &self.shell.preferences;
@@ -293,7 +347,7 @@ fn wakeSettings(self: *Workbench) void {
 
 fn loadTerminalFamilies(self: *Workbench) void {
     const page = &self.shell.preferences;
-    if (!page.open or page.section != .terminal) return;
+    if (!page.open or (page.section != .terminal and page.section != .appearance)) return;
     const source = self.terminal_font_source orelse return;
     self.terminal_font_source = null;
     page.terminal_families = source.text.fontFamilies(source.arena) catch {
@@ -308,6 +362,7 @@ const TerminalAction = union(enum) {
     terminal: settings.Terminal.Change,
     edit_terminal_json,
     reload_terminal_json,
+    edit_settings_json,
 };
 
 fn applyTerminalSettings(self: *Workbench, action: TerminalAction) void {
@@ -338,14 +393,14 @@ fn applyTerminalSettingsChecked(self: *Workbench, action: TerminalAction) !void 
             self.replaceConfig(next);
             self.shell.preferences.general_save_failed = false;
         },
-        .edit_terminal_json => {
+        .edit_terminal_json, .edit_settings_json => {
             const file = dir.createFile(self.io, "settings.json", .{ .exclusive = true }) catch |err| switch (err) {
                 error.PathAlreadyExists => null,
                 else => return err,
             };
             if (file) |f| {
                 defer f.close(self.io);
-                try f.writeStreamingAll(self.io, "{\n  \"terminal\": {\n    \"env\": {}\n  }\n}\n");
+                try f.writeStreamingAll(self.io, if (action == .edit_terminal_json) "{\n  \"terminal\": {\n    \"env\": {}\n  }\n}\n" else "{}\n");
             }
             const filename = try dir.realPathFileAlloc(self.io, "settings.json", self.allocator);
             defer self.allocator.free(filename);

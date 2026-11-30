@@ -11,6 +11,7 @@ pub const CaptureView = enum {
     keymap,
     settings,
     general_settings,
+    appearance_settings,
     extensions,
     model_services,
     model_picker,
@@ -69,6 +70,7 @@ pub const Options = struct {
                 std.mem.eql(u8, args[i], "--capture-keymap") or
                 std.mem.eql(u8, args[i], "--capture-settings") or
                 std.mem.eql(u8, args[i], "--capture-general-settings") or
+                std.mem.eql(u8, args[i], "--capture-appearance-settings") or
                 std.mem.eql(u8, args[i], "--capture-model-services") or
                 std.mem.eql(u8, args[i], "--capture-model-picker") or
                 std.mem.eql(u8, args[i], "--capture-chat-model-picker") or
@@ -108,6 +110,8 @@ pub const Options = struct {
                     .settings
                 else if (std.mem.eql(u8, args[i], "--capture-general-settings"))
                     .general_settings
+                else if (std.mem.eql(u8, args[i], "--capture-appearance-settings"))
+                    .appearance_settings
                 else if (std.mem.eql(u8, args[i], "--capture-extensions"))
                     .extensions
                 else
@@ -168,6 +172,7 @@ test "capture flags select one view and require a path" {
         .{ "--capture-keymap", .keymap },
         .{ "--capture-settings", .settings },
         .{ "--capture-general-settings", .general_settings },
+        .{ "--capture-appearance-settings", .appearance_settings },
         .{ "--capture-extensions", .extensions },
         .{ "--capture-model-services", .model_services },
         .{ "--capture-model-picker", .model_picker },

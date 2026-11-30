@@ -284,9 +284,19 @@ const TargetBlend = extern struct {
 };
 const BlendDesc = extern struct { alpha_to_coverage: i32, independent: i32, rt: [8]TargetBlend };
 
+/// Single render target with independent source coverage for each RGB channel.
+pub fn subpixelBlend(dev: *Com) Error!*Com {
+    return createBlend(dev, .{ .dst = 17, .mask = 0x7 }); // INV_SRC1_COLOR; keep alpha
+}
+
 pub fn premulBlend(dev: *Com) Error!*Com {
+    return createBlend(dev, .{});
+}
+
+fn createBlend(dev: *Com, target: TargetBlend) Error!*Com {
     const F = *const fn (*Com, *const BlendDesc, *?*Com) callconv(.winapi) HResult;
-    const desc: BlendDesc = .{ .alpha_to_coverage = 0, .independent = 0, .rt = @splat(.{}) };
+    var desc: BlendDesc = .{ .alpha_to_coverage = 0, .independent = 0, .rt = @splat(.{}) };
+    desc.rt[0] = target;
     var out: ?*Com = null;
     return created(dev.slot(20, F)(dev, &desc, &out), &out);
 }
@@ -364,14 +374,20 @@ pub fn beginDraw(
     ctx.slot(44, SetViewport)(ctx, 1, &vp);
     const SetViews = *const fn (*Com, u32, u32, [*]const ?*Com) callconv(.winapi) void;
     ctx.slot(7, SetViews)(ctx, 0, 1, &.{constants}); // VSSetConstantBuffers
+    ctx.slot(16, SetViews)(ctx, 0, 1, &.{constants}); // PSSetConstantBuffers
     ctx.slot(25, SetViews)(ctx, 0, 1, &.{instances}); // VSSetShaderResources
     ctx.slot(8, SetViews)(ctx, 0, 2, &.{ instances, atlas }); // PSSetShaderResources
     const SetShader = *const fn (*Com, *Com, ?[*]const ?*Com, u32) callconv(.winapi) void;
     ctx.slot(11, SetShader)(ctx, vs, null, 0);
+    setPixelPipeline(ctx, ps, blend);
+    ctx.slot(24, *const fn (*Com, u32) callconv(.winapi) void)(ctx, 5); // TRIANGLESTRIP
+}
+
+pub fn setPixelPipeline(ctx: *Com, ps: *Com, blend: *Com) void {
+    const SetShader = *const fn (*Com, *Com, ?[*]const ?*Com, u32) callconv(.winapi) void;
     ctx.slot(9, SetShader)(ctx, ps, null, 0);
     const SetBlend = *const fn (*Com, *Com, ?*const [4]f32, u32) callconv(.winapi) void;
     ctx.slot(35, SetBlend)(ctx, blend, null, 0xffffffff);
-    ctx.slot(24, *const fn (*Com, u32) callconv(.winapi) void)(ctx, 5); // TRIANGLESTRIP
 }
 
 pub fn drawRange(ctx: *Com, image: ?*Com, count: u32) void {

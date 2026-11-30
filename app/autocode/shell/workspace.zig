@@ -70,6 +70,10 @@ pub const Workspace = struct {
     navigation_revision: usize = 0,
     navigation: ?Target = null,
     font_size: f32 = 15,
+    editor_appearance: ?settings.EditorAppearance = null,
+    buffer_typeface: ?settings.Typeface = null,
+    markdown_typeface: ?settings.Typeface = null,
+    markdown_code_font: ui.text_system.Font = .{},
     /// Borrows the active theme's immutable syntax colors from the host.
     syntax: settings.SyntaxPalette = .{},
     /// Host-supplied icon theme; built-in glyphs when unset.
@@ -92,11 +96,24 @@ pub const Workspace = struct {
     /// Releases project-specific state while retaining display settings and icon provider.
     pub fn clearProject(self: *Workspace, allocator: std.mem.Allocator) void {
         const font_size = self.font_size;
+        const editor_appearance = self.editor_appearance;
+        const buffer_typeface = self.buffer_typeface;
+        const markdown_typeface = self.markdown_typeface;
+        const markdown_code_font = self.markdown_code_font;
         const icons = self.icons;
         const syntax = self.syntax;
         const navigation_revision = self.navigation_revision +% 1;
         self.deinit(allocator);
-        self.* = .{ .font_size = font_size, .icons = icons, .syntax = syntax, .navigation_revision = navigation_revision };
+        self.* = .{
+            .font_size = font_size,
+            .editor_appearance = editor_appearance,
+            .buffer_typeface = buffer_typeface,
+            .markdown_typeface = markdown_typeface,
+            .markdown_code_font = markdown_code_font,
+            .icons = icons,
+            .syntax = syntax,
+            .navigation_revision = navigation_revision,
+        };
     }
 
     pub fn setEntries(self: *Workspace, entries: []const project.Entry) void {
@@ -295,6 +312,9 @@ pub const Workspace = struct {
         } else ui.textf(c, .{ .truncate = true, .weight = .semibold }, "{s}", .{selection});
         const reserved = self.draftBar(c, lang);
         if (self.masked) return ui.text(c, translated(lang, "私有文件内容已隐藏。", "Private file content is hidden."), opts);
+        const face = self.buffer_typeface orelse settings.Typeface{ .size = self.font_size };
+        const style: ui.text_system.TextStyle = .{ .mono = true, .size = face.size, .font = face.font, .weight = face.weight };
+        const row_h = @max(1, face.size * face.line_height);
         if (self.edit) |edit| {
             c.key(selection);
             const slot = ui.div(c).wFull();
@@ -302,8 +322,48 @@ pub const Workspace = struct {
             c.keyInt(self.edit_generation);
             const field = ui.div(c).wFull();
             defer field.end();
-            const rows: u16 = @intFromFloat(std.math.clamp(@floor((height - reserved - 2 * c.theme.controls.gap) / (self.font_size * 1.5)), 2, 120));
-            const reply = ui.textField(c, translated(lang, "文档编辑器", "Document editor"), edit, .{ .rows = rows, .mono = true, .font_size = self.font_size, .read_only = self.edit_read_only });
+            const rows: u16 = @intFromFloat(std.math.clamp(@floor((height - reserved - 2 * c.theme.controls.gap) / row_h), 2, 120));
+            const appearance: ui.TextFieldOptions.Appearance = if (self.editor_appearance) |prefs| .{
+                .multi_cursor_modifier = switch (prefs.multi_cursor_modifier) {
+                    .alt => .alt,
+                    .ctrl_or_cmd => .ctrl_or_cmd,
+                },
+                .cursor_blink = prefs.cursor_blink,
+                .cursor_animation = prefs.cursor_animation,
+                .cursor_shape = switch (prefs.cursor_shape) {
+                    .bar => .bar,
+                    .block => .block,
+                    .underline => .underline,
+                    .hollow => .hollow,
+                },
+                .hide_mouse = switch (prefs.hide_mouse) {
+                    .never => .never,
+                    .on_typing => .on_typing,
+                    .on_typing_and_action => .on_typing_and_action,
+                },
+                .reduce_motion = prefs.reduce_motion,
+                .current_line_highlight = switch (prefs.current_line_highlight) {
+                    .none => .none,
+                    .gutter => .gutter,
+                    .line => .line,
+                    .all => .all,
+                },
+                .selection_highlight = prefs.selection_highlight,
+                .rounded_selection = prefs.rounded_selection,
+                .minimum_contrast_for_highlights = prefs.minimum_contrast_for_highlights,
+                .show_wrap_guides = prefs.show_wrap_guides,
+                .wrap_guides = prefs.wrap_guides,
+            } else .{};
+            const reply = ui.textField(c, translated(lang, "文档编辑器", "Document editor"), edit, .{
+                .rows = rows,
+                .mono = true,
+                .font = face.font,
+                .font_size = face.size,
+                .font_weight = face.weight,
+                .line_height = if (self.buffer_typeface) |projected| projected.line_height else null,
+                .appearance = appearance,
+                .read_only = self.edit_read_only,
+            });
             if (reply.id == c.focus and !reply.composing and !self.edit_read_only) for (c.input.keys()) |event| {
                 if (event.key == .s and event.mods == (ui.input.Mods{ .ctrl = true }) and (self.edit_dirty or reply.changed)) self.edit_action = .save;
             };
@@ -338,14 +398,13 @@ pub const Workspace = struct {
                     toolbar.end();
                     viewport = @max(0, viewport - prefix - c.theme.controls.gap);
                     if (!self.show_source) {
-                        document_view.render(c, selection, doc, viewport);
+                        document_view.render(c, selection, doc, viewport, .{ .prose = self.markdown_typeface, .code = self.markdown_code_font });
                         return;
                     }
                 }
                 c.key(selection);
                 const slot = ui.div(c).wFull();
                 defer slot.end();
-                const row_h = self.font_size * 1.5;
                 const nav_reveal = if (self.navigation) |target| if (target.reveal) target.line else null else null;
                 const list = ui.virtualListReveal(c, "workspace-preview", lines.len, row_h, viewport, self.lsp.reveal orelse nav_reveal);
                 if (list.stop != 0) {
@@ -357,29 +416,31 @@ pub const Workspace = struct {
                     }
                 }
                 defer list.end();
+                const fade = if (self.editor_appearance) |appearance| std.math.clamp(appearance.unnecessary_code_fade, 0, 1) else 0;
+                const ranges = if (fade > 0 and self.lsp.status == .ready and list.first < list.stop)
+                    highlights.resolveRanges(c.alloc(), lines, self.lsp.unnecessary)
+                else
+                    &.{};
                 for (list.first..list.stop) |index| {
                     c.keyInt(index);
                     const row = ui.div(c).wFull().h(row_h).shrink(0).clip();
                     defer row.end();
                     const line = lines[index];
-                    language_service.sourceRow(&self.lsp, c, row, line, index, self.font_size);
-                    const colored = self.source_spans.len != 0 and self.source.len != 0 and
-                        highlights.draw(
-                            c,
-                            &self.syntax,
-                            line,
-                            @intFromPtr(line.ptr) - @intFromPtr(self.source.ptr),
-                            self.source_spans,
-                            self.font_size,
-                            row_h,
-                        );
+                    language_service.sourceRow(&self.lsp, c, row, line, index, style);
+                    const faded = if (line.len <= highlights.max_line_bytes)
+                        highlights.fadedRow(c.alloc(), line.len, index, ranges)
+                    else
+                        &.{};
+                    const offset = @intFromPtr(line.ptr) -| @intFromPtr(self.source.ptr);
+                    const has_source = offset <= self.source.len and line.len <= self.source.len - offset and
+                        @intFromPtr(line.ptr) >= @intFromPtr(self.source.ptr);
+                    const colored = highlights.draw(c, &self.syntax, line, offset, if (has_source) self.source_spans else &.{}, style, row_h, faded, fade, self.buffer_typeface == null);
                     if (colored) {
                         c.node(row.index).name = line;
                         c.node(row.index).semantic = .text;
-                    } else ui.text(c, line, .{ .mono = true, .size = self.font_size, .truncate = true });
+                    } else ui.text(c, line, .{ .mono = true, .size = style.size, .font = style.font, .weight = style.weight, .truncate = true });
                     if (self.navigation) |target| if (target.line == index) {
                         _ = row.bg(c.theme.tab_selected_background orelse c.theme.surface_pressed);
-                        const style: ui.text_system.TextStyle = .{ .mono = true, .size = self.font_size };
                         const x = c.text.width(line[0..target.start], style);
                         const width = @max(2, c.text.width(line[target.start..target.end], style));
                         ui.div(c).absolute(x, row_h - 2).size(width, 2).bg(c.theme.focus).end();
@@ -528,4 +589,74 @@ test "private preview and edit never publish a textbox, secret text, or a clipbo
     tester.ctx.input.pushKey(.{ .key = .c, .mods = .{ .ctrl = true } });
     tester.frame(view);
     try t.expect(tester.clip.text == null);
+}
+
+test "Workspace projects the source typeface and fades only reported ranges" {
+    const t = std.testing;
+    const line = "keep 😀 fade";
+    const font: ui.text_system.Font = .{ .family = "Test code", .fallbacks = &.{"Test fallback"}, .features = &.{.{ .tag = "liga".*, .value = 0 }} };
+    const face: settings.Typeface = .{ .font = font, .size = 20, .weight = .medium, .line_height = 1.7 };
+    var space: Workspace = .{
+        .status = .ready,
+        .selection = "test.zig",
+        .preview = .{ .lines = &.{line} },
+        .buffer_typeface = face,
+        .editor_appearance = .{ .unnecessary_code_fade = 0.25 },
+        .lsp = .{ .status = .idle, .diagnostics = "unused binding" },
+    };
+    defer space.deinit(t.allocator);
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 600, .h = 340 } });
+    defer tester.deinit();
+    const view = ui.View.init(&space, struct {
+        fn draw(model: *Workspace, c: *ui.Context) void {
+            model.document(c, .en, 240);
+        }
+    }.draw);
+    tester.frame(view);
+    const plain = (try tester.node(line)).content.text.style;
+    try t.expectEqualDeep(font, plain.font);
+    try t.expectEqual(face.size, plain.size);
+    try t.expectEqual(face.weight, plain.weight);
+    space.lsp.status = .ready;
+    space.lsp.unnecessary = &.{.{ .start = .{ .line = 0, .character = 8 }, .end = .{ .line = 0, .character = 12 } }};
+    tester.frame(view);
+    var kept = false;
+    var faded = false;
+    for (tester.ctx.nodes.items) |node| if (node.content == .canvas) {
+        for (node.content.canvas.shapes.items) |shape| if (shape == .text) {
+            const run = shape.text;
+            if (std.mem.eql(u8, run.str, "keep 😀 ")) kept = run.color.a == tester.ctx.theme.text.a;
+            if (std.mem.eql(u8, run.str, "fade")) {
+                try t.expectEqualDeep(font, run.style.font);
+                faded = run.color.a == tester.ctx.theme.text.a * 0.75;
+            }
+        };
+    };
+    try t.expect(kept and faded);
+    space.editor_appearance.?.unnecessary_code_fade = 0;
+    space.lsp.status = .idle;
+    tester.frame(view);
+    try t.expect((try tester.node(line)).content == .text);
+    var edit = ui.EditBuffer.init(t.allocator);
+    defer edit.deinit();
+    try edit.setText(line);
+    space.edit = &edit;
+    space.edit_read_only = true;
+    tester.frame(view);
+    try t.expectEqualStrings(line, (try tester.node("Document editor")).semantic.textbox.value.?);
+    var editor_run = false;
+    for (tester.ctx.nodes.items) |node| if (node.content == .canvas) {
+        for (node.content.canvas.shapes.items) |shape| if (shape == .text and std.mem.eql(u8, shape.text.str, line)) {
+            try t.expectEqualDeep(font, shape.text.style.font);
+            try t.expectEqual(face.size, shape.text.style.size);
+            try t.expectEqual(face.weight, shape.text.style.weight);
+            editor_run = true;
+        };
+    };
+    try t.expect(editor_run);
+    try tester.click("Document editor");
+    tester.typeText("ignored");
+    try t.expectEqualStrings(line, edit.text());
+    space.clearProject(t.allocator);
+    try t.expectEqualDeep(face, space.buffer_typeface.?);
 }

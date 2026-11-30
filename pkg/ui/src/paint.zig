@@ -200,13 +200,13 @@ fn glyphRun(
     for (glyphs) |g| {
         const x = ox + @as(f32, @floatFromInt(g.x));
         const y = oy + @as(f32, @floatFromInt(g.y));
-        const w: f32 = @floatFromInt(g.slot.w);
+        const w: f32 = @floatFromInt(g.pixelWidth());
         const h: f32 = @floatFromInt(g.slot.h);
         push(c, clip, .{
             .rect = .{ x, y, w, h },
             .color = color,
             .uv = .{ @floatFromInt(g.slot.x), @floatFromInt(g.slot.y), w, h },
-            .kind = .glyph,
+            .kind = if (g.subpixel) .glyph_subpixel else .glyph,
         });
     }
 }
@@ -278,13 +278,13 @@ fn canvasShapes(c: *Context, cv: *canvas_mod.Canvas, box: types.Rect, visible: t
             const g = item.glyph;
             const x = @round((o.x + item.at.x) * s) + @as(f32, @floatFromInt(g.x));
             const y = @round((o.y + item.at.y) * s) + @as(f32, @floatFromInt(g.y));
-            const w: f32 = @floatFromInt(g.slot.w);
+            const w: f32 = @floatFromInt(g.pixelWidth());
             const h: f32 = @floatFromInt(g.slot.h);
             push(c, clip, .{
                 .rect = .{ x, y, w, h },
                 .color = item.color.premul(),
                 .uv = .{ @floatFromInt(g.slot.x), @floatFromInt(g.slot.y), w, h },
-                .kind = .glyph,
+                .kind = if (g.subpixel) .glyph_subpixel else .glyph,
             });
         },
     };

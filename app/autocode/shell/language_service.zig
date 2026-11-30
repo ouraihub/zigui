@@ -55,7 +55,7 @@ pub fn draw(self: *State, c: *ui.Context, locale: Locale) f32 {
     return used;
 }
 
-pub fn sourceRow(self: *State, c: *ui.Context, row: ui.Div, line: []const u8, index: usize, size: f32) void {
+pub fn sourceRow(self: *State, c: *ui.Context, row: ui.Div, line: []const u8, index: usize, style: ui.text_system.TextStyle) void {
     if (self.target) |target| if (target.line == index) {
         _ = row.bg(c.theme.tab_selected_background orelse c.theme.surface_pressed);
     };
@@ -64,7 +64,6 @@ pub fn sourceRow(self: *State, c: *ui.Context, row: ui.Div, line: []const u8, in
     if (!hit.clicked or !c.input.ctrl_down) return;
     const rect = c.rectOf(row.id()) orelse return;
     const x = c.input.pointer.x - rect.x;
-    const style: ui.text_system.TextStyle = .{ .mono = true, .size = size };
     var lo: usize = 0;
     var hi = line.len;
     while (lo < hi) {

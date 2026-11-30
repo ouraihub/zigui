@@ -7,6 +7,7 @@ const keys = @import("settings_keymap.zig");
 const theme_save = @import("theme_save.zig");
 const terminal_settings = @import("settings_terminal.zig");
 const general_settings = @import("settings_general.zig");
+const appearance_settings = @import("settings_appearance.zig");
 /// Validates enabled theme contributions for `autocode_extensions` changes.
 pub const extension_themes = @import("extension_themes.zig");
 const extensions = @import("autocode_extensions");
@@ -39,8 +40,11 @@ pub const Binding = contract.Binding;
 /// An action name and optional JSON input, borrowed from Config.
 pub const Action = contract.Action;
 pub const Terminal = contract.Terminal;
+pub const IconThemeSetting = @import("icon_theme_setting.zig").IconThemeSetting;
 pub const General = contract.General;
 pub const Profiles = general_settings.Profiles;
+pub const AppearanceSettings = contract.AppearanceSettings;
+pub const Typeface = contract.Typeface;
 
 /// One optional source per config kind. Sources need only live until `fromLayers` returns.
 pub const Layer = struct {
@@ -75,6 +79,7 @@ pub const Config = struct {
     terminal: Terminal = .{},
     general: General = .{},
     profiles: Profiles = .{},
+    appearance: AppearanceSettings = .{},
     /// Root font preferences used when the corresponding terminal override is null.
     buffer_font_family: ?[]const u8 = null,
     buffer_font_fallbacks: []const []const u8 = &.{},
@@ -130,11 +135,16 @@ pub const Config = struct {
         return saveSelection(gpa, io, dir, .{ .general = change });
     }
 
+    pub fn saveAppearance(gpa: Allocator, io: Io, dir: Io.Dir, change: AppearanceSettings.Change) SaveError!Config {
+        return saveSelection(gpa, io, dir, .{ .appearance = change });
+    }
+
     const SelectionEdit = union(enum) {
         theme: struct { name: []const u8, target: Appearance, system: Appearance },
         icons: struct { name: ?[]const u8, system: Appearance },
         terminal: Terminal.Change,
         general: General.Change,
+        appearance: AppearanceSettings.Change,
     };
 
     fn saveSelection(
@@ -153,6 +163,7 @@ pub const Config = struct {
             .icons => |icon| try theme_save.patchIcon(arena, source, icon.name, icon.system),
             .terminal => |change| try theme_save.patchTerminal(arena, source, change),
             .general => |change| try theme_save.patchGeneral(arena, source, change),
+            .appearance => |change| try theme_save.patchAppearance(arena, source, change),
         };
         if (patch.len >= max_config_bytes) return error.StreamTooLong;
         var next = try loadWithSettings(gpa, io, dir, patch, null);
@@ -164,6 +175,7 @@ pub const Config = struct {
                 const actual = next.iconTheme(icon.system) orelse return error.ThemeUnavailable;
                 if (!std.mem.eql(u8, wanted, actual.theme.name)) return error.ThemeUnavailable;
             } else if (next.icon_theme_setting.pick(icon.system) != null) return error.ThemeUnavailable,
+            .appearance => |edit| try next.validateAppearanceSelection(edit),
             .terminal, .general => {},
         }
         if (before) |bytes| if (std.mem.eql(u8, bytes, patch)) return next;
@@ -339,12 +351,13 @@ pub const Config = struct {
 
     fn applyRoot(self: *Config, arena: Allocator, root: std.json.Value) ParseError!void {
         try general_settings.apply(&self.general, arena, root);
+        try appearance_settings.apply(&self.appearance, arena, root);
         try self.theme_model.applySettings(arena, root);
         try self.icon_theme_setting.apply(root);
         try self.lsp_settings.apply(arena, root);
         try terminal_settings.apply(&self.terminal, arena, root);
-        if (json.field(root, "buffer_font_family")) |value| self.buffer_font_family = try terminal_settings.fontFamily(value);
-        if (json.field(root, "buffer_font_fallbacks")) |value| self.buffer_font_fallbacks = (try terminal_settings.fontFallbacks(arena, value)) orelse &.{};
+        self.buffer_font_family = self.appearance.buffer.font.family;
+        self.buffer_font_fallbacks = self.appearance.buffer.font.fallbacks;
         if (json.field(json.field(root, "agent_chat") orelse .null, "send_with")) |value| {
             if (value != .string) return error.InvalidJson;
             self.chat_modifier_enter = if (std.mem.eql(u8, value.string, "modifier_enter")) true else if (std.mem.eql(u8, value.string, "enter")) false else return error.InvalidJson;
@@ -360,7 +373,7 @@ pub const Config = struct {
 
     /// Resolves the configured selection without I/O; `system` is the host's current appearance.
     pub fn projectUi(self: *const Config, system: Appearance) UiSettings {
-        return self.theme_model.projectNamed(self.configuredThemeName(system)).?;
+        return self.projectNamedTheme(self.configuredThemeName(system)).?;
     }
 
     /// Effective startup theme name, including fallback. Borrows this snapshot.
@@ -387,7 +400,26 @@ pub const Config = struct {
 
     /// Projects an exact theme name without I/O; null means it is not in the catalog.
     pub fn projectNamedTheme(self: *const Config, name: []const u8) ?UiSettings {
-        return self.theme_model.projectNamed(name);
+        var result = self.theme_model.projectNamed(name) orelse return null;
+        result.theme.font_size = self.appearance.ui.size;
+        result.buffer_font_size = self.appearance.buffer.size;
+        result.theme.font = self.appearance.ui.font;
+        result.theme.font_weight = self.appearance.ui.weight;
+        result.theme.reduce_motion = self.appearance.editor.reduce_motion;
+        result.theme.text_rendering = @fromBackingInt(@intCast(@backingInt(self.appearance.rendering)));
+        return result;
+    }
+
+    fn validateAppearanceSelection(self: *const Config, edit: AppearanceSettings.Change) SaveError!void {
+        switch (edit) {
+            .theme_name, .theme_light, .theme_dark => |name| {
+                if (self.theme_model.projectNamed(name) == null) return error.ThemeUnavailable;
+            },
+            .icon_name, .icon_light, .icon_dark => |maybe| if (maybe) |name| {
+                if (self.iconThemeNamed(name) == null) return error.ThemeUnavailable;
+            },
+            else => {},
+        }
     }
 
     /// Projects an inert candidate for the exact language name. No executable lookup,
@@ -401,48 +433,6 @@ pub const Config = struct {
     /// Null or NoAction removes that identity; a targeted unbind removes only a matching action.
     pub fn keymap(self: *const Config) []const Binding {
         return self.bindings;
-    }
-};
-
-/// Autocode `icon_theme`: a fixed name, or `{mode, light, dark}` like `theme`.
-pub const IconThemeSetting = struct {
-    mode: enum { system, light, dark } = .system,
-    light: ?[]const u8 = null,
-    dark: ?[]const u8 = null,
-
-    fn apply(self: *IconThemeSetting, root: std.json.Value) ParseError!void {
-        const v = json.field(root, "icon_theme") orelse return;
-        switch (v) {
-            .null => self.* = .{},
-            .string => |name| self.* = .{ .light = name, .dark = name },
-            .object => {
-                if (json.field(v, "mode")) |m| {
-                    if (m != .string) return error.InvalidSettings;
-                    self.mode = std.meta.stringToEnum(@TypeOf(self.mode), m.string) orelse
-                        return error.InvalidSettings;
-                }
-                if (json.field(v, "light")) |l| self.light = try iconName(l);
-                if (json.field(v, "dark")) |d| self.dark = try iconName(d);
-            },
-            else => return error.InvalidSettings,
-        }
-    }
-
-    fn iconName(value: std.json.Value) ParseError!?[]const u8 {
-        return switch (value) {
-            .null => null,
-            .string => |name| name,
-            else => error.InvalidSettings,
-        };
-    }
-
-    pub fn pick(self: IconThemeSetting, system: Appearance) ?[]const u8 {
-        const dark = switch (self.mode) {
-            .system => system == .dark,
-            .light => false,
-            .dark => true,
-        };
-        return if (dark) self.dark else self.light;
     }
 };
 
@@ -477,4 +467,5 @@ test {
     _ = @import("server_registry_test.zig");
     _ = @import("terminal_settings_test.zig");
     _ = @import("general_settings_test.zig");
+    _ = @import("appearance_settings_test.zig");
 }

@@ -43,6 +43,7 @@ pub const Workbench = struct {
     close_approved: bool = false,
     updates: ?update_check.Checker = null,
     update_text: [224]u8 = undefined,
+    locale_override: ?@import("autocode_i18n").Locale = null,
     applied_theme_name: ?[]const u8 = null,
     terminal: ?*Terminal = null,
     terminal_env: ?*const std.process.Environ.Map = null,

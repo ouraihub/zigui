@@ -25,6 +25,10 @@ pub const Font = struct {
     features: []const Feature = &.{},
 };
 
+/// Windows text antialiasing. Subpixel coverage requires an opaque render target;
+/// targets with alpha instead use one coverage value for all color channels.
+pub const RenderingMode = enum { platform_default, subpixel, grayscale };
+
 pub const TextStyle = struct {
     size: f32 = 14,
     weight: Weight = .regular,
@@ -90,6 +94,12 @@ pub const Glyph = struct {
     x: i32,
     y: i32,
     slot: Slot,
+    /// Coverage is stored as RGB triplets along each row of the same R8 atlas.
+    subpixel: bool = false,
+
+    pub fn pixelWidth(g: Glyph) u16 {
+        return if (g.subpixel) g.slot.w / 3 else g.slot.w;
+    }
 };
 
 /// Single-channel coverage, shelf packed. Owned by a text system; renderers read it.
@@ -228,6 +238,7 @@ pub const TextSystem = struct {
             f32,
         ) Atlas.Error![]Glyph,
         atlas: *const fn (*anyopaque) *const Atlas,
+        setRenderingMode: ?*const fn (*anyopaque, RenderingMode) void = null,
     };
 
     pub fn lineHeight(t: TextSystem, style: TextStyle) f32 {
@@ -260,6 +271,11 @@ pub const TextSystem = struct {
 
     pub fn atlas(t: TextSystem) *const Atlas {
         return t.vtable.atlas(t.ptr);
+    }
+
+    /// Selects coverage for the next frame without invalidating layout or atlas slots.
+    pub fn setRenderingMode(t: TextSystem, mode: RenderingMode) void {
+        if (t.vtable.setRenderingMode) |set| set(t.ptr, mode);
     }
 };
 

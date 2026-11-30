@@ -3,6 +3,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const text = @import("../../text.zig");
+const Coverage = @import("dwrite_api.zig").Coverage;
 
 pub const Kind = enum(u8) { width = 'w', lines = 'l', glyphs = 'g' };
 pub const Value = union(Kind) { width: f32, lines: []text.Line, glyphs: []text.Glyph };
@@ -27,6 +28,7 @@ pub const Cache = struct {
         style: text.TextStyle,
         param: u32,
         str: []const u8,
+        coverage: Coverage,
     ) Allocator.Error![]u8 {
         const family = style.font.family orelse "";
         const fallbacks = style.font.fallbacks;
@@ -38,7 +40,7 @@ pub const Cache = struct {
         const k = try scratch.alloc(u8, 12 + extra + str.len);
         k[0] = @backingInt(kind);
         k[1] = @as(u8, @intFromBool(style.mono)) | @as(u8, @intFromBool(style.wrap)) << 1 |
-            @as(u8, @intFromBool(custom)) << 2;
+            @as(u8, @intFromBool(custom)) << 2 | @as(u8, @backingInt(coverage)) << 3;
         std.mem.writeInt(u16, k[2..4], @backingInt(style.weight), .little);
         std.mem.writeInt(u32, k[4..8], @bitCast(style.size), .little);
         std.mem.writeInt(u32, k[8..12], param, .little);
@@ -113,7 +115,7 @@ test "a full cache starts over, and owns what it keeps" {
     defer c.deinit();
     const a = arena.allocator();
     for ([_][]const u8{ "a", "b", "c" }) |s| {
-        const k = try Cache.key(a, .lines, .{}, 0, s);
+        const k = try Cache.key(a, .lines, .{}, 0, s, .grayscale);
         try c.store(k, .{ .lines = try std.testing.allocator.dupe(text.Line, &.{.{
             .start = 0,
             .end = 1,
@@ -121,6 +123,6 @@ test "a full cache starts over, and owns what it keeps" {
         }}) });
     }
     try std.testing.expectEqual(@as(u32, 1), c.map.count());
-    try std.testing.expect(c.find(try Cache.key(a, .lines, .{}, 0, "c")) != null);
-    try std.testing.expect(c.find(try Cache.key(a, .lines, .{}, 0, "a")) == null);
+    try std.testing.expect(c.find(try Cache.key(a, .lines, .{}, 0, "c", .grayscale)) != null);
+    try std.testing.expect(c.find(try Cache.key(a, .lines, .{}, 0, "a", .grayscale)) == null);
 }

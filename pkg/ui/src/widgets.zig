@@ -230,25 +230,26 @@ pub fn div(c: *Context) Div {
 
 pub const TextOptions = struct {
     size: ?f32 = null,
-    weight: text_mod.Weight = .regular,
+    weight: ?text_mod.Weight = null,
     color: ?Color = null,
     wrap: bool = false,
     /// One line ending in "…" where it does not fit; ignored with `wrap`.
     truncate: bool = false,
     mono: bool = false,
-    font: text_mod.Font = .{},
+    /// Omit to inherit; `.{}` selects the native default. `mono` bypasses the UI family.
+    font: ?text_mod.Font = null,
 };
 
 /// Text in the current box. `str` must outlive the frame; use `textf` for formatted text.
 pub fn text(c: *Context, str: []const u8, opts: TextOptions) void {
-    const style: text_mod.TextStyle = .{
-        .size = opts.size orelse c.theme.font_size,
+    var style = c.theme.textStyle(.{
+        .size = opts.size,
         .weight = opts.weight,
         .mono = opts.mono,
         .font = opts.font,
-        .wrap = opts.wrap,
-        .truncate = opts.truncate,
-    };
+    });
+    style.wrap = opts.wrap;
+    style.truncate = opts.truncate;
     const i = c.leaf(.{}, .{ .text = .{
         .str = str,
         .style = style,

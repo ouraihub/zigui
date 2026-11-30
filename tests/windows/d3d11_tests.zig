@@ -69,6 +69,45 @@ test "D3D11 hardware readback matches CPU rasterization when available" {
     try exercise(&renderer);
 }
 
+test "WARP blends independent subpixels only over an opaque clear" {
+    var renderer = try d3d.Renderer.init(.warp);
+    defer renderer.deinit();
+    var atlas = try Atlas.init(testing.allocator, 8, 2);
+    defer atlas.deinit(testing.allocator);
+    const slot = try atlas.reserve(6, 1);
+    @memcpy(atlas.row(slot, 0), &[_]u8{ 255, 0, 0, 0, 255, 0 });
+    atlas.markDirty(slot);
+    const glyph: Instance = .{
+        .kind = .glyph_subpixel,
+        .rect = .{ 0, 0, 2, 1 },
+        .uv = .{ 0, 0, 2, 1 },
+        .color = .{ 0, 0, 0, 0.5 },
+    };
+    var gpu = try Pixmap.init(testing.allocator, 2, 1);
+    defer gpu.deinit(testing.allocator);
+    var cpu = try Pixmap.init(testing.allocator, 2, 1);
+    defer cpu.deinit(testing.allocator);
+    for ([_][4]f32{ @splat(1), @splat(0) }) |background| {
+        try renderer.renderOffscreen(&gpu, &atlas, &.{glyph}, &.{}, background);
+        cpu.fill(raster.blend(0, background, 1));
+        raster.draw(.{ .pixmap = &cpu, .atlas = &atlas, .opaque_target = background[3] == 1 }, &.{glyph});
+        for (cpu.data, gpu.data) |expected, actual| {
+            for ([_]u5{ 0, 8, 16, 24 }) |shift| {
+                const a: i16 = @intCast((expected >> shift) & 255);
+                const b: i16 = @intCast((actual >> shift) & 255);
+                try testing.expect(@abs(a - b) <= 1);
+            }
+        }
+        if (background[3] == 1) {
+            try testing.expectEqual(@as(u32, 0xff80ffff), cpu.data[0]);
+            try testing.expectEqual(@as(u32, 0xffff80ff), cpu.data[1]);
+        } else {
+            try testing.expectEqual(@as(u32, 0x2b000000), cpu.data[0]);
+            try testing.expectEqual(cpu.data[0], cpu.data[1]);
+        }
+    }
+}
+
 const images = [_]ui.Image{
     .{ .w = 2, .h = 1, .pixels = &.{ 0xff305090, 0x80204020 } },
     .{ .w = 2, .h = 1, .pixels = &.{ 0xff804030, 0x00000000 } },

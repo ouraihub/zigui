@@ -21,6 +21,8 @@ pub const Kind = enum(u32) {
     triangle,
     /// `extra[0]` indexes the frame's borrowed images.
     image,
+    /// Like `glyph`, with three horizontal texels per output pixel. `uv.zw` is in pixels.
+    glyph_subpixel,
 };
 
 pub const Instance = extern struct {

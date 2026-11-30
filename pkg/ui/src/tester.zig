@@ -168,6 +168,7 @@ pub const Tester = struct {
             .pixmap = &pm,
             .atlas = t.ctx.text.atlas(),
             .images = t.ctx.images.items,
+            .opaque_target = background.a == 1,
         }, t.ctx.instances.items);
         return pm;
     }

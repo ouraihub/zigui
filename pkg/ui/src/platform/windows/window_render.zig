@@ -83,6 +83,7 @@ fn renderPixmap(self: *Window) Allocator.Error!void {
         .pixmap = pm,
         .atlas = self.ctx.text.atlas(),
         .images = self.ctx.images.items,
+        .opaque_target = self.ctx.theme.background.a == 1,
     }, self.ctx.instances.items);
 }
 

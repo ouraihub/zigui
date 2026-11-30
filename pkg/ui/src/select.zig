@@ -46,7 +46,7 @@ pub fn select(
     selected: ?usize,
     opts: SelectOptions,
 ) SelectResponse {
-    std.debug.assert(choices.len > 0 and choices.len <= max_choices);
+    std.debug.assert(choices.len > 0);
     const th = c.theme;
     const m = th.controls;
     c.key(opts.key orelse label);
@@ -99,8 +99,6 @@ pub fn select(
     return .{ .id = it.id, .picked = list(c, it.id, state, choices, selected, opts.menu_width orelse opts.width) };
 }
 
-const max_choices = 64;
-
 fn list(
     c: *Context,
     anchor: types.Id,
@@ -111,7 +109,7 @@ fn list(
 ) ?usize {
     const th = c.theme;
     const m = th.controls;
-    const row_h = c.text.lineHeight(.{ .size = th.font_size }) + 2 * m.button_pad_y;
+    const row_h = c.text.lineHeight(th.textStyle(.{})) + 2 * m.button_pad_y;
     const count: f32 = @floatFromInt(choices.len);
     const height = @min(row_h * count + 2 * m.inset, @max(row_h, c.size.h / 2));
     const was_open = state.open;
@@ -121,7 +119,7 @@ fn list(
     };
     defer popup.end();
     _ = popup.panel.p(m.inset).gap(0).scrollY();
-    var ids: [max_choices]types.Id = undefined;
+    const ids = c.alloc().alloc(types.Id, choices.len) catch @panic("select: out of memory");
     var focused: ?usize = null;
     for (choices, 0..) |choice, index| {
         c.keyInt(index);

@@ -165,3 +165,21 @@ test "anchored menu selects an action and toast expires on the supplied clock" {
     try testing.expect(!t.has("Saved"));
     try testing.expect(!t.ctx.animating);
 }
+
+test "reduced motion toast requests only its expiry frame" {
+    var s: Menu = .{};
+    s.toast.show("Saved", 100, 500);
+    s.now = 250;
+    var theme: ui.Theme = .light;
+    theme.reduce_motion = true;
+    var t = try ui.Tester.init(testing.allocator, .{ .theme = theme });
+    defer t.deinit();
+    const view = ui.View.init(&s, Menu.view);
+    t.frame(view);
+    try t.expectText("Saved");
+    try testing.expect(!t.ctx.animating);
+    try testing.expectEqual(@as(?u32, 350), t.ctx.frame_after_ms);
+    s.now = 600;
+    t.frame(view);
+    try testing.expect(!t.has("Saved") and t.ctx.frame_after_ms == null);
+}

@@ -78,6 +78,7 @@ pub const Window = struct {
     /// many wakes before that frame post one message.
     wake_pending: std.atomic.Value(bool) = .init(false),
     tracking_leave: bool = false,
+    pointer_hidden: bool = false,
     frames: u64 = 0,
     closed: bool = false,
     /// The window procedure handles messages only once `init` has filled in this struct.
@@ -242,6 +243,9 @@ pub const Window = struct {
         self.ctx.time_ms = w.GetTickCount64();
         self.ctx.window_active = w.GetFocus() == self.hwnd;
         self.ctx.runFrame(self.view);
+        const c = &self.ctx;
+        if (c.pointer_hidden_owner != c.focus or !c.window_active or !c.hasNode(c.pointer_hidden_owner)) c.pointer_hidden_owner = 0;
+        if (c.pointer_hidden_owner != 0 or self.pointer_hidden) self.syncPointer();
         if (self.ctx.frame_after_ms) |delay| {
             if (w.SetTimer(self.hwnd, frame_timer, delay, null) == 0) {
                 // Do not present time-limited content if its expiry frame cannot be armed.
@@ -292,6 +296,7 @@ pub const Window = struct {
 
     fn handle(self: *Window, msg: u32, wp: w.WPARAM, lp: w.LPARAM) ?w.LRESULT {
         if (uia.handle(self, msg, wp, lp)) |result| return result;
+        if (msg == w.WM_KILLFOCUS) self.showPointer();
         if (self.ime.handle(self.hwnd, &self.ctx, msg, wp, lp)) |reply| {
             if (reply.redraw or (msg == w.WM_KILLFOCUS and self.ctx.frame_after_ms != null)) self.frame();
             return reply.result;
@@ -347,13 +352,7 @@ pub const Window = struct {
                     .x = @as(f32, @floatFromInt(pt.x)) / s,
                     .y = @as(f32, @floatFromInt(pt.y)) / s,
                 };
-                var cursor: intent.Cursor = .arrow;
-                var hits = std.mem.reverseIterator(self.ctx.hits.items);
-                while (hits.next()) |hit| if (hit.rect.contains(p)) {
-                    cursor = hit.cursor;
-                    break;
-                };
-                _ = w.SetCursor(self.cursors[@backingInt(cursor)]);
+                self.setPointer(p);
                 return 1;
             },
             w.WM_SIZE => {
@@ -390,6 +389,7 @@ pub const Window = struct {
                 return 0;
             },
             w.WM_LBUTTONDOWN, w.WM_RBUTTONDOWN, w.WM_MBUTTONDOWN => {
+                self.showPointer();
                 _ = w.SetCapture(self.hwnd);
                 return self.inputMessage(msg, wp, lp);
             },
@@ -400,6 +400,7 @@ pub const Window = struct {
                 return r;
             },
             w.WM_MOUSEMOVE => {
+                self.showPointer();
                 if (!self.tracking_leave) {
                     var tme: w.TRACKMOUSEEVENT = .{
                         .dwFlags = w.TME_LEAVE,
@@ -411,10 +412,12 @@ pub const Window = struct {
                 return self.inputMessage(msg, wp, lp);
             },
             w.WM_MOUSELEAVE => {
+                self.showPointer();
                 self.tracking_leave = false;
                 return self.inputMessage(msg, wp, lp);
             },
             w.WM_MOUSEWHEEL, w.WM_MOUSEHWHEEL => {
+                self.showPointer();
                 // Wheel positions are in screen coordinates.
                 var p = w.pointOf(lp);
                 _ = w.ScreenToClient(self.hwnd, &p);
@@ -449,12 +452,40 @@ pub const Window = struct {
         return 0;
     }
 
+    fn showPointer(self: *Window) void {
+        self.ctx.pointer_hidden_owner = 0;
+        if (self.pointer_hidden) self.syncPointer();
+    }
+
+    fn syncPointer(self: *Window) void {
+        var pt: w.POINT = undefined;
+        if (w.GetCursorPos(&pt) == 0 or WindowFromPoint(pt) != self.hwnd or w.ScreenToClient(self.hwnd, &pt) == 0) return;
+        var client: w.RECT = undefined;
+        if (w.GetClientRect(self.hwnd, &client) == 0 or pt.x < client.left or pt.y < client.top or pt.x >= client.right or pt.y >= client.bottom) return;
+        const scale = self.ctx.scale;
+        self.setPointer(.{ .x = @as(f32, @floatFromInt(pt.x)) / scale, .y = @as(f32, @floatFromInt(pt.y)) / scale });
+    }
+
+    fn setPointer(self: *Window, p: types.Point) void {
+        var cursor: intent.Cursor = .arrow;
+        self.pointer_hidden = false;
+        var hits = std.mem.reverseIterator(self.ctx.hits.items);
+        while (hits.next()) |hit| if (hit.rect.contains(p)) {
+            cursor = hit.cursor;
+            self.pointer_hidden = self.ctx.pointer_hidden_owner == hit.id;
+            break;
+        };
+        _ = w.SetCursor(if (self.pointer_hidden) null else self.cursors[@backingInt(cursor)]);
+    }
+
     fn inputMessage(self: *Window, msg: u32, wp: w.WPARAM, lp: w.LPARAM) ?w.LRESULT {
         if (!self.translator.apply(&self.ctx.input, msg, wp, lp, currentMods())) return null;
         self.frame();
         return 0;
     }
 };
+
+extern "user32" fn WindowFromPoint(w.POINT) callconv(.winapi) ?w.HWND;
 
 fn captionResizeHeight(hwnd: w.HWND) i32 {
     const dpi = w.GetDpiForWindow(hwnd);

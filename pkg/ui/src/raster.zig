@@ -15,6 +15,8 @@ pub const Target = struct {
     pixmap: *Pixmap,
     atlas: *const text_mod.Atlas,
     images: []const @import("image.zig").Image = &.{},
+    /// The caller guarantees an opaque destination (e.g. cleared to alpha = 1).
+    opaque_target: bool = false,
 };
 
 pub fn draw(t: Target, instances: []const Instance) void {
@@ -50,6 +52,10 @@ fn drawOne(t: Target, i: *const Instance) void {
             const p: [2]f32 = .{ fx + 0.5, fy + 0.5 };
             const clip_cov = clipCoverage(i, p);
             if (clip_cov <= 0) continue;
+            if (i.kind == .glyph_subpixel and t.opaque_target) {
+                row[x] = blendSubpixel(row[x], i.color, subpixelCoverage(t.atlas, i, x, y), clip_cov);
+                continue;
+            }
             const src = if (image) |img| sampleImage(img, i, p) else shade(t.atlas, i, p, x, y);
             if (src[3] <= 0) continue;
             row[x] = blend(row[x], src, clip_cov);
@@ -62,6 +68,10 @@ pub fn shade(atlas: *const text_mod.Atlas, i: *const Instance, p: [2]f32, x: u32
     return switch (i.kind) {
         .quad => quad(i, p),
         .glyph => scale4(i.color, glyphCoverage(atlas, i, x, y)),
+        .glyph_subpixel => blk: {
+            const rgb = subpixelCoverage(atlas, i, x, y);
+            break :blk scale4(i.color, (rgb[0] + rgb[1] + rgb[2]) / 3);
+        },
         .shadow => scale4(i.color, shadowCoverage(i, p)),
         .segment => scale4(i.color, segmentCoverage(i, p)),
         .triangle => scale4(i.color, triangleCoverage(i, p)),
@@ -134,13 +144,32 @@ fn quad(i: *const Instance, p: [2]f32) [4]f32 {
     return .{ fill[0] + border[0], fill[1] + border[1], fill[2] + border[2], fill[3] + border[3] };
 }
 
-fn glyphCoverage(atlas: *const text_mod.Atlas, i: *const Instance, x: u32, y: u32) f32 {
+fn glyphTexel(i: *const Instance, x: u32, y: u32, channels: usize) ?[2]usize {
     const dx = @as(f32, @floatFromInt(x)) - i.rect[0];
     const dy = @as(f32, @floatFromInt(y)) - i.rect[1];
-    if (dx < 0 or dy < 0 or dx >= i.uv[2] or dy >= i.uv[3]) return 0;
-    const ax: usize = @intFromFloat(i.uv[0] + dx);
-    const ay: usize = @intFromFloat(i.uv[1] + dy);
-    return @as(f32, @floatFromInt(atlas.at(ax, ay))) / 255;
+    if (dx < 0 or dy < 0 or dx >= i.uv[2] or dy >= i.uv[3]) return null;
+    return .{
+        @intFromFloat(i.uv[0] + dx * @as(f32, @floatFromInt(channels))),
+        @intFromFloat(i.uv[1] + dy),
+    };
+}
+
+fn coverageByte(atlas: *const text_mod.Atlas, x: usize, y: usize) f32 {
+    return @as(f32, @floatFromInt(atlas.at(x, y))) / 255;
+}
+
+fn glyphCoverage(atlas: *const text_mod.Atlas, i: *const Instance, x: u32, y: u32) f32 {
+    const texel = glyphTexel(i, x, y, 1) orelse return 0;
+    const tx = texel[0];
+    const ty = texel[1];
+    return coverageByte(atlas, tx, ty);
+}
+
+fn subpixelCoverage(atlas: *const text_mod.Atlas, i: *const Instance, x: u32, y: u32) [3]f32 {
+    const texel = glyphTexel(i, x, y, 3) orelse return @splat(0);
+    const tx = texel[0];
+    const ty = texel[1];
+    return .{ coverageByte(atlas, tx, ty), coverageByte(atlas, tx + 1, ty), coverageByte(atlas, tx + 2, ty) };
 }
 
 /// A line's capsule, `extra[0]` wide; dashes cut along its length.
@@ -236,6 +265,20 @@ fn erf(x: f32) f32 {
     return s - s / (t * t);
 }
 
+fn blendSubpixel(dst: u32, src: [4]f32, rgb: [3]f32, k: f32) u32 {
+    var pixel: u32 = 0xff000000;
+    inline for ([_]u5{ 16, 8, 0 }, 0..) |shift, channel| {
+        const d: f32 = @floatFromInt((dst >> shift) & 255);
+        const mask = rgb[channel] * k;
+        pixel |= quantize(src[channel], d, mask, 1 - src[3] * mask) << shift;
+    }
+    return pixel;
+}
+
+fn quantize(src: f32, dst: f32, coverage: f32, keep: f32) u32 {
+    return @intFromFloat(@round(std.math.clamp(src * coverage * 255 + dst * keep, 0, 255)));
+}
+
 /// `src` (premultiplied, coverage applied) over the pixel `dst`, scaled by `k`.
 pub fn blend(dst: u32, src: [4]f32, k: f32) u32 {
     const sa = src[3] * k;
@@ -246,11 +289,6 @@ pub fn blend(dst: u32, src: [4]f32, k: f32) u32 {
         @floatFromInt(dst & 0xff),
         @floatFromInt(dst >> 24),
     };
-    const q = struct {
-        fn f(s: f32, dv: f32, kk: f32, kp: f32) u32 {
-            return @intFromFloat(@round(std.math.clamp(s * kk * 255 + dv * kp, 0, 255)));
-        }
-    }.f;
-    return q(sa, d[3], 1, keep) << 24 | q(src[0], d[0], k, keep) << 16 |
-        q(src[1], d[1], k, keep) << 8 | q(src[2], d[2], k, keep);
+    return quantize(sa, d[3], 1, keep) << 24 | quantize(src[0], d[0], k, keep) << 16 |
+        quantize(src[1], d[1], k, keep) << 8 | quantize(src[2], d[2], k, keep);
 }
