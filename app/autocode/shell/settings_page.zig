@@ -195,7 +195,8 @@ pub const Page = struct {
         if (tree_size != null) {
             _ = page.w(0).hFull().bg(c.theme.content_background orelse c.theme.background);
         } else _ = page.wFull().h(0);
-        const controls_width = if (tree_size) |size| size.w - nav_width - m.stroke - 4 * m.gap else @min(520, c.size.w) - 2 * m.gap;
+        const pane_width = if (tree_size) |size| size.w - nav_width - m.stroke else @min(520, c.size.w);
+        const controls_width = pane_width - (if (tree_size != null) 4 * m.gap else 2 * m.gap);
         const dropdown_width = @min(select_width, @max(0, 0.67 * controls_width));
         const focus = if (tree_size == null and entry.section == .appearance)
             content_view.drawAppearance(self, c, locale, theme, theme_name, page, null, dropdown_width)
@@ -204,7 +205,7 @@ pub const Page = struct {
             .partners => self.partners.draw(c, locale),
             .services => if (self.services) |*services| services.draw(c, if (locale == .zh_cn) .zh_cn else .en, if (tree_size) |size| @max(0, size.w - nav_width - m.stroke) else @max(0, controls_width)) else drawUnavailable(c, locale, page, entry),
             .keymap => content_view.drawKeymap(self.keymap_bindings, c, locale, page, entry),
-            .terminal, .terminal_environment, .terminal_font => content_view.drawTerminal(self, c, locale, page, entry, dropdown_width),
+            .terminal, .terminal_environment, .terminal_font => content_view.drawTerminal(self, c, locale, page, entry, pane_width),
             .agent_chat => self.drawAgentSettings(c, locale, page, entry),
             .unavailable => drawUnavailable(c, locale, page, entry),
         };

@@ -273,8 +273,13 @@ pub const ButtonVariant = enum { secondary, primary, ghost };
 pub const ButtonOptions = struct {
     /// Stable identity when the displayed label can change.
     key: ?[]const u8 = null,
+    /// Semantic name when the visible label needs more context.
+    accessible_name: ?[]const u8 = null,
     /// Ellipsize the visible label if the parent gives the button less room.
     truncate: bool = false,
+    /// Overrides the intrinsic padded height.
+    height: ?f32 = null,
+    pad_x: ?f32 = null,
     variant: ButtonVariant = .secondary,
     disabled: bool = false,
     selected: ?bool = null,
@@ -295,10 +300,11 @@ fn pick(it: input.Interaction, rest: Color, hovered: Color, pressed: Color) Colo
 pub fn button(c: *Context, label: []const u8, opts: ButtonOptions) Response {
     const m = c.theme.controls;
     c.key(opts.key orelse label);
-    const b = div(c).row().center().px(m.button_pad_x).py(m.button_pad_y).rounded(c.theme.radius);
+    const b = div(c).row().center().px(opts.pad_x orelse m.button_pad_x).py(m.button_pad_y).rounded(c.theme.radius);
+    if (opts.height) |height| _ = b.h(height);
     defer b.end();
     const it = b.interact(.{
-        .name = label,
+        .name = opts.accessible_name orelse label,
         .focusable = !opts.disabled,
         .cursor = if (opts.disabled) .arrow else .hand,
     });

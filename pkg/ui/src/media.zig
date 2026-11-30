@@ -37,6 +37,7 @@ pub const Icon = enum {
     eye,
     eye_off,
     bolt,
+    undo,
 };
 
 /// Draws a vector icon at the theme size. Pass null for a decorative icon.
@@ -132,6 +133,11 @@ pub fn iconColor(c: *Context, kind: Icon, name: ?[]const u8, ink: types.Color) v
             const s: drawing.Stroke = .{ .width = 1.3, .color = ink };
             cv.polyline(&.{ .{ .x = size * 0.84, .y = size * 0.34 }, .{ .x = size * 0.67, .y = size * 0.17 }, .{ .x = size * 0.38, .y = size * 0.15 }, .{ .x = size * 0.15, .y = size * 0.38 }, .{ .x = size * 0.15, .y = size * 0.63 }, .{ .x = size * 0.37, .y = size * 0.85 }, .{ .x = size * 0.63, .y = size * 0.85 }, .{ .x = size * 0.85, .y = size * 0.61 } }, s);
             cv.polyline(&.{ .{ .x = size * 0.84, .y = size * 0.1 }, .{ .x = size * 0.84, .y = size * 0.34 }, .{ .x = size * 0.6, .y = size * 0.34 } }, s);
+        },
+        .undo => {
+            const s: drawing.Stroke = .{ .width = 1.2, .color = ink };
+            cv.polyline(&.{ .{ .x = size * 0.45, .y = size * 0.19 }, .{ .x = size * 0.22, .y = size * 0.4 }, .{ .x = size * 0.45, .y = size * 0.61 } }, s);
+            cv.polyline(&.{ .{ .x = size * 0.22, .y = size * 0.4 }, .{ .x = size * 0.6, .y = size * 0.4 }, .{ .x = size * 0.78, .y = size * 0.52 }, .{ .x = size * 0.78, .y = size * 0.67 }, .{ .x = size * 0.62, .y = size * 0.79 }, .{ .x = size * 0.49, .y = size * 0.79 } }, s);
         },
         .chevrons => for ([_]f32{ 0.32, 0.68 }, [_]f32{ -1, 1 }) |y, d| {
             cv.polyline(&.{ .{ .x = size * 0.31, .y = size * y }, .{ .x = size * 0.5, .y = size * (y + d * 0.16) }, .{ .x = size * 0.69, .y = size * y } }, .{ .width = 1.2, .color = ink });

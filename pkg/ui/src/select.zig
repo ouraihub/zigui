@@ -10,8 +10,11 @@ const div = widgets.div;
 pub const SelectOptions = struct {
     /// Stable identity; defaults to `label`. Keep it independent of translated text.
     key: ?[]const u8 = null,
-    /// Trigger and list width in logical pixels.
+    /// Trigger width in logical pixels; also the list width unless overridden.
     width: f32 = 200,
+    menu_width: ?f32 = null,
+    /// Overrides the normal padded trigger height, not the list row height.
+    height: ?f32 = null,
     /// Shown when `selected` is null, e.g. a value outside `choices`.
     placeholder: []const u8 = "",
     disabled: bool = false,
@@ -52,6 +55,7 @@ pub fn select(
     else
         div(c).row().w(opts.width).shrink(0).itemsCenter().gap(if (opts.compact) 3 else m.gap)
             .px(if (opts.compact) 4 else m.button_pad_x).py(if (opts.compact) 2 else m.button_pad_y).rounded(th.radius).clip();
+    if (opts.height) |height| _ = box.h(height);
     const it = box.interact(.{
         .name = label,
         .focusable = !opts.disabled,
@@ -92,7 +96,7 @@ pub fn select(
         state.fresh = true;
         c.changed = true;
     }
-    return .{ .id = it.id, .picked = list(c, it.id, state, choices, selected, opts.width) };
+    return .{ .id = it.id, .picked = list(c, it.id, state, choices, selected, opts.menu_width orelse opts.width) };
 }
 
 const max_choices = 64;
