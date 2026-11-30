@@ -101,7 +101,7 @@ pub const Workbench = struct {
             const state = terminal.snapshot(&self.terminal_buffer);
             // Frame text may borrow this read buffer only until the next frame.
             pane.text = state.text;
-            pane.status = if (state.running) .running else .exited;
+            if (pane.status != .starting) pane.status = if (state.running) .running else .exited;
         }
         const worker = self.worker orelse return;
         defer self.readLanguage();
@@ -190,8 +190,8 @@ pub const Workbench = struct {
                 if (source) |selection| self.model_services.?.service.advanceKey(selection.id);
             }
         }
-        if (locations.handle(self)) return;
         self.applyTerminalIntents();
+        if (locations.handle(self)) return;
         self.applyExtensionRequest();
         search_host.handle(self);
         const space = &self.shell.workspace;
@@ -392,8 +392,7 @@ pub const Workbench = struct {
 
     fn applyTerminalIntents(self: *Workbench) void {
         const pane = self.shell.terminal orelse return;
-        if (pane.start_requested) {
-            pane.start_requested = false;
+        if (pane.status == .starting) {
             if (self.terminal) |terminal| terminal.deinit();
             self.terminal = null;
             pane.text = "";
@@ -409,6 +408,7 @@ pub const Workbench = struct {
                 self.window.waker().wake();
                 return;
             };
+            pane.status = .running;
             self.window.waker().wake();
         }
         if (pane.command_requested) {

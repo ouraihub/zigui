@@ -166,10 +166,7 @@ fn dockPane(s: *Shell, c: *ui.Context, dock: Dock, extent: f32) ?ui.Id {
         return pane.id();
     };
     if (dock == .bottom) if (s.terminal) |terminal| {
-        if (terminal.view(c, s.locale, extent)) {
-            s.bottom.open = false;
-            c.changed = true;
-        }
+        if (terminal.view(c, s.locale, extent)) s.toggleTerminal(c);
         return null;
     };
     c.keyInt(@backingInt(dock));

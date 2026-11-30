@@ -73,6 +73,7 @@ test "directional splits, zoom and join preserve the live document and composer"
     defer tester.deinit();
     const view = ui.View.init(&app, shell.Shell.view);
     tester.frame(view);
+    try tester.click("Terminal");
     try t.expect(try disabled(&tester, "Split pane"));
     try tester.click("Write a message…");
     tester.typeText("kept draft");

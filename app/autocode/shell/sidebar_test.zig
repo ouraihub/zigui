@@ -63,6 +63,7 @@ test "rail switches views without navigating; choosing a file or conversation na
         icon_hashes[i] = std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(image.pixels));
         try t.expect(std.mem.indexOfScalar(u64, icon_hashes[0..i], icon_hashes[i]) == null);
     }
+    try tester.click("Terminal");
 
     try tester.click("Write a message…");
     tester.typeText("draft survives");
@@ -170,6 +171,7 @@ test "translated workbench fields retain focus and edit in place" {
     defer tester.deinit();
     const view = ui.View.init(&shell, Shell.view);
     tester.frame(view);
+    try tester.click("Terminal");
 
     for ([_][2][]const u8{
         .{ "Search conversations…", "搜索会话…" },
@@ -207,7 +209,7 @@ test "bottom dock stays inside the center column" {
     try t.expectEqual(left.y + left.h, bottom.y + bottom.h);
 }
 
-test "conversation workbench terminal can hide without disturbing the sidebar" {
+test "terminal opens on demand, focuses commands and hides without losing the session" {
     const gpa = t.allocator;
     var chat = shell_module.Conversation.init(gpa);
     defer chat.deinit();
@@ -218,7 +220,23 @@ test "conversation workbench terminal can hide without disturbing the sidebar" {
     shell.showConversationWorkspace(&chat, &terminal);
     var tester = try ui.Tester.init(gpa, .{ .size = .{ .w = 1531, .h = 1000 } });
     defer tester.deinit();
-    tester.frame(ui.View.init(&shell, Shell.view));
+    const view = ui.View.init(&shell, Shell.view);
+    tester.frame(view);
+    try t.expect(!tester.has("Terminal panel"));
+    try t.expectEqual(.idle, terminal.status);
+    try tester.click("Terminal");
+    try tester.expectText("Starting terminal…");
+    try t.expect(!tester.has("Restart terminal"));
+    terminal.status = .failed;
+    tester.frame(view);
+    try tester.expectText("Could not start the local terminal.");
+    try tester.click("Restart terminal");
+    try tester.expectText("Starting terminal…");
+    terminal.status = .running;
+    terminal.text = "kept terminal output";
+    tester.frame(view);
+    try expectFocus(&tester, "Run command");
+    tester.typeText("kept input");
     const left = try tester.find("Resize left pane");
     const bottom = try tester.find("Terminal panel");
     try t.expectEqual(left.x + left.w, bottom.x);
@@ -226,6 +244,14 @@ test "conversation workbench terminal can hide without disturbing the sidebar" {
     try tester.click("Hide terminal panel");
     try t.expect(!tester.has("Terminal panel"));
     try t.expectEqual(left, try tester.find("Resize left pane"));
+    try expectFocus(&tester, "Write a message…");
+    try tester.click("Terminal");
+    try expectFocus(&tester, "Run command");
+    try tester.expectText("kept terminal output");
+    try t.expectEqualStrings("kept input", terminal.command.text());
+    try t.expectEqual(.running, terminal.status);
+    try tester.click("Terminal");
+    try t.expect(!tester.has("Terminal panel"));
 }
 
 test "Markdown source and preview preserve document selection" {

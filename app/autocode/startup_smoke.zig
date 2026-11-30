@@ -14,13 +14,9 @@ pub fn exerciseWorkbench(app: *Workbench, options: Options, original_theme: ui.T
     if (window.pixmap == null) return error.WorkbenchFrameMissing;
     if (window.ctx.regions.items.len != 1) return error.WorkbenchFrameMissing;
     var vertical = false;
-    var horizontal = false;
-    for (window.ctx.hits.items) |hit| {
-        vertical = vertical or hit.cursor == .resize_ew;
-        horizontal = horizontal or hit.cursor == .resize_ns;
-    }
-    if (!vertical or !horizontal) return error.WorkbenchSplitterMissing;
-    // Exercise the release view without opening a user window or starting a terminal.
+    for (window.ctx.hits.items) |hit| vertical = vertical or hit.cursor == .resize_ew;
+    if (!vertical) return error.WorkbenchSplitterMissing;
+    if (options.capture == null) try checkTerminal(app);
     window.ctx.input.pushKey(.{ .key = .f10 });
     window.frame();
     if (!app.shell.menu.open or window.ctx.focus == 0) return error.WorkbenchMenuMissing;
@@ -129,6 +125,38 @@ pub fn exerciseWorkbench(app: *Workbench, options: Options, original_theme: ui.T
             window.frame();
         }
     }
+}
+
+fn checkTerminal(app: *Workbench) !void {
+    const window = app.window;
+    const pane = app.shell.terminal.?;
+    if (app.terminal != null or app.shell.bottom.open) return error.TerminalStartedTooEarly;
+    const toggle = app.shell.locale.text(.terminal);
+    try clickWindow(window, toggle);
+    const session = app.terminal orelse return error.TerminalDidNotStart;
+    window.frame();
+    const field = app.shell.locale.text(.run_command);
+    for (window.ctx.nodes.items) |node| {
+        if (node.id == window.ctx.focus and std.mem.eql(u8, node.name orelse "", field)) break;
+    } else return error.TerminalNotFocused;
+
+    window.ctx.input.pushText("for %i in (zigui-terminal) do @echo %i-ready");
+    window.frame();
+    window.ctx.input.pushKey(.{ .key = .enter });
+    window.frame();
+    const deadline = std.Io.Timestamp.now(app.io, .awake).nanoseconds + 7 * std.time.ns_per_s;
+    while (std.mem.find(u8, pane.text, "zigui-terminal-ready") == null) {
+        if (std.Io.Timestamp.now(app.io, .awake).nanoseconds >= deadline)
+            return error.TerminalSmokeTimedOut;
+        try app.io.sleep(.fromMilliseconds(10), .awake);
+        window.frame();
+    }
+    try clickWindow(window, toggle);
+    if (app.shell.bottom.open or app.terminal != session) return error.TerminalDidNotHide;
+    try clickWindow(window, toggle);
+    if (!app.shell.bottom.open or app.terminal != session or pane.status != .running or
+        std.mem.find(u8, pane.text, "zigui-terminal-ready") == null) return error.TerminalNotReused;
+    try clickWindow(window, toggle);
 }
 
 fn checkSettingsWindow(app: *Workbench) !void {

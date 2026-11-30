@@ -72,7 +72,7 @@ pub const Shell = struct {
         s.left.active = .conversations;
         s.active_tab = .chat;
         s.workspace_open = false;
-        s.bottom = .{ .extent = default_terminal_extent };
+        s.bottom = .{ .open = false, .extent = default_terminal_extent };
     }
 
     /// Reveals the document tab after a file selection.
@@ -249,11 +249,20 @@ pub const Shell = struct {
         }
     }
 
+    /// Opens the dock and starts its first session, or hides it without stopping the shell.
     pub fn toggleTerminal(s: *Shell, c: *ui.Context) void {
         if (s.center.zoomed) {
             s.center.zoomed = false;
             s.bottom.open = true;
         } else s.bottom.open = !s.bottom.open;
+        if (s.terminal) |terminal| {
+            terminal.focus_input = s.bottom.open;
+            if (s.bottom.open) {
+                if (terminal.status == .idle) terminal.status = .starting;
+            } else {
+                s.focus_request = .center;
+            }
+        }
         c.changed = true;
     }
 

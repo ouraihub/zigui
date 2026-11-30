@@ -4,11 +4,11 @@ const ui = @import("zigui_ui");
 const Locale = @import("autocode_i18n").Locale;
 
 pub const TerminalPane = struct {
-    pub const Status = enum { idle, failed, running, exited };
+    pub const Status = enum { idle, starting, failed, running, exited };
     status: Status = .idle,
     text: []const u8 = "",
     command: ui.EditBuffer,
-    start_requested: bool = false,
+    focus_input: bool = false,
     command_requested: bool = false,
     send_failed: bool = false,
 
@@ -66,21 +66,30 @@ pub const TerminalPane = struct {
             defer inputs.end();
             if (self.send_failed) ui.text(c, locale.text(.terminal_send_failed), .{ .color = th.muted });
             const label = locale.text(.terminal_input);
-            if (ui.textField(c, locale.text(.run_command), &self.command, .{
+            const input = ui.textField(c, locale.text(.run_command), &self.command, .{
                 .key = "terminal-command",
                 .placeholder = label,
-            }).submitted and self.command.text().len != 0) {
-                self.command_requested = true;
+            });
+            if (self.focus_input and !hidden) {
+                self.focus_input = false;
+                c.setFocus(input.id);
             }
+            if (input.submitted and self.command.text().len != 0) self.command_requested = true;
         } else {
             const actions = ui.div(c).wFull().p(th.controls.gap).itemsStart().gap(th.controls.inset);
             defer actions.end();
-            if (self.status != .idle) ui.text(c, locale.text(if (self.status == .failed)
-                .terminal_start_failed
-            else
-                .terminal_closed), .{ .color = th.muted, .wrap = true });
-            if (ui.button(c, locale.text(.start_terminal), .{ .key = "start" }).clicked) {
-                self.start_requested = true;
+            const message: @import("autocode_i18n").Message = switch (self.status) {
+                .idle, .starting => .terminal_starting,
+                .failed => .terminal_start_failed,
+                .exited => .terminal_closed,
+                .running => unreachable,
+            };
+            ui.text(c, locale.text(message), .{ .color = th.muted, .wrap = true });
+            if ((self.status == .failed or self.status == .exited) and
+                ui.button(c, locale.text(.restart_terminal), .{ .key = "start" }).clicked)
+            {
+                self.status = .starting;
+                self.focus_input = true;
             }
         }
         return hidden;

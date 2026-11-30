@@ -39,7 +39,7 @@ test "application menu takes keyboard focus and dispatches only the chosen comma
     try expectFocus(&tester, "Toggle terminal panel");
     tester.key(.enter, .{});
     try t.expect(!tester.has("Toggle terminal panel"));
-    try t.expect(!tester.has("Terminal panel"));
+    try tester.expectText("Starting terminal…");
     try expectFocus(&tester, "Write a message…");
     const composer = try tester.node("Write a message…");
     try t.expectEqualStrings("keep draft", composer.semantic.textbox.value.?);
