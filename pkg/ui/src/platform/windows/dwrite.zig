@@ -303,6 +303,7 @@ pub const DirectWriteText = struct {
         defer if (family != null) fmt.release();
         const l = try d.factory.createTextLayout(units, fmt, max_w, unbounded);
         errdefer l.release();
+        if (style.tab_stop > 0 and std.mem.indexOfScalar(u16, units, '\t') != null) try l.setIncrementalTabStop(style.tab_stop);
         if (!style.wrap or max_w >= unbounded) try l.setWordWrapping(api.word_wrapping_no_wrap);
         if (style.font.fallbacks.len != 0) try d.applyFallback(l, collection.?, style.font.fallbacks);
         if (style.font.features.len != 0) {

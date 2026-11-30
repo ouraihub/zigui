@@ -44,6 +44,7 @@ pub fn runFrame(c: *Context, view: context.View) void {
         c.input.clearEvents();
         c.clicked = 0;
         c.completion_target = 0;
+        c.tab_target = 0;
         c.released_active = 0;
         if (!c.changed) break;
         if (builds == max_builds) {
@@ -68,6 +69,7 @@ fn build(c: *Context, view: context.View) void {
     c.frame_after_ms = null;
     c.ime_caret = null;
     c.keyboard_owner = 0;
+    c.tab_owner = 0;
     c.meta_owner = 0;
     c.completion_owner = 0;
     c.completion_anchor = null;
@@ -120,9 +122,10 @@ fn answerInput(c: *Context) void {
         c.completion_target = c.focus;
     c.keyboard_target = if (c.focus == c.keyboard_owner and
         std.mem.indexOfScalar(types.Id, c.focus_order.items, c.focus) != null) c.focus else 0;
+    c.tab_target = if (c.focus == c.tab_owner) c.focus else 0;
     for (in.keys()) |e| switch (e.key) {
-        .tab => if (in.preedit == null and in.ime_commit == null and !e.mods.alt and
-            (if (c.keyboard_target != 0) e.mods.ctrl else !e.mods.ctrl and
+        .tab => if (in.preedit == null and in.ime_commit == null and !e.mods.alt and !e.mods.super and
+            (if (c.keyboard_target != 0 or (c.focus != 0 and c.focus == c.tab_target)) e.mods.ctrl else !e.mods.ctrl and
                 !(c.focus == c.completion_target and c.completion_target != 0 and
                     e.mods == input_mod.Mods{}))) moveFocus(c, e.mods.shift),
         .enter, .space => if (e.mods == input_mod.Mods{} and c.focus != 0 and

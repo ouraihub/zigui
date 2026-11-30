@@ -37,14 +37,15 @@ pub const Cache = struct {
         const len_size = @sizeOf(usize);
         var extra: usize = if (custom) 3 * len_size + family.len + features.len * 8 else 0;
         for (fallbacks) |name| extra += len_size + name.len;
-        const k = try scratch.alloc(u8, 12 + extra + str.len);
+        const k = try scratch.alloc(u8, 16 + extra + str.len);
         k[0] = @backingInt(kind);
         k[1] = @as(u8, @intFromBool(style.mono)) | @as(u8, @intFromBool(style.wrap)) << 1 |
             @as(u8, @intFromBool(custom)) << 2 | @as(u8, @backingInt(coverage)) << 3;
         std.mem.writeInt(u16, k[2..4], @backingInt(style.weight), .little);
         std.mem.writeInt(u32, k[4..8], @bitCast(style.size), .little);
         std.mem.writeInt(u32, k[8..12], param, .little);
-        var offset: usize = 12;
+        std.mem.writeInt(u32, k[12..16], @bitCast(style.tab_stop), .little);
+        var offset: usize = 16;
         if (custom) {
             // Length prefixes keep the primary, ordered list, features and text unambiguous.
             appendName(k, &offset, family);

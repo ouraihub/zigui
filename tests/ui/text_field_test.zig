@@ -289,3 +289,84 @@ test "editor appearance paints, schedules motion and preserves logical caret" {
     t.frame(view);
     try testing.expectEqual(@as(ui.Id, 0), t.ctx.pointer_hidden_owner);
 }
+
+test "code field inserts tab stops, indents new lines and leaves focus with Ctrl Tab" {
+    var sibling = ui.EditBuffer.init(testing.allocator);
+    defer sibling.deinit();
+    var scene: Scene = .{ .value = .init(testing.allocator), .sibling = &sibling, .options = .{ .rows = 4, .indent = .{ .tab_size = 2 } } };
+    defer scene.value.deinit();
+    var t = try ui.Tester.init(testing.allocator, .{});
+    defer t.deinit();
+    t.frame(ui.View.init(&scene, Scene.draw));
+    t.key(.tab, .{});
+    t.key(.tab, .{});
+    t.typeText("a");
+    t.key(.tab, .{});
+    t.typeText("{");
+    t.key(.enter, .{});
+    try testing.expectEqualStrings("a {\n  ", scene.value.text());
+    t.key(.tab, extending);
+    try testing.expectEqualStrings("a {\n", scene.value.text());
+    t.key(.z, ctrl);
+    try testing.expectEqualStrings("a {\n  ", scene.value.text());
+    scene.options.indent.?.hard_tabs = true;
+    t.key(.tab, .{});
+    try testing.expectEqualStrings("a {\n  \t", scene.value.text());
+    t.key(.tab, ctrl);
+    t.typeText("other");
+    try testing.expectEqualStrings("other", sibling.text());
+}
+
+test "a bounded column setting changes visual navigation without changing document bytes" {
+    var scene: Scene = .{ .value = .init(testing.allocator), .options = .{ .rows = 4, .wrap = true, .wrap_column = 4 } };
+    defer scene.value.deinit();
+    try scene.value.setText("0123456789");
+    var t = try ui.Tester.init(testing.allocator, .{});
+    defer t.deinit();
+    t.frame(ui.View.init(&scene, Scene.draw));
+    t.key(.tab, .{});
+    const bottom = t.ctx.ime_caret.?.rect.y;
+    t.key(.up, .{});
+    try testing.expect(t.ctx.ime_caret.?.rect.y < bottom);
+    try testing.expectEqualStrings("0123456789", scene.value.text());
+}
+
+test "code field surrounds selection, skips its closer and continues line comments" {
+    var scene: Scene = .{ .value = .init(testing.allocator), .options = .{
+        .rows = 4,
+        .indent = .{ .line_comment_prefix = "// " },
+        .auto_close_brackets = true,
+        .auto_surround = true,
+        .middle_click_paste = true,
+    } };
+    defer scene.value.deinit();
+    var t = try ui.Tester.init(testing.allocator, .{});
+    defer t.deinit();
+    const view = ui.View.init(&scene, Scene.draw);
+    t.frame(view);
+    t.key(.tab, .{});
+    t.typeText("one");
+    t.key(.a, ctrl);
+    t.typeText("[");
+    try testing.expectEqualStrings("[one]", scene.value.text());
+    t.key(.z, ctrl);
+    try testing.expectEqualStrings("one", scene.value.text());
+    t.key(.end, .{});
+    t.typeText("(");
+    t.typeText("x");
+    t.typeText(")");
+    try testing.expectEqualStrings("one(x)", scene.value.text());
+    t.typeText("[");
+    t.key(.backspace, .{});
+    try testing.expectEqualStrings("one(x)", scene.value.text());
+    try scene.value.setText("  // note");
+    t.frame(view);
+    t.key(.enter, .{});
+    try testing.expectEqualStrings("  // note\n  // ", scene.value.text());
+    try testing.expect(t.ctx.clipboard.?.write("pasted "));
+    const r = try t.find("Field");
+    t.moveTo(.{ .x = r.x + 1, .y = r.y + 1 });
+    t.ctx.input.secondary_pressed = .middle;
+    t.frame(view);
+    try testing.expectEqualStrings("pasted   // note\n  // ", scene.value.text());
+}

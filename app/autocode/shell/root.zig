@@ -187,6 +187,8 @@ pub const Shell = struct {
 
     /// Draws the workspace. Dock preferences are retained across resize and hide/show.
     pub fn view(s: *Shell, c: *ui.Context) void {
+        s.workspace.edit_field_id = 0;
+        s.workspace.edit_composing = false;
         const th = c.theme;
         const m = th.controls;
         if (s.security.prompt.open and (!s.preferences.detached or s.security.prompt.kind != .blanket) and
@@ -241,6 +243,7 @@ pub const Shell = struct {
         s.security.status(c, s.locale);
         if (s.security.mode == .trusted or s.security.mode == .blanket)
             c.frame_after_ms = @min(c.frame_after_ms orelse 1000, 1000);
+        if (s.workspace.autosave_wait) |delay| c.frame_after_ms = @min(c.frame_after_ms orelse delay, delay);
         if (s.terminal != null) {
             ui.spacer(c);
             if (ui.iconButton(c, "status-terminal", s.locale.text(.terminal), .terminal, .{

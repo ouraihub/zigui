@@ -8,10 +8,14 @@ const editor = @import("edit_buffer.zig");
 const visual = @import("text_field_visual.zig");
 const grapheme = @import("editor_grapheme.zig");
 const Cursors = @import("editor_cursors.zig").Cursors;
-const Cursor = @import("editor_cursors.zig").Cursor;
+const motion = @import("text_field_motion.zig");
+const indentation = @import("text_field_indent.zig");
+const pairs = @import("text_field_pairs.zig");
+const Geometry = motion.Geometry;
 
 pub const Options = struct {
     pub const Appearance = @import("editor_appearance.zig").Appearance;
+    pub const Indent = indentation.Indent;
     pub const max_cursors = editor.max_cursors;
 
     /// Stable structural identity. Defaults to `label` for static fields.
@@ -23,6 +27,16 @@ pub const Options = struct {
     max_rows: ?u16 = null,
     /// Wrap visual lines to the actual field width; single-line and password fields ignore it.
     wrap: bool = false,
+    /// Limit soft wrapping to this many columns, even in a wider field.
+    wrap_column: ?u16 = null,
+    /// Enables code-style Tab, Enter, paste, bracket completion, and comments in a multiline field.
+    indent: ?Indent = null,
+    /// Language-aware bracket insertion and selection surrounding.
+    auto_close_brackets: bool = false,
+    auto_surround: bool = false,
+    always_treat_brackets_as_autoclosed: bool = false,
+    /// Paste clipboard text at the middle-button hit position.
+    middle_click_paste: bool = false,
     submit: Submit = .standard,
     password: bool = false,
     /// Hint shown only when the committed and composing values are both empty.
@@ -74,6 +88,7 @@ const State = struct {
     drag: bool = false,
     preedit_signature: ?u64 = null,
     motion: visual.Motion = .{},
+    paired_at: ?usize = null,
 };
 
 /// Builds an editable field. `label` is its accessible name, not its identity or value.
@@ -88,12 +103,16 @@ pub fn textField(c: *Context, label: []const u8, value: *editor.EditBuffer, opts
     const m = c.theme.controls;
     const appearance: Options.Appearance = if (multiline and !opts.read_only) opts.appearance else .{};
     const multi = appearance.multi_cursor_modifier != null;
-    const metrics: visual.Metrics = .{ .text = c.text, .style = c.theme.textStyle(.{
+    var metrics: visual.Metrics = .{ .text = c.text, .style = c.theme.textStyle(.{
         .size = opts.font_size,
         .mono = opts.mono,
         .font = opts.font,
         .weight = opts.font_weight,
     }), .line_height = opts.line_height, .clusters = multiline };
+    const advance = if (opts.indent != null or opts.wrap_column != null) metrics.width(" ", false) else 0;
+    if (multiline) if (opts.indent) |prefs| {
+        metrics.style.tab_stop = advance * @as(f32, @floatFromInt(@max(1, prefs.tab_size)));
+    };
     const pad = opts.padding orelse m.gap;
     const line_height = metrics.lineHeight();
     c.key(opts.key orelse label);
@@ -101,11 +120,17 @@ pub fn textField(c: *Context, label: []const u8, value: *editor.EditBuffer, opts
     if (!opts.inset) _ = field.bg(opts.background orelse c.theme.surface);
     defer field.end();
     const hit = field.interact(.{ .name = label, .cursor = if (opts.read_only) .arrow else .text, .focusable = !opts.read_only });
+    const middle_paste = multiline and !opts.read_only and opts.middle_click_paste and
+        c.input.secondary_pressed == .middle and c.hot == hit.id and c.input.preedit == null and c.input.ime_commit == null;
+    if (middle_paste) c.setFocus(hit.id);
+    const focused = hit.focused or middle_paste;
+    if (multiline and !opts.read_only and opts.indent != null and focused) c.tab_owner = hit.id;
     const s = c.useState(State, hit.id);
     const before = value.revision;
     if (s.revision != before) {
         s.cursors.reset(value.text().len);
         s.drag = false;
+        s.paired_at = null;
     }
     if (multiline and !s.multiline) {
         const cur = s.cursors.primary();
@@ -117,13 +142,14 @@ pub fn textField(c: *Context, label: []const u8, value: *editor.EditBuffer, opts
     const signature = if (marked != null and appearance.hide_mouse != .never) std.hash.Wyhash.hash(marked.?.caret, marked.?.text) else null;
     if (signature != null and signature != s.preedit_signature and !c.input.pointer_down) c.pointer_hidden_owner = hit.id;
     s.preedit_signature = signature;
-    if (!hit.focused or !multi or marked != null or c.input.ime_commit != null) s.cursors.len = 1;
+    if (!focused or !multi or marked != null or c.input.ime_commit != null) s.cursors.len = 1;
     const primary = s.cursors.primary();
     const previous = primary.*;
     var reply: Response = .{ .id = hit.id, .composing = marked != null or c.input.ime_commit != null };
     const rect = c.rectOf(hit.id) orelse types.Rect{ .w = c.size.w };
     const width = @max(0, rect.w - 2 * pad);
-    const wrap_width = @max(0, width - m.stroke);
+    const inner_width = @max(0, width - m.stroke);
+    const wrap_width = if (opts.wrap_column) |col| @min(inner_width, advance * @as(f32, @floatFromInt(col))) else inner_width;
     if (wrap) c.node(field.index).built_width = rect.w;
     var lines: ?visual.Lines = null;
     var mapped_revision = before;
@@ -141,11 +167,11 @@ pub fn textField(c: *Context, label: []const u8, value: *editor.EditBuffer, opts
             };
         }
     }
-    if (hit.focused and !opts.read_only) {
+    if (focused and !opts.read_only) {
         if (marked == null and s.revision == before and
             c.input.ime_commit == null and
-            (c.input.pressed or c.input.released or c.input.pointer_down) and
-            (c.active == hit.id or c.released_active == hit.id))
+            ((c.input.pressed or c.input.released or c.input.pointer_down) and
+                (c.active == hit.id or c.released_active == hit.id) or middle_paste))
         {
             const map = visual.Lines.init(c, metrics, value.text(), multiline, wrap, wrap_width);
             lines = map;
@@ -153,6 +179,14 @@ pub fn textField(c: *Context, label: []const u8, value: *editor.EditBuffer, opts
             const y = @max(0, p.y - rect.y - pad + s.scroll.y);
             const row: usize = @intFromFloat(@min(@floor(y / line_height), @as(f32, @floatFromInt(map.rows.len - 1))));
             const caret = map.hit(metrics, row, p.x - rect.x - pad + s.scroll.x, opts.password);
+            if (middle_paste) {
+                s.cursors.reset(caret.at);
+                s.drag = false;
+                s.paired_at = null;
+                pasteClipboard(c, value, &s.cursors, opts.indent, multiline) catch |err| {
+                    reply.failure = err;
+                };
+            }
             if (c.input.pressed) {
                 s.drag = !addCursor(appearance.multi_cursor_modifier, c.input.pointer_mods);
                 if (s.drag) s.cursors.reset(caret.at) else s.cursors.toggle(caret);
@@ -251,23 +285,6 @@ pub fn replaceCompletion(c: *Context, field: Response, value: *editor.EditBuffer
     c.changed = true;
 }
 
-const Geometry = struct {
-    metrics: visual.Metrics,
-    width: f32,
-    multiline: bool,
-    wrap: bool,
-    revision: *u64,
-    lines: *?visual.Lines,
-
-    fn map(g: Geometry, c: *Context, value: *const editor.EditBuffer) visual.Lines {
-        if (g.lines.* == null or g.revision.* != value.revision) {
-            g.lines.* = visual.Lines.init(c, g.metrics, value.text(), g.multiline, g.wrap, g.width);
-            g.revision.* = value.revision;
-        }
-        return g.lines.*.?;
-    }
-};
-
 fn addCursor(modifier: ?Options.Appearance.MultiCursor, mods: input.Mods) bool {
     return switch (modifier orelse return false) {
         .alt => mods == (input.Mods{ .alt = true }),
@@ -285,10 +302,24 @@ fn edit(
     reply: *Response,
 ) editor.Error!void {
     const multiline = geometry.multiline;
+    const indent = if (multiline) opts.indent else null;
     const ime_commit = c.input.ime_commit != null;
     if (c.input.text().len > 0 and (!reply.composing or ime_commit)) {
         if (appearance.hide_mouse != .never and !c.input.pointer_down) c.pointer_hidden_owner = reply.id;
-        try insert(c, value, s, c.input.text(), multiline);
+        const src = try normalize(c, c.input.text(), multiline);
+        if (src.len != 0) {
+            const paired = multiline and !ime_commit and src.len == 1 and
+                (opts.auto_close_brackets or opts.auto_surround or opts.always_treat_brackets_as_autoclosed) and
+                try pairs.typeByte(c.alloc(), value, &s.cursors, src, .{
+                    .close = opts.auto_close_brackets,
+                    .surround = opts.auto_surround,
+                    .skip_existing = opts.always_treat_brackets_as_autoclosed,
+                }, &s.paired_at);
+            if (!paired) {
+                try replaceSelections(value, &s.cursors, src, multiline);
+                s.paired_at = null;
+            }
+        }
     }
     if (reply.composing) return;
     const password = opts.password;
@@ -313,6 +344,10 @@ fn edit(
         const text = value.text();
         const cursors = &s.cursors;
         var action = true;
+        const revision = value.revision;
+        defer if (revision != value.revision) {
+            s.paired_at = null;
+        };
         switch (event.key) {
             .enter => {
                 if (opts.report_navigation and mods != (input.Mods{})) continue;
@@ -321,14 +356,22 @@ fn edit(
                     .modifier_enter => (mods.ctrl and !mods.shift) or !multiline,
                     .enter => !mods.shift or !multiline,
                 };
-                if (submit) reply.submitted = true else try replaceSelections(value, cursors, "\n", multiline);
+                if (submit) reply.submitted = true else if (indent) |prefs|
+                    try indentation.apply(c.alloc(), value, cursors, prefs, .enter)
+                else
+                    try replaceSelections(value, cursors, "\n", multiline);
+            },
+            .tab => {
+                if (mods.ctrl or c.tab_target != reply.id) continue;
+                const prefs = indent orelse continue;
+                try indentation.apply(c.alloc(), value, cursors, prefs, if (mods.shift) .outdent else .tab);
             },
             .left, .right, .home, .end, .up, .down => {
                 if (!multiline and (event.key == .up or event.key == .down)) {
                     if (opts.report_navigation and mods == (input.Mods{})) reply.navigation = if (event.key == .up) .up else .down;
                     continue;
                 }
-                for (cursors.slice()) |*cur| move(cur, event, text, c, value, geometry);
+                for (cursors.slice()) |*cur| motion.move(cur, event, text, c, value, geometry);
                 cursors.coalesce();
             },
             .backspace, .delete => {
@@ -337,8 +380,12 @@ fn edit(
                 for (cursors.slice(), 0..) |cur, i| {
                     ranges[i] = cur.range();
                     if (ranges[i].start == ranges[i].end) {
-                        const at = if (mods.ctrl) word(text, cur.caret, left, multiline) else step(text, cur.caret, left, multiline);
-                        if (left) ranges[i].start = at else ranges[i].end = at;
+                        const at = if (mods.ctrl) motion.word(text, cur.caret, left, multiline) else motion.step(text, cur.caret, left, multiline);
+                        if (left) {
+                            ranges[i].start = at;
+                            if (!mods.ctrl and multiline and pairs.pairAt(text, cur.caret) and
+                                (opts.always_treat_brackets_as_autoclosed or (i == 0 and s.paired_at == cur.caret))) ranges[i].end += 1;
+                        } else ranges[i].end = at;
                     }
                 }
                 try cursors.replace(value, ranges[0..cursors.len], "", multiline);
@@ -373,7 +420,7 @@ fn edit(
             },
             .v => {
                 if (!mods.ctrl) continue;
-                if (c.clipboard) |clip| if (clip.read(c.alloc())) |p| try insert(c, value, s, p, multiline);
+                try pasteClipboard(c, value, cursors, indent, multiline);
             },
             .z => {
                 if (!mods.ctrl or mods.shift) continue;
@@ -396,46 +443,6 @@ fn edit(
     }
 }
 
-fn move(cur: *Cursor, event: input.KeyEvent, text: []const u8, c: *Context, value: *const editor.EditBuffer, geometry: Geometry) void {
-    const mods = event.mods;
-    const key = event.key;
-    if (key != .up and key != .down) cur.preferred_x = null;
-    switch (key) {
-        .left, .right => {
-            const range = cur.range();
-            const left = key == .left;
-            const dest = if (!mods.shift and range.start != range.end)
-                (if (left) range.start else range.end)
-            else if (mods.ctrl)
-                word(text, cur.caret, left, geometry.multiline)
-            else
-                step(text, cur.caret, left, geometry.multiline);
-            cur.move(dest, mods.shift);
-        },
-        .home, .end => {
-            const home = key == .home;
-            const map = geometry.map(c, value);
-            const row = map.index(cur.caret, cur.upstream);
-            const line = map.range(row);
-            const dest = if (home) (if (mods.ctrl) 0 else line.start) else (if (mods.ctrl) text.len else line.end);
-            cur.move(dest, mods.shift);
-            cur.upstream = !home and !mods.ctrl and row + 1 < map.rows.len and dest == map.rows[row + 1].start;
-        },
-        .up, .down => {
-            const map = geometry.map(c, value);
-            const row = map.index(cur.caret, cur.upstream);
-            const line = map.range(row);
-            const x = cur.preferred_x orelse geometry.metrics.width(text[line.start..@min(cur.caret, line.end)], false);
-            cur.preferred_x = x;
-            if (key == .up and row == 0 or key == .down and row + 1 == map.rows.len) return;
-            const caret = map.hit(geometry.metrics, if (key == .up) row - 1 else row + 1, x, false);
-            cur.move(caret.at, mods.shift);
-            cur.upstream = caret.upstream;
-        },
-        else => unreachable,
-    }
-}
-
 fn copyValue(c: *Context, value: []const u8) []const u8 {
     return c.alloc().dupe(u8, value) catch @import("context.zig").oom();
 }
@@ -446,15 +453,12 @@ fn replaceSelections(value: *editor.EditBuffer, cursors: *Cursors, text: []const
     try cursors.replace(value, ranges[0..cursors.len], text, multi);
 }
 
-fn insert(
-    c: *Context,
-    value: *editor.EditBuffer,
-    s: *State,
-    text: []const u8,
-    multi: bool,
-) editor.Error!void {
-    const src = try normalize(c, text, multi);
-    if (src.len != 0) try replaceSelections(value, &s.cursors, src, multi);
+fn pasteClipboard(c: *Context, value: *editor.EditBuffer, cursors: *Cursors, indent: ?Options.Indent, multiline: bool) editor.Error!void {
+    const clipboard = c.clipboard orelse return;
+    const raw = clipboard.read(c.alloc()) orelse return;
+    const src = try normalize(c, raw, multiline);
+    if (src.len == 0) return;
+    if (indent) |prefs| try indentation.apply(c.alloc(), value, cursors, prefs, .{ .paste = src }) else try replaceSelections(value, cursors, src, multiline);
 }
 
 fn normalize(c: *Context, text: []const u8, multi: bool) error{OutOfMemory}![]const u8 {
@@ -467,38 +471,4 @@ fn normalize(c: *Context, text: []const u8, multi: bool) error{OutOfMemory}![]co
         len += 1;
     }
     return out[0..len];
-}
-
-const WordClass = enum { whitespace, word, punctuation, non_ascii };
-
-fn class(ch: u8) WordClass {
-    if (std.ascii.isWhitespace(ch)) return .whitespace;
-    if (std.ascii.isAlphanumeric(ch) or ch == '_') return .word;
-    return if (ch < 0x80) .punctuation else .non_ascii;
-}
-
-fn step(text: []const u8, at: usize, left: bool, clusters: bool) usize {
-    if (clusters) return if (left) grapheme.prev(text, at) else grapheme.next(text, at);
-    return if (left) visual.prev(text, at) else visual.next(text, at);
-}
-
-fn word(text: []const u8, caret: usize, left: bool, clusters: bool) usize {
-    var i = caret;
-    if (left) {
-        while (i > 0 and class(text[step(text, i, true, clusters)]) == .whitespace) i = step(text, i, true, clusters);
-        if (i == 0) return 0;
-        i = step(text, i, true, clusters);
-        const kind = class(text[i]);
-        if (kind != .non_ascii) while (i > 0 and class(text[step(text, i, true, clusters)]) == kind) {
-            i = step(text, i, true, clusters);
-        };
-    } else if (i < text.len) {
-        const kind = class(text[i]);
-        if (kind != .whitespace) i = step(text, i, false, clusters);
-        if (kind != .non_ascii) while (i < text.len and class(text[i]) == kind) {
-            i = step(text, i, false, clusters);
-        };
-        while (i < text.len and class(text[i]) == .whitespace) i = step(text, i, false, clusters);
-    }
-    return i;
 }

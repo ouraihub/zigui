@@ -34,6 +34,8 @@ pub const TextStyle = struct {
     weight: Weight = .regular,
     mono: bool = false,
     font: Font = .{},
+    /// Increment between tab stops in logical points; zero uses the backend default.
+    tab_stop: f32 = 0,
     /// Break lines to fit the box's inner width.
     wrap: bool = false,
     /// One line cut to the box's inner width, ending in "…". Ignored when `wrap` is set.

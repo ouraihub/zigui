@@ -42,6 +42,9 @@ pub const Workspace = struct {
     edit_read_only: bool = false,
     edit_generation: usize = 0,
     edit_focus: bool = false,
+    edit_field_id: ui.Id = 0,
+    edit_composing: bool = false,
+    autosave_wait: ?u32 = null,
     confirm_discard: bool = false,
     masked: bool = false,
     drafts: []const []const u8 = &.{},
@@ -71,6 +74,7 @@ pub const Workspace = struct {
     navigation: ?Target = null,
     font_size: f32 = 15,
     editor_appearance: ?settings.EditorAppearance = null,
+    editor_settings: settings.editor.Settings = .{},
     buffer_typeface: ?settings.Typeface = null,
     markdown_typeface: ?settings.Typeface = null,
     markdown_code_font: ui.text_system.Font = .{},
@@ -97,6 +101,7 @@ pub const Workspace = struct {
     pub fn clearProject(self: *Workspace, allocator: std.mem.Allocator) void {
         const font_size = self.font_size;
         const editor_appearance = self.editor_appearance;
+        const editor_settings = self.editor_settings;
         const buffer_typeface = self.buffer_typeface;
         const markdown_typeface = self.markdown_typeface;
         const markdown_code_font = self.markdown_code_font;
@@ -107,6 +112,7 @@ pub const Workspace = struct {
         self.* = .{
             .font_size = font_size,
             .editor_appearance = editor_appearance,
+            .editor_settings = editor_settings,
             .buffer_typeface = buffer_typeface,
             .markdown_typeface = markdown_typeface,
             .markdown_code_font = markdown_code_font,
@@ -323,47 +329,19 @@ pub const Workspace = struct {
             const field = ui.div(c).wFull();
             defer field.end();
             const rows: u16 = @intFromFloat(std.math.clamp(@floor((height - reserved - 2 * c.theme.controls.gap) / row_h), 2, 120));
-            const appearance: ui.TextFieldOptions.Appearance = if (self.editor_appearance) |prefs| .{
-                .multi_cursor_modifier = switch (prefs.multi_cursor_modifier) {
-                    .alt => .alt,
-                    .ctrl_or_cmd => .ctrl_or_cmd,
-                },
-                .cursor_blink = prefs.cursor_blink,
-                .cursor_animation = prefs.cursor_animation,
-                .cursor_shape = switch (prefs.cursor_shape) {
-                    .bar => .bar,
-                    .block => .block,
-                    .underline => .underline,
-                    .hollow => .hollow,
-                },
-                .hide_mouse = switch (prefs.hide_mouse) {
-                    .never => .never,
-                    .on_typing => .on_typing,
-                    .on_typing_and_action => .on_typing_and_action,
-                },
-                .reduce_motion = prefs.reduce_motion,
-                .current_line_highlight = switch (prefs.current_line_highlight) {
-                    .none => .none,
-                    .gutter => .gutter,
-                    .line => .line,
-                    .all => .all,
-                },
-                .selection_highlight = prefs.selection_highlight,
-                .rounded_selection = prefs.rounded_selection,
-                .minimum_contrast_for_highlights = prefs.minimum_contrast_for_highlights,
-                .show_wrap_guides = prefs.show_wrap_guides,
-                .wrap_guides = prefs.wrap_guides,
-            } else .{};
-            const reply = ui.textField(c, translated(lang, "文档编辑器", "Document editor"), edit, .{
+            var field_options: ui.TextFieldOptions = .{
                 .rows = rows,
                 .mono = true,
                 .font = face.font,
                 .font_size = face.size,
                 .font_weight = face.weight,
                 .line_height = if (self.buffer_typeface) |projected| projected.line_height else null,
-                .appearance = appearance,
                 .read_only = self.edit_read_only,
-            });
+            };
+            @import("editor_options.zig").project(c.alloc(), &field_options, self.editor_appearance, &self.editor_settings, self.language_name);
+            const reply = ui.textField(c, translated(lang, "文档编辑器", "Document editor"), edit, field_options);
+            self.edit_field_id = reply.id;
+            self.edit_composing = reply.composing;
             if (reply.id == c.focus and !reply.composing and !self.edit_read_only) for (c.input.keys()) |event| {
                 if (event.key == .s and event.mods == (ui.input.Mods{ .ctrl = true }) and (self.edit_dirty or reply.changed)) self.edit_action = .save;
             };
@@ -657,6 +635,17 @@ test "Workspace projects the source typeface and fades only reported ranges" {
     try tester.click("Document editor");
     tester.typeText("ignored");
     try t.expectEqualStrings(line, edit.text());
+    var zig: settings.editor.Override = .{ .name = "Zig" };
+    zig.values[@backingInt(settings.editor.Id.tab_size)] = .{ .number = 2 };
+    zig.values[@backingInt(settings.editor.Id.hard_tabs)] = .{ .flag = true };
+    space.editor_settings.languages = &.{zig};
+    space.language_name = "Zig";
+    space.edit_read_only = false;
+    tester.frame(view);
+    try tester.click("Document editor");
+    tester.key(.end, .{ .ctrl = true });
+    tester.key(.tab, .{});
+    try t.expectEqualStrings(line ++ "\t", edit.text());
     space.clearProject(t.allocator);
     try t.expectEqualDeep(face, space.buffer_typeface.?);
 }

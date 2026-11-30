@@ -47,7 +47,13 @@ pub fn field(id: Id) *const Field {
 
 /// Settings with a native runtime in this build. The page shows the others as not yet
 /// supported (still editable in settings.json) instead of implying they take effect.
-pub const available: std.EnumSet(Id) = .initMany(&.{});
+pub const available: std.EnumSet(Id) = .initMany(&.{
+    .tab_size,           .hard_tabs,                          .auto_indent,                         .auto_indent_on_paste,
+    .soft_wrap,          .preferred_line_length,              .show_wrap_guides,                    .autosave,
+    .autosave_delay,     .remove_trailing_whitespace_on_save, .ensure_final_newline_on_save,        .line_ending,
+    .use_autoclose,      .use_auto_surround,                  .always_treat_brackets_as_autoclosed, .extend_comment_on_newline,
+    .middle_click_paste,
+});
 
 /// A null value clears the setting at its scope so it inherits again.
 pub const Change = struct { id: Id, language: ?[]const u8 = null, value: ?Value };

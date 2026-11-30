@@ -156,7 +156,7 @@ pub fn read(gpa: Allocator, io: Io, root: []const u8, path: []const u8) !Snapsho
 /// A portable rename has no compare-and-swap operation: verify again after
 /// staging, immediately before rename. Uncooperative writers can still race
 /// that final syscall; even then a raced-in symlink's referent is never written.
-pub fn save(gpa: Allocator, io: Io, root: []const u8, path: []const u8, expected: Digest, identity: ?Version, bytes: []const u8) !void {
+pub fn save(gpa: Allocator, io: Io, root: []const u8, path: []const u8, expected: Digest, identity: ?Version, bytes: []const u8) !Version {
     if (!validText(bytes)) return error.InvalidUtf8;
     const name = basename(path);
     const dir = try parentDir(io, root, path);
@@ -173,6 +173,8 @@ pub fn save(gpa: Allocator, io: Io, root: []const u8, path: []const u8, expected
     try temp.file.writeStreamingAll(io, bytes);
     if (builtin.os.tag != .windows) try temp.file.setPermissions(io, baseline.version.permissions);
     try temp.file.sync(io);
+    // The temporary write handle does not necessarily grant FILE_READ_ATTRIBUTES.
+    const staged = try dir.statFile(io, &std.fmt.hex(temp.file_basename_hex), .{ .follow_symlinks = false });
 
     const current_dir = try parentDir(io, root, path);
     defer current_dir.close(io);
@@ -183,6 +185,11 @@ pub fn save(gpa: Allocator, io: Io, root: []const u8, path: []const u8, expected
     defer gpa.free(checked.bytes);
     if (!std.meta.eql(baseline.version, checked.version)) return error.Conflict;
     try temp.replace(io);
+    const installed = dir.statFile(io, name, .{ .follow_symlinks = false }) catch staged;
+    // Windows can finalize the write timestamp when the temporary handle closes.
+    // Only accept metadata from the file installed by this rename.
+    return .from(bytes, if (installed.kind == .file and installed.inode == staged.inode and
+        installed.size == staged.size) installed else staged);
 }
 
 /// Creates a new workspace file; never replaces an existing path or follows a link.
@@ -235,8 +242,9 @@ test "save refuses stale bytes and only replaces validated regular workspace fil
     }
     try tmp.dir.writeFile(io, .{ .sub_path = "edit.txt", .data = "external" });
     try t.expectError(error.Conflict, save(gpa, io, root, "edit.txt", original.version.hash, null, "draft"));
-    try save(gpa, io, root, "edit.txt", digest("external"), null, "\xef\xbb\xbfnew\r\n");
+    const written = try save(gpa, io, root, "edit.txt", digest("external"), null, "\xef\xbb\xbfnew\r\n");
     const saved = try read(gpa, io, root, "edit.txt");
     defer gpa.free(saved.bytes);
     try t.expectEqualStrings("\xef\xbb\xbfnew\r\n", saved.bytes);
+    try t.expectEqualDeep(saved.version, written);
 }

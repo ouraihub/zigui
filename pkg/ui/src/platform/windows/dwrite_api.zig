@@ -350,6 +350,10 @@ pub const Com = extern struct {
         try check(t.slot(5, *const fn (*Com, u32) callconv(.winapi) HRESULT)(t, mode));
     }
 
+    pub fn setIncrementalTabStop(t: *Com, distance: f32) Error!void {
+        try check(t.slot(8, *const fn (*Com, f32) callconv(.winapi) HRESULT)(t, distance));
+    }
+
     pub fn setLineSpacing(t: *Com, method: u32, spacing: f32, baseline: f32) Error!void {
         const F = *const fn (*Com, u32, f32, f32) callconv(.winapi) HRESULT;
         try check(t.slot(10, F)(t, method, spacing, baseline));

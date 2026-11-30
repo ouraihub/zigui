@@ -129,6 +129,18 @@ test "Latin, CJK and emoji measure wider than nothing, and CJK wider than Latin"
     try testing.expect(emoji > 8);
 }
 
+test "DirectWrite measures different tab stops without sharing cached widths" {
+    var d = try system();
+    defer d.deinit();
+    const t = d.system();
+    var style: ui.text_system.TextStyle = .{ .mono = true };
+    const space = t.width(" ", style);
+    style.tab_stop = 2 * space;
+    try testing.expectApproxEqAbs(3 * space, t.width("x\ty", style), 0.2);
+    style.tab_stop = 4 * space;
+    try testing.expectApproxEqAbs(5 * space, t.width("x\ty", style), 0.2);
+}
+
 test "wrapping breaks between words and between CJK characters, ranges in bytes" {
     var d = try system();
     defer d.deinit();

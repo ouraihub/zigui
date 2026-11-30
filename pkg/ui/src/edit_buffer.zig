@@ -3,6 +3,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 pub const Range = struct { start: usize, end: usize };
 pub const Error = Allocator.Error || error{ InvalidUtf8, InvalidRange, TooLarge };
+pub const Replacement = struct { range: Range, text: []const u8 };
 
 pub const max_cursors = 32;
 pub const Selections = struct {
@@ -19,7 +20,7 @@ pub const Selections = struct {
         return self.items[0..self.len];
     }
 };
-const Part = struct { before: Range, after: Range, removed_at: usize };
+const Part = struct { before: Range, after: Range, removed_at: usize, edit_index: usize };
 const Batch = struct { parts: []Part, selections: []Range };
 
 pub const EditBuffer = struct {
@@ -80,17 +81,29 @@ pub const EditBuffer = struct {
     /// Applies the same insertion at sorted, non-overlapping UTF-8 ranges as one edit.
     /// Neither insertion nor offsets may alias the buffer. The first selection is primary.
     pub fn replaceMany(self: *EditBuffer, ranges: []const Range, insert: []const u8, selections: []const Range) Error!void {
-        if (ranges.len == 0 or ranges.len > max_cursors or selections.len == 0 or selections.len > max_cursors)
-            return error.InvalidRange;
-        try self.checkInsert(insert);
+        if (ranges.len > max_cursors) return error.InvalidRange;
+        var edits: [max_cursors]Replacement = undefined;
+        for (ranges, edits[0..ranges.len]) |range, *item| item.* = .{ .range = range, .text = insert };
+        try self.replaceEach(edits[0..ranges.len], selections);
+    }
+
+    /// Applies sorted, disjoint replacements as one edit. Insertions must not alias the buffer.
+    pub fn replaceEach(self: *EditBuffer, edits: []const Replacement, selections: []const Range) Error!void {
+        if (edits.len == 0 or selections.len == 0 or selections.len > max_cursors) return error.InvalidRange;
         const old = self.text();
-        var storage: [max_cursors]Part = undefined;
+        var local: [max_cursors]Part = undefined;
+        const storage = if (edits.len <= local.len) local[0..edits.len] else try self.allocator.alloc(Part, edits.len);
+        defer if (edits.len > local.len) self.allocator.free(storage);
         var end: usize = 0;
         var removed_len: usize = 0;
         var added_len: usize = 0;
         var kept_lfs: usize = 0;
+        var inserted_lfs: usize = 0;
         var count: usize = 0;
-        for (ranges) |r| {
+        for (edits, 0..) |item, index| {
+            const r = item.range;
+            const insert = item.text;
+            try self.checkInsert(insert);
             if (r.start < end or r.start > r.end or !boundary(old, r.start) or !boundary(old, r.end))
                 return error.InvalidRange;
             if (self.crlf_budget) kept_lfs += std.mem.count(u8, old[end..r.start], "\n");
@@ -104,17 +117,19 @@ pub const EditBuffer = struct {
                 .before = r,
                 .after = .{ .start = start, .end = std.math.add(usize, start, insert.len) catch return error.TooLarge },
                 .removed_at = removed_len,
+                .edit_index = index,
             };
             count += 1;
             removed_len += r.end - r.start;
             added_len = std.math.add(usize, added_len, insert.len) catch return error.TooLarge;
+            if (self.crlf_budget) inserted_lfs += std.mem.count(u8, insert, "\n");
         }
         if (count == 0) return;
         const final_len = std.math.add(usize, old.len - removed_len, added_len) catch return error.TooLarge;
         if (final_len > self.max_bytes) return error.TooLarge;
         if (self.crlf_budget) {
             kept_lfs += std.mem.count(u8, old[end..], "\n");
-            const extra = kept_lfs + std.mem.count(u8, insert, "\n") * count;
+            const extra = kept_lfs + inserted_lfs;
             if (extra > self.max_bytes - final_len) return error.TooLarge;
         }
         const a = self.allocator;
@@ -125,12 +140,15 @@ pub const EditBuffer = struct {
         const removed = try a.alloc(u8, removed_len);
         errdefer a.free(removed);
         for (parts) |p| @memcpy(removed[p.removed_at..][0 .. p.before.end - p.before.start], old[p.before.start..p.before.end]);
-        try self.applyBatch(parts, insert, final_len, false);
+        try self.applyBatch(parts, .{ .edits = edits }, final_len);
         self.record(.{ .range = undefined, .removed = removed, .selection = undefined, .batch = .{ .parts = parts, .selections = saved } });
     }
 
     // Compact the unchanged spans forward, then expand them backward in one reserved buffer.
-    fn applyBatch(self: *EditBuffer, parts: []const Part, bytes: []const u8, len: usize, inverse: bool) Allocator.Error!void {
+    const BatchInput = union(enum) { edits: []const Replacement, undo: []const u8 };
+
+    fn applyBatch(self: *EditBuffer, parts: []const Part, input: BatchInput, len: usize) Allocator.Error!void {
+        const inverse = input == .undo;
         const old_len = self.text().len;
         try self.data.ensureTotalCapacity(self.allocator, len);
         self.data.items.len = @max(len, old_len);
@@ -155,7 +173,7 @@ pub const EditBuffer = struct {
             const to = if (inverse) p.before else p.after;
             const kept = write_at - to.end;
             std.mem.copyBackwards(u8, buf[to.end..write_at], buf[packed_len - kept .. packed_len]);
-            const insertion = if (inverse) bytes[p.removed_at..][0 .. to.end - to.start] else bytes;
+            const insertion = if (inverse) input.undo[p.removed_at..][0 .. to.end - to.start] else input.edits[p.edit_index].text;
             @memcpy(buf[to.start..to.end], insertion);
             packed_len -= kept;
             write_at = to.start;
@@ -189,7 +207,7 @@ pub const EditBuffer = struct {
         const selections = if (edit.batch) |b| blk: {
             var len = self.text().len;
             for (b.parts) |p| len -= p.after.end - p.after.start;
-            try self.applyBatch(b.parts, edit.removed, len + edit.removed.len, true);
+            try self.applyBatch(b.parts, .{ .undo = edit.removed }, len + edit.removed.len);
             break :blk Selections.fromSlice(b.selections);
         } else blk: {
             try self.data.replaceRange(self.allocator, edit.range.start, edit.range.end - edit.range.start, edit.removed);

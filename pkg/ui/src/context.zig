@@ -178,6 +178,9 @@ pub const Context = struct {
     /// A surface that owns Tab, Enter and Space instead of keyboard navigation/activation.
     keyboard_owner: Id = 0,
     keyboard_target: Id = 0,
+    /// A text field that consumes plain Tab without taking over other shortcuts.
+    tab_owner: Id = 0,
+    tab_target: Id = 0,
     /// Focused surface opting into native Alt-modified printable text as Meta.
     meta_owner: Id = 0,
     /// Completion owner published by the last build, and the recipient in this input frame.

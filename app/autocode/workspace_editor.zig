@@ -9,6 +9,7 @@ const files = @import("autocode_project").editor_file;
 const recovery = @import("workspace_recovery.zig");
 const trust = @import("workspace_trust.zig");
 const Allocator = std.mem.Allocator;
+const save_format = @import("workspace_save_format.zig");
 const bom_bytes = "\xef\xbb\xbf";
 
 const Buffer = struct {
@@ -18,6 +19,9 @@ const Buffer = struct {
     identity: ?files.Version,
     bom: bool,
     crlf: bool,
+    existing_eol: bool = false,
+    changed_at: u64 = 0,
+    autosave_failed: bool = false,
     normalized_base: ?files.Digest = null,
     published: bool = false,
     generation: usize,
@@ -41,30 +45,7 @@ const Buffer = struct {
     }
 
     fn record(self: *const Buffer) recovery.Draft {
-        return .{ .path = self.path, .text = self.value.text(), .base = self.base, .bom = self.bom, .crlf = self.crlf };
-    }
-
-    fn encode(self: *const Buffer, gpa: Allocator) ![]u8 {
-        const text = self.value.text();
-        const bytes = try gpa.alloc(u8, try encodedLength(text, self.bom, self.crlf));
-        var pos: usize = 0;
-        if (self.bom) {
-            @memcpy(bytes[0..bom_bytes.len], bom_bytes);
-            pos = bom_bytes.len;
-        }
-        if (!self.crlf) {
-            @memcpy(bytes[pos..], text);
-            return bytes;
-        }
-        for (text) |ch| {
-            if (ch == '\n') {
-                bytes[pos] = '\r';
-                pos += 1;
-            }
-            bytes[pos] = ch;
-            pos += 1;
-        }
-        return bytes;
+        return .{ .path = self.path, .text = self.value.text(), .base = self.base, .bom = self.bom, .crlf = self.value.crlf_budget };
     }
 };
 
@@ -83,6 +64,8 @@ pub const State = struct {
     last_pane: @FieldType(recovery.Startup, "pane") = .conversation,
     last_doc_open: bool = false,
     last_selected: ?[]u8 = null,
+    focused_generation: ?usize = null,
+    window_active: bool = false,
 
     pub fn deinit(self: *State, gpa: Allocator) void {
         for (self.buffers.items) |*buffer| buffer.deinit(gpa);
@@ -106,13 +89,6 @@ pub const State = struct {
         return self.next_generation;
     }
 };
-
-fn encodedLength(text: []const u8, bom: bool, crlf: bool) !usize {
-    const len = text.len + (if (bom) bom_bytes.len else @as(usize, 0)) +
-        (if (crlf) std.mem.count(u8, text, "\n") else @as(usize, 0));
-    if (len > files.max_bytes) return error.TooLarge;
-    return len;
-}
 
 /// Preserve BOM; uniform CRLF stays CRLF. Mixed and legacy CR line endings
 /// normalize to LF on the first save. Untouched files are never rewritten.
@@ -267,6 +243,7 @@ fn projectView(app: *Workbench) void {
     };
     space.masked = protected(app, path);
     space.edit_private = private(app.config.general, path);
+    space.language_name = if (app.config.languages.match(path)) |entry| entry.definition.name else null;
     space.edit_enabled = trust.executionAllowed(app) and files.validRelative(path) and app.workspace_path != null;
     space.edit_read_only = !trust.executionAllowed(app);
     if (state.find(path)) |i| {
@@ -291,6 +268,17 @@ pub fn beforeFrame(app: *Workbench) void {
         break;
     };
     projectView(app);
+    const prefs = &app.config.editor;
+    const space = &app.shell.workspace;
+    space.autosave_wait = null;
+    if (trust.executionAllowed(app) and prefs.choice(settings.editor.Autosave, .autosave, null) == .after_delay) {
+        const delay: u64 = @intFromFloat(prefs.number(.autosave_delay, null));
+        for (app.editor.buffers.items) |buffer| {
+            if (!buffer.dirty or buffer.autosave_failed or protected(app, buffer.path)) continue;
+            const remaining: u32 = @intCast(@max(16, delay -| (app.window.ctx.time_ms -| buffer.changed_at)));
+            space.autosave_wait = @min(space.autosave_wait orelse remaining, remaining);
+        }
+    }
 }
 
 pub fn afterFrame(app: *Workbench) void {
@@ -306,16 +294,11 @@ pub fn afterFrame(app: *Workbench) void {
     if (space.edit_action) |action| {
         space.edit_action = null;
         perform(app, action) catch |err| {
-            space.edit_note = switch (err) {
-                error.Conflict, error.NotRegularFile, error.NotDirectory, error.NotDir, error.SymLinkLoop, error.FileNotFound => .conflict,
-                error.TooLarge, error.InvalidUtf8 => .invalid_edit,
-                error.RestrictedWorkspace => .restricted,
-                error.TooManyDrafts => .limit,
-                else => .failed,
-            };
+            saveError(space, err);
         };
         app.window.waker().wake();
     }
+    autosave(app);
     if (space.draft_request) |path| {
         space.draft_request = null;
         // A save or discard in this build may have removed the clicked row.
@@ -341,6 +324,8 @@ fn collectChanges(app: *Workbench) void {
     for (app.editor.buffers.items) |*buffer| {
         if (buffer.revision == buffer.value.revision) continue;
         buffer.revision = buffer.value.revision;
+        buffer.changed_at = app.window.ctx.time_ms;
+        buffer.autosave_failed = false;
         buffer.dirty = if (buffer.normalized_base) |base| !std.mem.eql(u8, &base, &files.digest(buffer.value.text())) else true;
         buffer.journaled = false;
         app.editor.journal_dirty = app.editor.journal_dirty or buffer.published or
@@ -370,6 +355,7 @@ fn perform(app: *Workbench, action: Workspace.EditAction) !void {
             var buffer = try Buffer.init(app.allocator, .{ .path = path, .text = text.text, .base = disk.version.hash, .bom = text.bom, .crlf = text.crlf }, disk.version, state.nextGeneration());
             errdefer buffer.deinit(app.allocator);
             buffer.normalized_base = files.digest(text.text);
+            buffer.existing_eol = std.mem.indexOfScalar(u8, text.text, '\n') != null;
             try state.buffers.append(app.allocator, buffer);
             space.edit_focus = true;
             space.edit_note = null;
@@ -379,19 +365,9 @@ fn perform(app: *Workbench, action: Workspace.EditAction) !void {
             const i = state.find(path) orelse return;
             const buffer = &state.buffers.items[i];
             if (!buffer.dirty) return;
-            const bytes = try buffer.encode(app.allocator);
-            defer app.allocator.free(bytes);
-            try files.save(app.allocator, app.io, root, path, buffer.base, buffer.identity, bytes);
-            const published = buffer.published;
+            if (protected(app, path)) return error.RestrictedWorkspace;
+            try saveBuffer(app, root, buffer, false);
             state.remove(app.allocator, i);
-            state.journal_dirty = state.journal_dirty or published;
-            space.edit_note = .saved;
-            // Invalidate old preview data immediately; watcher or reselect refreshes it.
-            app.clearPreview();
-            space.preview = .loading;
-            app.worker.?.select(path, app.generation.next()) catch {
-                space.preview = .failed;
-            };
         },
         .discard => {
             const i = state.find(path) orelse return;
@@ -404,6 +380,76 @@ fn perform(app: *Workbench, action: Workspace.EditAction) !void {
         },
     }
     space.confirm_discard = false;
+}
+
+fn saveError(space: *Workspace, err: anyerror) void {
+    space.edit_note = switch (err) {
+        error.Conflict, error.NotRegularFile, error.NotDirectory, error.NotDir, error.SymLinkLoop, error.FileNotFound => .conflict,
+        error.TooLarge, error.InvalidUtf8 => .invalid_edit,
+        error.RestrictedWorkspace => .restricted,
+        error.TooManyDrafts => .limit,
+        else => .failed,
+    };
+}
+
+fn saveBuffer(app: *Workbench, root: []const u8, buffer: *Buffer, keep_open: bool) !void {
+    const gpa = app.allocator;
+    const lang = if (app.config.languages.match(buffer.path)) |entry| entry.definition.name else null;
+    const bytes = try save_format.encode(gpa, buffer.value.text(), buffer.bom, buffer.crlf, buffer.existing_eol, &app.config.editor, lang);
+    defer gpa.free(bytes);
+    const version = try files.save(gpa, app.io, root, buffer.path, buffer.base, buffer.identity, bytes);
+    app.editor.journal_dirty = app.editor.journal_dirty or buffer.published;
+    if (keep_open) {
+        buffer.crlf = std.mem.indexOf(u8, bytes, "\r\n") != null;
+        buffer.existing_eol = std.mem.indexOfScalar(u8, bytes, '\n') != null;
+        // Apply formatting to disk bytes only; preserve the active edit and undo history.
+        buffer.revision = buffer.value.revision;
+        buffer.base = version.hash;
+        buffer.identity = version;
+        buffer.normalized_base = files.digest(buffer.value.text());
+        buffer.dirty = false;
+        buffer.journaled = false;
+    }
+    if (!recovery.samePath(buffer.path, app.selected orelse "")) return;
+    const space = &app.shell.workspace;
+    space.edit_note = .saved;
+    app.clearPreview();
+    space.preview = .loading;
+    if (app.worker) |worker| worker.select(buffer.path, app.generation.next()) catch {
+        space.preview = .failed;
+    };
+}
+
+fn autosave(app: *Workbench) void {
+    const state = &app.editor;
+    const ctx = &app.window.ctx;
+    const space = &app.shell.workspace;
+    const current: ?usize = if (space.edit_field_id != 0 and ctx.focus == space.edit_field_id) space.edit_generation else null;
+    const prior = state.focused_generation;
+    const lost_window = state.window_active and !ctx.window_active;
+    state.focused_generation = current;
+    state.window_active = ctx.window_active;
+    const root = app.workspace_path orelse return;
+    if (!trust.executionAllowed(app)) return;
+    const prefs = &app.config.editor;
+    const mode = prefs.choice(settings.editor.Autosave, .autosave, null);
+    const delay: u64 = @intFromFloat(prefs.number(.autosave_delay, null));
+    for (state.buffers.items) |*buffer| {
+        if (!buffer.dirty or buffer.autosave_failed or protected(app, buffer.path)) continue;
+        const due = switch (mode) {
+            .off => false,
+            .after_delay => ctx.time_ms -| buffer.changed_at >= delay,
+            .on_focus_change => prior == buffer.generation and (current != prior or lost_window),
+            .on_window_change => lost_window,
+        };
+        if (!due or (space.edit_composing and space.edit_generation == buffer.generation)) continue;
+        if (!trust.validateExecutionRoot(app)) return;
+        saveBuffer(app, root, buffer, true) catch |err| {
+            buffer.autosave_failed = true;
+            if (recovery.samePath(buffer.path, app.selected orelse "")) saveError(space, err);
+        };
+        app.window.waker().wake();
+    }
 }
 
 /// Save As writes a new file without clearing or overwriting the source draft.
@@ -421,7 +467,9 @@ pub fn saveCopy(app: *Workbench, destination: []const u8) !void {
     for (relative) |*ch| if (ch.* == '\\') {
         ch.* = '/';
     };
-    const bytes = try app.editor.buffers.items[index].encode(app.allocator);
+    const buffer = &app.editor.buffers.items[index];
+    const lang = if (app.config.languages.match(source)) |entry| entry.definition.name else null;
+    const bytes = try save_format.encode(app.allocator, buffer.value.text(), buffer.bom, buffer.crlf, buffer.existing_eol, &app.config.editor, lang);
     defer app.allocator.free(bytes);
     try files.saveCopy(app.io, app.workspace_path.?, relative, bytes);
     app.openPreview(relative, null);
@@ -466,10 +514,14 @@ fn loadDrafts(app: *Workbench) !void {
                 else => null, // Missing or unsafe on disk: recover text, but refuse Save.
             };
             // A prior save may have completed just before journal cleanup or crash.
+            var disk_crlf = false;
+            var disk_has_eol = false;
             if (disk) |snapshot| {
                 defer app.allocator.free(snapshot.bytes);
                 const format = try normalize(app.allocator, snapshot.bytes);
                 defer app.allocator.free(format.text);
+                disk_crlf = format.crlf;
+                disk_has_eol = std.mem.indexOfScalar(u8, format.text, '\n') != null;
                 if (format.bom == data.bom and format.crlf == data.crlf and std.mem.eql(u8, format.text, data.text)) {
                     prune = true;
                     continue;
@@ -480,9 +532,12 @@ fn loadDrafts(app: *Workbench) !void {
             var candidate = try Buffer.init(app.allocator, data, null, state.nextGeneration());
             if (disk) |snapshot| if (std.mem.eql(u8, &snapshot.version.hash, &data.base)) {
                 candidate.identity = snapshot.version;
+                candidate.existing_eol = disk_has_eol;
+                candidate.crlf = disk_crlf;
             };
             errdefer candidate.deinit(app.allocator);
             candidate.dirty = true;
+            candidate.changed_at = app.window.ctx.time_ms;
             candidate.published = true;
             candidate.journaled = !is_private;
             try candidates.append(app.allocator, candidate);
@@ -579,6 +634,8 @@ fn resetProject(app: *Workbench) void {
     state.recovery_attempted = false;
     state.recovery_loaded = false;
     state.journal_dirty = false;
+    state.focused_generation = null;
+    state.window_active = false;
 }
 
 /// Workbench teardown leaves the session metadata intact but releases the lease.
@@ -700,11 +757,10 @@ test "editor validates bytes and preserves BOM and uniform CRLF" {
     try t.expectError(error.InvalidUtf8, buf.value.setText("x\x00"));
     try buf.value.replace(.{ .start = 0, .end = 1 }, "😀", .{ .start = 0, .end = 1 });
     try t.expectError(error.InvalidRange, buf.value.replace(.{ .start = 1, .end = 2 }, "a", .{ .start = 0, .end = 0 }));
-    const saved = try buf.encode(gpa);
+    const prefs: settings.editor.Settings = .{};
+    const saved = try save_format.encode(gpa, buf.value.text(), buf.bom, buf.crlf, true, &prefs, null);
     defer gpa.free(saved);
     try t.expectEqualStrings(bom_bytes ++ "😀\r\ny\r\n", saved);
-    const oversized: [files.max_bytes]u8 = @splat('\n');
-    try t.expectError(error.TooLarge, encodedLength(&oversized, true, true));
     const mixed = try normalize(gpa, "x\r\ny\nold\r");
     defer gpa.free(mixed.text);
     try t.expect(!mixed.crlf);
@@ -713,6 +769,7 @@ test "editor validates bytes and preserves BOM and uniform CRLF" {
 
 test {
     _ = recovery;
+    _ = save_format;
 }
 
 test "workspace drafts survive switching and crash recovery; private drafts veto close" {
@@ -781,6 +838,7 @@ test "workspace drafts survive switching and crash recovery; private drafts veto
     try perform(&app, .begin);
     try app.editor.buffers.items[0].value.setText("memory-only draft");
     afterFrame(&app);
+    cfg.editor.global[@backingInt(settings.editor.Id.ensure_final_newline_on_save)] = .{ .flag = false };
     try t.expect(!canLeave(&app));
     try perform(&app, .save);
     try t.expect(canLeave(&app));
@@ -788,6 +846,64 @@ test "workspace drafts survive switching and crash recovery; private drafts veto
     defer gpa.free(disk.bytes);
     try t.expectEqualStrings("memory-only draft", disk.bytes);
     try t.expect((try app.editor.lease.?.read(gpa, io, config)) == null);
+
+    try waitForPreview(&app);
+    try perform(&app, .begin);
+    const E = settings.editor;
+    cfg.editor.global[@backingInt(E.Id.autosave)] = .{ .choice = @backingInt(E.Autosave.after_delay) };
+    cfg.editor.global[@backingInt(E.Id.autosave_delay)] = .{ .number = 100 };
+    cfg.editor.global[@backingInt(E.Id.line_ending)] = .{ .choice = @backingInt(E.LineEnding.enforce_crlf) };
+    cfg.editor.global[@backingInt(E.Id.ensure_final_newline_on_save)] = .{ .flag = true };
+    window.ctx.time_ms = 1000;
+    try app.editor.buffers.items[0].value.setText("auto  \t");
+    afterFrame(&app);
+    try t.expect(app.editor.buffers.items[0].dirty);
+    window.ctx.time_ms = 1099;
+    afterFrame(&app);
+    try t.expect(app.editor.buffers.items[0].dirty);
+    window.ctx.time_ms = 1100;
+    afterFrame(&app);
+    try t.expect(!app.editor.buffers.items[0].dirty);
+    try t.expectEqualStrings("auto  \t", app.editor.buffers.items[0].value.text());
+    const auto_disk = try files.read(gpa, io, root, "first.txt");
+    defer gpa.free(auto_disk.bytes);
+    try t.expectEqualStrings("auto\r\n", auto_disk.bytes);
+
+    cfg.editor.global[@backingInt(E.Id.autosave)] = .{ .choice = @backingInt(E.Autosave.on_focus_change) };
+    app.shell.workspace.edit_field_id = 1;
+    window.ctx.focus = 1;
+    window.ctx.window_active = true;
+    try app.editor.buffers.items[0].value.setText("focus\n");
+    afterFrame(&app);
+    try t.expect(app.editor.buffers.items[0].dirty);
+    window.ctx.focus = 2;
+    afterFrame(&app);
+    try t.expect(!app.editor.buffers.items[0].dirty);
+    const focus_disk = try files.read(gpa, io, root, "first.txt");
+    defer gpa.free(focus_disk.bytes);
+    try t.expectEqualStrings("focus\r\n", focus_disk.bytes);
+
+    cfg.editor.global[@backingInt(E.Id.autosave)] = .{ .choice = @backingInt(E.Autosave.on_window_change) };
+    try app.editor.buffers.items[0].value.setText("window\n");
+    afterFrame(&app);
+    try t.expect(app.editor.buffers.items[0].dirty);
+    window.ctx.window_active = false;
+    afterFrame(&app);
+    try t.expect(!app.editor.buffers.items[0].dirty);
+    const window_disk = try files.read(gpa, io, root, "first.txt");
+    defer gpa.free(window_disk.bytes);
+    try t.expectEqualStrings("window\r\n", window_disk.bytes);
+    window.ctx.window_active = true;
+    try app.editor.buffers.items[0].value.setText("do not overwrite");
+    afterFrame(&app);
+    try dir.writeFile(io, .{ .sub_path = "first.txt", .data = "external edit" });
+    window.ctx.window_active = false;
+    afterFrame(&app);
+    try t.expectEqual(Workspace.EditNote.conflict, app.shell.workspace.edit_note.?);
+    try t.expect(app.editor.buffers.items[0].dirty);
+    const conflict_disk = try files.read(gpa, io, root, "first.txt");
+    defer gpa.free(conflict_disk.bytes);
+    try t.expectEqualStrings("external edit", conflict_disk.bytes);
 }
 
 fn waitForPreview(app: *Workbench) !void {

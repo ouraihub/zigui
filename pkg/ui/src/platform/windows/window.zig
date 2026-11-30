@@ -239,9 +239,9 @@ pub const Window = struct {
         if (self.closed or self.building) return;
         self.wake_pending.store(false, .release);
         self.building = true;
-        if (self.frame_hooks) |hooks| hooks.before(hooks.ptr);
         self.ctx.time_ms = w.GetTickCount64();
         self.ctx.window_active = w.GetFocus() == self.hwnd;
+        if (self.frame_hooks) |hooks| hooks.before(hooks.ptr);
         self.ctx.runFrame(self.view);
         const c = &self.ctx;
         if (c.pointer_hidden_owner != c.focus or !c.window_active or !c.hasNode(c.pointer_hidden_owner)) c.pointer_hidden_owner = 0;
@@ -298,7 +298,7 @@ pub const Window = struct {
         if (uia.handle(self, msg, wp, lp)) |result| return result;
         if (msg == w.WM_KILLFOCUS) self.showPointer();
         if (self.ime.handle(self.hwnd, &self.ctx, msg, wp, lp)) |reply| {
-            if (reply.redraw or (msg == w.WM_KILLFOCUS and self.ctx.frame_after_ms != null)) self.frame();
+            if (reply.redraw or msg == w.WM_KILLFOCUS) self.waker().wake();
             return reply.result;
         }
         switch (msg) {

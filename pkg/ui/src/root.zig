@@ -118,4 +118,5 @@ test {
     _ = @import("raster.zig");
     _ = @import("edit_buffer.zig");
     _ = @import("editor_grapheme.zig");
+    _ = @import("text_field_indent.zig");
 }

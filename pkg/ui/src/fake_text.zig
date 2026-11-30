@@ -46,7 +46,7 @@ pub const FakeText = struct {
     fn width(_: *anyopaque, str: []const u8, style: TextStyle) f32 {
         var w: f32 = 0;
         var it = Codepoints{ .str = str };
-        while (it.next()) |cp| w += advance(cp.value, style);
+        while (it.next()) |cp| w += advance(cp.value, style, w);
         return w;
     }
 
@@ -71,7 +71,7 @@ pub const FakeText = struct {
                 b.restart(it.pos);
                 continue;
             }
-            const adv = advance(cp.value, style);
+            const adv = advance(cp.value, style, b.w);
             if (cp.value == ' ') {
                 b.breakAfterSpace(cp, adv);
                 it.skip(cp);
@@ -105,7 +105,7 @@ pub const FakeText = struct {
         var pen: f32 = 0;
         var it = Codepoints{ .str = str };
         while (it.next()) |cp| {
-            const adv = advance(cp.value, style);
+            const adv = advance(cp.value, style, pen);
             defer pen += adv;
             if (cp.value == ' ' or cp.value == '\t') continue;
             const left: i32 = @intFromFloat(@round(pen * scale));
@@ -213,8 +213,11 @@ const Codepoints = struct {
     }
 };
 
-fn advance(cp: u21, style: TextStyle) f32 {
-    if (cp == '\t') return style.size * 2;
+fn advance(cp: u21, style: TextStyle, pen: f32) f32 {
+    if (cp == '\t') {
+        const stop = style.tab_stop;
+        return if (stop > 0) (@floor(pen / stop) + 1) * stop - pen else style.size * 2;
+    }
     return if (isWide(cp)) style.size else style.size * 0.5;
 }
 
