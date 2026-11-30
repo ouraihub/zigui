@@ -36,6 +36,7 @@ pub const Icon = enum {
     trash,
     eye,
     eye_off,
+    bolt,
 };
 
 /// Draws a vector icon at the theme size. Pass null for a decorative icon.
@@ -55,6 +56,15 @@ pub fn iconColor(c: *Context, kind: Icon, name: ?[]const u8, ink: types.Color) v
     const cv = drawing.canvas(c, .{ .width = .{ .px = size }, .height = .{ .px = size } });
     const stroke: drawing.Stroke = .{ .width = c.theme.controls.focus_width, .color = ink };
     switch (kind) {
+        .bolt => cv.polyline(&.{
+            .{ .x = size * 0.57, .y = size * 0.12 },
+            .{ .x = size * 0.21, .y = size * 0.56 },
+            .{ .x = size * 0.47, .y = size * 0.56 },
+            .{ .x = size * 0.41, .y = size * 0.88 },
+            .{ .x = size * 0.79, .y = size * 0.43 },
+            .{ .x = size * 0.52, .y = size * 0.43 },
+            .{ .x = size * 0.57, .y = size * 0.12 },
+        }, .{ .width = 1.25, .color = ink }),
         .check => cv.polyline(&.{
             .{ .x = size / 4, .y = size / 2 },
             .{ .x = size * 0.42, .y = size * 0.69 },

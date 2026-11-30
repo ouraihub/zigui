@@ -58,6 +58,7 @@ pub const toggle = controls.toggle;
 pub const toggleStyled = controls.toggleStyled;
 pub const slider = controls.slider;
 pub const discreteSlider = controls.discreteSlider;
+pub const DiscreteSliderOptions = controls.DiscreteSliderOptions;
 pub const progress = controls.progress;
 pub const segmented = controls.segmented;
 pub const divider = controls.divider;

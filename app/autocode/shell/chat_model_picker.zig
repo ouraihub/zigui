@@ -61,6 +61,12 @@ const Row = struct {
     }
 };
 
+const picker_width = 286;
+const picker_pad = 6;
+const picker_gap = 4;
+const search_pad = 4;
+const caption_height = 20;
+
 /// Emit once per frame in the composer's action row, including while disabled.
 /// Keep a State per picker; changing conversation/source may close it by setting `open = false`.
 /// Props are borrowed for the call. Consume each returned intent immediately and copy any
@@ -73,7 +79,7 @@ pub fn draw(c: *ui.Context, s: *State, p: Props) ?Intent {
     const th = c.theme;
     const m = th.controls;
     const line = c.text.lineHeight(.{ .size = th.font_size });
-    const row_h = @max(line, m.icon_size) + 2 * m.button_pad_y;
+    const row_h = @max(line, m.icon_size) + 6;
     const source = p.managed;
     const native = source == null and p.backend == .omp;
     const selected = selectedRow(p);
@@ -90,16 +96,20 @@ pub fn draw(c: *ui.Context, s: *State, p: Props) ?Intent {
 
     const title_label = tr(l, "Model picker", "模型选择");
     const mask = if (p.backend == .omp and selected != null) selected.?.efforts & 0x7f else 0;
-    const effort_height = if (mask != 0) line + m.inset + m.toggle_height + m.gap else 0;
+    const effort_height = if (mask != 0) line + picker_gap + @max(24, m.toggle_height) + m.inset + caption_height else 0;
     const status = if (native) switch (p.native) {
         .idle, .loading => tr(l, "Loading models…", "正在加载模型…"),
         .failed => tr(l, "Could not load models", "无法加载模型"),
         .ready => null,
     } else null;
-    const chrome = 6 * m.gap + line + row_h + (line + 2 * m.gap) + effort_height +
-        (if (status != null) line + m.gap else 0);
-    const height = @min(c.size.h, chrome + 7 * row_h);
-    const popup = ui.menuAboveEnd(c, "chat-model-popup", &s.open, anchor.id, .{ .w = 304, .h = height }) orelse {
+    const chrome = 2 * picker_pad + 2 * picker_gap + row_h + line + 2 * search_pad +
+        (if (mask != 0) effort_height + picker_gap else 0) +
+        (if (status != null) line + picker_gap else 0);
+    var rows: std.ArrayList(Row) = if (s.open) matchingRows(c, s, p) else .empty;
+    const height = @min(c.size.h, chrome + row_h * @as(f32, @floatFromInt(std.math.clamp(rows.items.len, 1, 5))));
+    const width = @min(c.size.w, picker_width);
+    const list_height = @max(0, height - chrome);
+    const popup = ui.menuAboveEnd(c, "chat-model-popup", &s.open, anchor.id, .{ .w = width, .h = height }) orelse {
         s.visible = false;
         if (p.disabled and c.focus == anchor.id) c.setFocus(0);
         return null;
@@ -111,17 +121,18 @@ pub fn draw(c: *ui.Context, s: *State, p: Props) ?Intent {
     const first = !s.visible;
     var intent: ?Intent = if (first and native and (p.native == .idle or p.native == .failed)) .refresh else null;
     popup.setName(title_label);
-    ui.text(c, title_label, .{ .weight = .semibold });
+    _ = popup.panel.p(picker_pad).gap(picker_gap);
     const tab_before = s.only_favorites;
     const tabs = ui.div(c).row().gap(m.inset);
-    if (tab(c, "favorites", tr(l, "Favorites", "收藏"), s.only_favorites)) s.only_favorites = true;
-    if (tab(c, "models", if (native) tr(l, "Native", "原生") else backendLabel(p.backend), !s.only_favorites)) s.only_favorites = false;
+    if (tab(c, "favorites", tr(l, "Favorites", "收藏"), s.only_favorites, row_h)) s.only_favorites = true;
+    if (tab(c, "models", if (native) tr(l, "Native", "原生") else backendLabel(p.backend), !s.only_favorites, row_h)) s.only_favorites = false;
     tabs.end();
     const search = tr(l, "Search models", "搜索模型");
     const field = ui.textField(c, search, &s.query, .{
         .key = "chat-model-search",
         .placeholder = search,
         .report_navigation = true,
+        .padding = search_pad,
     });
     if (c.focus == 0) c.setFocus(field.id);
     defer {
@@ -129,24 +140,18 @@ pub fn draw(c: *ui.Context, s: *State, p: Props) ?Intent {
     }
     if (status) |label| ui.text(c, label, .{ .color = th.muted, .truncate = true });
 
-    const query = std.mem.trim(u8, s.query.text(), " \t\r\n");
-    var rows: std.ArrayList(Row) = .empty;
-    const default: Row = .{ .choice = null, .label = if (source != null) tr(l, "Source default", "来源默认") else tr(l, "Engine default", "引擎默认") };
-    addRow(c, s, p, &rows, default, query);
-    if (source) |provider| {
-        for (provider.models) |r| if (r.settings.purpose == .chat) {
-            addRow(c, s, p, &rows, managedRow(r), query);
-        };
-    } else if (native and p.native == .ready) {
-        for (p.native.ready) |r| addRow(c, s, p, &rows, nativeRow(r), query);
+    if (field.changed or tab_before != s.only_favorites) {
+        rows = matchingRows(c, s, p);
+        c.changed = true;
     }
+    const rail_width = @max(0, width - 2 * picker_pad);
     const count = rows.items.len;
     if (count == 0) {
         s.highlight = null;
-        const empty = ui.div(c).wFull().h(@max(0, height - chrome)).clip();
+        const empty = ui.div(c).wFull().h(list_height).justifyCenter().clip();
         ui.text(c, tr(l, "No matching models", "没有匹配的模型"), .{ .color = th.muted });
         empty.end();
-        if (mask != 0) if (reasoning(c, l, mask, p.effort)) |change| return change;
+        if (mask != 0) if (reasoning(c, l, mask, p.effort, rail_width)) |change| return change;
         return intent;
     }
     var previous: ?usize = null;
@@ -166,7 +171,7 @@ pub fn draw(c: *ui.Context, s: *State, p: Props) ?Intent {
     }
     s.highlight = rows.items[index].key();
     const reveal = first or field.changed or field.navigation != null or tab_before != s.only_favorites or previous == null;
-    const list = ui.virtualListReveal(c, "chat-model-results", count, row_h, @max(0, height - chrome), if (reveal) index else null);
+    const list = ui.virtualListReveal(c, "chat-model-results", count, row_h, list_height, if (reveal) index else null);
     for (list.first..list.stop) |i| {
         const r = rows.items[i];
         if (drawRow(c, p, r, row_h, i == index)) |action| {
@@ -175,7 +180,7 @@ pub fn draw(c: *ui.Context, s: *State, p: Props) ?Intent {
         }
     }
     list.end();
-    if (mask != 0) if (reasoning(c, l, mask, p.effort)) |change| return change;
+    if (mask != 0) if (reasoning(c, l, mask, p.effort, rail_width)) |change| return change;
     return intent;
 }
 
@@ -200,8 +205,17 @@ fn trigger(c: *ui.Context, p: Props, open: bool, label: []const u8) ui.input.Int
     return it;
 }
 
-fn tab(c: *ui.Context, key: []const u8, label: []const u8, selected: bool) bool {
-    return ui.button(c, label, .{ .key = key, .variant = if (selected) .primary else .ghost, .selected = selected, .truncate = true }).clicked;
+fn tab(c: *ui.Context, key: []const u8, label: []const u8, selected: bool, height: f32) bool {
+    const th = c.theme;
+    c.key(key);
+    const box = ui.div(c).row().h(height).px(th.controls.gap).center().rounded(th.radius);
+    defer box.end();
+    const hit = box.interact(.{ .name = label });
+    c.node(box.index).semantic = .{ .button = .{ .selected = selected } };
+    if (selected) _ = box.bg(th.accent) else if (hit.hovered) _ = box.bg(th.surface_hover);
+    if (hit.focused) _ = box.border(th.focus, th.controls.focus_width);
+    ui.text(c, label, .{ .color = if (selected) th.accent_text else th.text });
+    return hit.clicked;
 }
 
 fn selectedRow(p: Props) ?Row {
@@ -232,6 +246,21 @@ fn nativeRow(r: events.Model) Row {
     return .{ .choice = .{ .id = r.id, .provider = r.provider }, .label = if (r.label.len != 0) r.label else r.id, .efforts = r.efforts };
 }
 
+fn matchingRows(c: *ui.Context, s: *const State, p: Props) std.ArrayList(Row) {
+    const query = std.mem.trim(u8, s.query.text(), " \t\r\n");
+    var rows: std.ArrayList(Row) = .empty;
+    const label = if (p.managed != null) tr(p.locale, "Source default", "来源默认") else tr(p.locale, "Engine default", "引擎默认");
+    addRow(c, s, p, &rows, .{ .choice = null, .label = label }, query);
+    if (p.managed) |provider| {
+        for (provider.models) |r| if (r.settings.purpose == .chat) {
+            addRow(c, s, p, &rows, managedRow(r), query);
+        };
+    } else if (p.backend == .omp and p.native == .ready) {
+        for (p.native.ready) |r| addRow(c, s, p, &rows, nativeRow(r), query);
+    }
+    return rows;
+}
+
 fn addRow(c: *ui.Context, s: *const State, p: Props, rows: *std.ArrayList(Row), r: Row, query: []const u8) void {
     if (s.only_favorites and (r.choice == null or !favorite(p, r.choice.?))) return;
     if (!contains(r.label, query)) {
@@ -259,7 +288,7 @@ fn drawRow(c: *ui.Context, p: Props, r: Row, height: f32, highlight: bool) ?Inte
     defer row.end();
     if (highlight or selected) _ = row.bg(th.tab_selected_background orelse th.surface_pressed);
     const clicked = blk: {
-        const b = ui.div(c).row().w(0).grow(1).h(height).px(m.gap).gap(m.inset)
+        const b = ui.div(c).row().wFull().h(height).px(m.gap).gap(m.inset)
             .itemsCenter().rounded(th.radius).clip();
         defer b.end();
         const label = copy(c, r.label);
@@ -271,19 +300,19 @@ fn drawRow(c: *ui.Context, p: Props, r: Row, height: f32, highlight: bool) ?Inte
         c.node(b.index).semantic = .{ .button = .{ .selected = selected } };
         if (it.focused) _ = b.border(th.focus, m.focus_width);
         if (it.hovered) _ = b.bg(th.surface_hover);
-        const text_box = ui.div(c).w(0).grow(1).clip();
+        const text_box = ui.div(c).wFull().clip();
         ui.text(c, label, .{ .truncate = true });
         text_box.end();
         if (r.choice) |choice| {
             const detail_label = if (choice.provider) |provider|
-                if (eql(u8, r.label, choice.id)) copy(c, provider) else format(c, "{s}/{s}", .{ provider, choice.id })
+                copy(c, provider)
             else if (!eql(u8, r.label, choice.id))
                 copy(c, choice.id)
             else
                 null;
             if (detail_label) |detail_text| {
-                const detail = ui.div(c).maxW(144).clip();
-                ui.text(c, detail_text, .{ .truncate = true, .color = th.muted });
+                const detail = ui.div(c).maxW(98).clip();
+                ui.text(c, detail_text, .{ .size = th.font_size * 0.86, .truncate = true, .color = th.muted });
                 detail.end();
             }
         }
@@ -310,7 +339,7 @@ fn drawRow(c: *ui.Context, p: Props, r: Row, height: f32, highlight: bool) ?Inte
     return if (clicked) .{ .pick = r.choice } else null;
 }
 
-fn reasoning(c: *ui.Context, l: Locale, mask: u8, effort: ?events.Effort) ?Intent {
+fn reasoning(c: *ui.Context, l: Locale, mask: u8, effort: ?events.Effort, width: f32) ?Intent {
     var values: [8]?events.Effort = undefined;
     values[0] = null;
     var count: usize = 1;
@@ -322,11 +351,23 @@ fn reasoning(c: *ui.Context, l: Locale, mask: u8, effort: ?events.Effort) ?Inten
         values[count] = e;
         count += 1;
     }
-    const before = index;
     const name = if (index == 0 and effort != null) tr(l, "Unavailable", "不可用") else effortLabel(l, values[index]);
-    const label = format(c, "{s}: {s}", .{ tr(l, "Reasoning", "推理强度"), name });
-    ui.discreteSlider(c, "chat-model-effort", label, &index, count - 1);
-    return if (before != index) .{ .effort = values[index] } else null;
+    const title = tr(l, "Reasoning", "推理强度");
+    const label = format(c, "{s}: {s}", .{ title, name });
+    var stops: [8][]const u8 = undefined;
+    for (values[0..count], stops[0..count]) |value, *stop| {
+        stop.* = if (l != .zh_cn and value == .xhigh) "X-high" else effortLabel(l, value);
+    }
+    const group = ui.div(c).wFull().gap(picker_gap);
+    defer group.end();
+    ui.text(c, if (index == 0 and effort != null) label else title, .{ .color = c.theme.muted, .truncate = true });
+    const changed = ui.discreteSlider(c, "chat-model-effort", label, &index, .{
+        .width = width,
+        .icon = .bolt,
+        .stops = stops[0..count],
+        .caption_height = caption_height,
+    });
+    return if (changed and effort != values[index]) .{ .effort = values[index] } else null;
 }
 
 fn effortLabel(l: Locale, effort: ?events.Effort) []const u8 {
@@ -384,6 +425,8 @@ test "composer picker scopes dismissal and keeps exact identities with duplicate
                 h.action = action;
                 if (action == .refresh) h.refreshes += 1;
                 if (action == .pick) h.props.selection = action.pick;
+                if (action == .effort) h.props.effort = action.effort;
+                c.changed = true;
             }
         }
     };
@@ -403,7 +446,11 @@ test "composer picker scopes dismissal and keeps exact identities with duplicate
         .{ .id = "model", .provider = "second", .label = "Shared", .efforts = 0b1000010 },
     } };
     tester.frame(view);
+    const unfiltered = try tester.find("Model picker");
     tester.typeText("sEcOnD");
+    const filtered = try tester.find("Model picker");
+    try t.expect(filtered.h < unfiltered.h);
+    try t.expectApproxEqAbs(unfiltered.y + unfiltered.h, filtered.y + filtered.h, 0.5);
     tester.key(.enter, .{});
     try t.expect(h.action.? == .pick and same(h.action.?.pick, .{ .id = "model", .provider = "second" }));
     try t.expect(h.state.open);
@@ -411,6 +458,14 @@ test "composer picker scopes dismissal and keeps exact identities with duplicate
     try tester.click("Reasoning: Default");
     tester.key(.end, .{});
     try t.expect(h.action.? == .effort and h.action.?.effort.? == .max);
+    // The button must paint its caption, not just expose the accessible name.
+    const caption = tester.ctx.node((try tester.node("Minimal")).first_child).content.text;
+    try t.expectEqualStrings("Minimal", caption.str[caption.lines[0].start..caption.lines[0].end]);
+    try t.expect(!caption.lines[0].ellipsis);
+    try tester.click("Minimal");
+    try t.expectEqual(events.Effort.minimal, h.props.effort.?);
+    try tester.click("Default");
+    try t.expectEqual(@as(?events.Effort, null), h.props.effort);
     try tester.click("Add favorite: Shared (second/model)");
     try t.expect(h.action.? == .favorite and same(h.action.?.favorite, h.props.selection));
     h.props.favorites = &.{.{ .id = "model", .provider = "second" }};

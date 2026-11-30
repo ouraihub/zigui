@@ -24,6 +24,8 @@ pub const Options = struct {
     /// Use the parent surface and omit the resting outline; focus remains visible.
     inset: bool = false,
     background: ?types.Color = null,
+    /// Uniform inner padding; null uses the theme gap.
+    padding: ?f32 = null,
     /// Report unmodified vertical arrows in a single-line field, e.g. for a picker.
     report_navigation: bool = false,
     /// Keep the value visible while a pending host operation prevents editing.
@@ -79,7 +81,7 @@ pub fn textField(c: *Context, label: []const u8, value: *editor.EditBuffer, opts
     const wrap = multiline and opts.wrap;
     const m = c.theme.controls;
     const metrics: visual.Metrics = .{ .text = c.text, .style = .{ .size = c.theme.font_size } };
-    const pad = m.gap;
+    const pad = opts.padding orelse m.gap;
     const line_height = metrics.lineHeight();
     c.key(opts.key orelse label);
     const field = widgets.div(c).wFull().p(pad).clip().rounded(c.theme.radius);

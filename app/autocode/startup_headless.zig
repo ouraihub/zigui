@@ -69,6 +69,8 @@ fn captureChatPicker(app: *Workbench, path: []const u8) !void {
     window.ctx.input.pushKey(.{ .key = .end });
     window.frame();
     if (!chat.model_popup.open or chat.sessionAt(index).effort != .high) return error.ChatPickerMissing;
+    try clickWindow(window, if (zh) "中" else "Medium");
+    if (!chat.model_popup.open or chat.sessionAt(index).effort != .medium) return error.ChatPickerMissing;
     return captureFrame(app, window, path);
 }
 
