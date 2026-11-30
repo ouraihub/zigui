@@ -65,13 +65,26 @@ fn captureChatPicker(app: *Workbench, path: []const u8) !void {
     const zh = app.shell.locale == .zh_cn;
     try clickWindow(window, if (zh) "OMP · 引擎默认" else "OMP · Engine default");
     try clickWindow(window, "Example Reasoning (example/fixture-reasoning)");
-    try clickWindow(window, if (zh) "推理强度: 默认" else "Reasoning: Default");
+    const rail_label = if (zh) "推理强度: 默认" else "Reasoning: Default";
+    const before = try pickerRailRect(window, rail_label);
+    try clickWindow(window, rail_label);
     window.ctx.input.pushKey(.{ .key = .end });
     window.frame();
     if (!chat.model_popup.open or chat.sessionAt(index).effort != .high) return error.ChatPickerMissing;
+    if (!std.meta.eql(before, try pickerRailRect(window, if (zh) "推理强度: 高" else "Reasoning: High")))
+        return error.ChatPickerMoved;
     try clickWindow(window, if (zh) "中" else "Medium");
     if (!chat.model_popup.open or chat.sessionAt(index).effort != .medium) return error.ChatPickerMissing;
+    if (!std.meta.eql(before, try pickerRailRect(window, if (zh) "推理强度: 中" else "Reasoning: Medium")))
+        return error.ChatPickerMoved;
     return captureFrame(app, window, path);
+}
+
+fn pickerRailRect(window: *ui.platform.Window, label: []const u8) !ui.Rect {
+    for (window.ctx.nodes.items) |node| {
+        if (node.semantic == .slider and std.mem.eql(u8, node.name orelse continue, label)) return node.rect;
+    }
+    return error.ChatPickerMissing;
 }
 
 fn captureSettings(app: *Workbench, view: cli.CaptureView, path: []const u8) !void {

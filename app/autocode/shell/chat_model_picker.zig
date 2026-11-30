@@ -188,7 +188,8 @@ fn trigger(c: *ui.Context, p: Props, open: bool, label: []const u8) ui.input.Int
     const th = c.theme;
     const m = th.controls;
     c.key("chat-model-trigger");
-    const b = ui.div(c).row().maxW(@min(240, c.size.w * 0.44)).itemsCenter().gap(m.inset)
+    // The popup and its drag rail follow this right edge, not the summary's text width.
+    const b = ui.div(c).row().w(@min(240, c.size.w * 0.44)).shrink(1).itemsCenter().gap(m.inset)
         .px(m.button_pad_x).py(m.button_pad_y).rounded(th.radius).clip();
     defer b.end();
     const summary = if (p.backend == .omp and p.effort != null)
@@ -421,6 +422,8 @@ test "composer picker scopes dismissal and keeps exact identities with duplicate
             defer outer.end();
             if (ui.button(c, "Underlying", .{}).clicked) h.underlying_clicks += 1;
             ui.spacer(c);
+            const actions = ui.div(c).row().wFull().itemsCenter();
+            defer actions.end();
             if (draw(c, &h.state, h.props)) |action| {
                 h.action = action;
                 if (action == .refresh) h.refreshes += 1;
@@ -455,17 +458,33 @@ test "composer picker scopes dismissal and keeps exact identities with duplicate
     try t.expect(h.action.? == .pick and same(h.action.?.pick, .{ .id = "model", .provider = "second" }));
     try t.expect(h.state.open);
     try tester.expectText("Reasoning: Default");
+    const effort_popup = try tester.find("Model picker");
     try tester.click("Reasoning: Default");
     tester.key(.end, .{});
     try t.expect(h.action.? == .effort and h.action.?.effort.? == .max);
+    try t.expectEqual(effort_popup, try tester.find("Model picker"));
     // The button must paint its caption, not just expose the accessible name.
     const caption = tester.ctx.node((try tester.node("Minimal")).first_child).content.text;
     try t.expectEqualStrings("Minimal", caption.str[caption.lines[0].start..caption.lines[0].end]);
     try t.expect(!caption.lines[0].ellipsis);
     try tester.click("Minimal");
     try t.expectEqual(events.Effort.minimal, h.props.effort.?);
+    try t.expectEqual(effort_popup, try tester.find("Model picker"));
     try tester.click("Default");
     try t.expectEqual(@as(?events.Effort, null), h.props.effort);
+    try t.expectEqual(effort_popup, try tester.find("Model picker"));
+    const rail = try tester.find("Reasoning: Default");
+    tester.ctx.input.pointer_down = true;
+    tester.ctx.input.pressed = true;
+    tester.moveTo(.{ .x = rail.x + 1, .y = rail.center().y });
+    tester.moveTo(rail.center());
+    try t.expectEqual(events.Effort.minimal, h.props.effort.?);
+    try t.expectEqual(rail, try tester.find("Reasoning: Minimal"));
+    tester.ctx.input.pointer_down = false;
+    tester.ctx.input.released = true;
+    tester.moveTo(rail.center());
+    try t.expectEqual(events.Effort.minimal, h.props.effort.?);
+    try tester.click("Default");
     try tester.click("Add favorite: Shared (second/model)");
     try t.expect(h.action.? == .favorite and same(h.action.?.favorite, h.props.selection));
     h.props.favorites = &.{.{ .id = "model", .provider = "second" }};
