@@ -26,7 +26,7 @@ pub fn definitionFreshness(comptime Session: type, comptime receive: anytype) !v
     var result = session.take();
     defer result.deinit();
     try t.expectEqual(@as(u64, 7), result.definition.?.generation);
-    try t.expectEqual(null, result.definition.?.location);
+    try t.expect(result.definition.?.locations.len == 0 and result.definition.?.empty);
 }
 
 pub fn assistanceFreshness(
@@ -155,6 +155,33 @@ pub fn assistanceOwnership(comptime Session: type, comptime receive: anytype) !v
     try t.expectEqualStrings("choice", session.update.assistance.?.result.items[0].insert);
     try session.select(null);
     try t.expect(session.update.assistance == null);
+}
+
+pub fn pullFreshness(comptime Session: type, comptime receive: anytype) !void {
+    const t = std.testing;
+    var session: Session = .{ .gpa = t.allocator, .io = t.io, .waker = undefined, .launch = undefined };
+    defer session.update.deinit();
+    defer if (session.next_document) |*doc| doc.arena.deinit();
+    var doc: model.Document = .{ .generation = 1, .uri = "file:///main.zig", .language_id = "zig", .text = "abc" };
+    try session.select(doc);
+    const slot = State.pull_slot;
+    try session.assist(1, .{ .kind = .pull, .position = .{}, .revision = 1, .token = 1 });
+    session.outstanding_background[slot] = session.next_background[slot];
+    doc.generation += 1;
+    try session.select(doc);
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try t.expect(!try receive(&session, try rpc.envelope("{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"kind\":\"full\",\"items\":[]}}", a)));
+    try session.assist(2, .{ .kind = .pull, .position = .{}, .revision = 2, .token = 2 });
+    session.outstanding_background[slot] = session.next_background[slot];
+    try t.expect(try receive(&session, try rpc.envelope(
+        \\{"jsonrpc":"2.0","id":4,"result":{"kind":"full","items":[{"message":"local","range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}}}],"relatedDocuments":{"file:///other.zig":{"kind":"full","items":[]}}}}
+    , a)));
+    var update = session.take();
+    defer update.deinit();
+    try t.expectEqual(@as(u64, 2), update.diagnostics.?.generation);
+    try t.expectEqualStrings("local", update.diagnostics.?.items[0].message);
 }
 
 test {

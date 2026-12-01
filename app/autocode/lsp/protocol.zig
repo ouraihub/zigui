@@ -81,12 +81,24 @@ pub fn diagnostic(value: Value) ?Diagnostic {
     };
 }
 
-pub fn location(result: Value) ?Location {
-    if (result == .array) {
-        for (result.array.items) |item| if (singleLocation(item)) |loc| return loc;
-        return null;
+/// Upper bound for retained locations per response.
+pub const max_locations = 128;
+
+/// Decodes valid Location and LocationLink entries in server order. URI bytes
+/// borrow the JSON response; copy them before discarding the response arena.
+pub fn locations(result: Value, storage: []Location) []Location {
+    const out = storage[0..@min(storage.len, max_locations)];
+    var count: usize = 0;
+    const one = [_]Value{result};
+    const candidates: []const Value = if (result == .array) result.array.items else &one;
+    for (candidates) |item| {
+        if (count == out.len) break;
+        if (singleLocation(item)) |loc| {
+            out[count] = loc;
+            count += 1;
+        }
     }
-    return singleLocation(result);
+    return out[0..count];
 }
 
 fn singleLocation(value: Value) ?Location {
@@ -163,13 +175,24 @@ pub fn initialize(writer: *std.Io.Writer, scratch: []u8, root_uri: []const u8, o
         .initializationOptions = options,
         .capabilities = .{
             .general = .{ .positionEncodings = [_][]const u8{"utf-16"} },
-            .workspace = .{ .configuration = true },
+            .workspace = .{ .configuration = true, .diagnostics = .{ .refreshSupport = true } },
             .textDocument = .{
                 .publishDiagnostics = .{ .versionSupport = true, .tagSupport = .{ .valueSet = [_]u8{1} } },
                 .definition = .{ .linkSupport = true },
                 .hover = .{ .contentFormat = text_formats },
                 .signatureHelp = .{ .signatureInformation = .{ .documentationFormat = text_formats } },
                 .completion = .{ .completionItem = .{ .snippetSupport = false, .documentationFormat = text_formats } },
+                .documentHighlight = .{},
+                .linkedEditingRange = .{},
+                .foldingRange = .{ .lineFoldingOnly = true },
+                .documentSymbol = .{ .hierarchicalDocumentSymbolSupport = true },
+                .diagnostic = .{ .relatedDocumentSupport = false },
+                .semanticTokens = .{
+                    .requests = .{ .full = true },
+                    .tokenTypes = @import("document_features.zig").token_types,
+                    .tokenModifiers = [0][]const u8{},
+                    .formats = [_][]const u8{"relative"},
+                },
             },
         },
     });
@@ -196,6 +219,7 @@ pub const Reply = struct {
     id: Value,
     sections: ?[]const ?[]const u8 = null,
     code: i32 = -32601,
+    acknowledged: bool = false,
 
     pub fn init(gpa: Allocator, id: Value, method: []const u8, params: ?Value) !Reply {
         var arena = std.heap.ArenaAllocator.init(gpa);
@@ -207,6 +231,10 @@ pub const Reply = struct {
             else => return error.InvalidRpcId,
         };
         var reply: Reply = .{ .arena = arena, .id = owned_id };
+        if (std.mem.eql(u8, method, "workspace/diagnostic/refresh")) {
+            reply.acknowledged = true;
+            return reply;
+        }
         if (!std.mem.eql(u8, method, "workspace/configuration")) return reply;
         reply.code = -32602;
         const items = get(params orelse return reply, "items") orelse return reply;
@@ -231,6 +259,7 @@ pub const Reply = struct {
     }
 
     pub fn send(self: Reply, writer: *std.Io.Writer, scratch: []u8, config: ?Value, key: ?[]const u8) !void {
+        if (self.acknowledged) return write(writer, scratch, .{ .jsonrpc = "2.0", .id = self.id, .result = null });
         var code = self.code;
         if (self.sections) |sections| {
             var values: [max_configuration_items]Value = undefined;
@@ -273,13 +302,17 @@ test "definition null, location, arrays, and a link's selection range" {
     const a = arena.allocator();
     const plain = "{\"uri\":\"file:///plain.zig\",\"range\":{\"start\":{\"line\":1,\"character\":4},\"end\":{\"line\":1,\"character\":5}}}";
     const link = "{\"targetUri\":\"file:///link.zig\",\"targetRange\":{\"start\":{\"line\":2,\"character\":0}},\"targetSelectionRange\":{\"start\":{\"line\":5,\"character\":9},\"end\":{\"line\":5,\"character\":10}}}";
-    const one = location(try std.json.parseFromSliceLeaky(Value, a, plain, .{})).?;
-    try t.expectEqualStrings("file:///plain.zig", one.uri);
-    try t.expectEqual(Position{ .line = 1, .character = 4 }, one.position);
-    const list = location(try std.json.parseFromSliceLeaky(Value, a, "[null," ++ link ++ "," ++ plain ++ "]", .{})).?;
-    try t.expectEqualStrings("file:///link.zig", list.uri);
-    try t.expectEqual(Position{ .line = 5, .character = 9 }, list.position);
-    try t.expectEqual(null, location(.null));
+    var storage: [2]Location = undefined;
+    const one = locations(try std.json.parseFromSliceLeaky(Value, a, plain, .{}), &storage);
+    try t.expectEqual(@as(usize, 1), one.len);
+    try t.expectEqualStrings("file:///plain.zig", one[0].uri);
+    try t.expectEqual(Position{ .line = 1, .character = 4 }, one[0].position);
+    const decoded = locations(try std.json.parseFromSliceLeaky(Value, a, "[null," ++ link ++ "," ++ plain ++ "," ++ link ++ "]", .{}), &storage);
+    try t.expectEqual(@as(usize, 2), decoded.len);
+    try t.expectEqualStrings("file:///link.zig", decoded[0].uri);
+    try t.expectEqual(Position{ .line = 5, .character = 9 }, decoded[0].position);
+    try t.expectEqualStrings("file:///plain.zig", decoded[1].uri);
+    try t.expectEqual(@as(usize, 0), locations(.null, &storage).len);
     try t.expectEqual(null, position(try std.json.parseFromSliceLeaky(Value, a, "{\"line\":-1,\"character\":0}", .{})));
 }
 

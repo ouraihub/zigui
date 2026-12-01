@@ -253,7 +253,17 @@ pub const Bars = struct {
             const line = lines.range(row);
             const x = m.width(lines.text[line.start..std.math.clamp(d.caret.at, line.start, line.end)], false);
             scroll.x = reveal(scroll.x, x, size.w, @max(1, c.theme.controls.stroke), prefs.horizontal_margin * col);
-            scroll.y = reveal(scroll.y, f(row) * h, size.h, h, prefs.vertical_margin * h);
+            const top = f(row) * h;
+            scroll.y = switch (event.jump_alignment orelse .minimum) {
+                .minimum => reveal(scroll.y, top, size.h, h, prefs.vertical_margin * h),
+                .top => top,
+                .center => top - (size.h - h) / 2,
+                .preserve => blk: {
+                    const origin = event.origin orelse break :blk top - (size.h - h) / 2;
+                    const origin_y = f(lines.index(origin.at, origin.upstream)) * h - scroll.y;
+                    break :blk if (origin_y >= 0 and origin_y + h <= size.h) top - origin_y else top - (size.h - h) / 2;
+                },
+            };
         }
         scroll.x = std.math.clamp(scroll.x, 0, self.max.x);
         scroll.y = std.math.clamp(scroll.y, 0, self.max.y);
@@ -294,7 +304,14 @@ test "sticky scope heuristics recognize indentation and headings" {
     try std.testing.expect(!isHeading("  #"));
 }
 
-pub const Events = struct { hovered: bool, reveal: bool, wrapped: bool, revision: ?u64 };
+pub const Events = struct {
+    hovered: bool,
+    reveal: bool,
+    wrapped: bool,
+    revision: ?u64,
+    jump_alignment: ?@import("containers.zig").ListReveal.Alignment = null,
+    origin: ?visual.Caret = null,
+};
 
 fn bar(c: *Context, vertical: bool, size: types.Size, other: bool, max: f32, offset: *f32, grab: *f32, prefs: Scroll, lines: visual.Lines, d: visual.Display, secondary: []const visual.Secondary) void {
     const w: f32 = 8;

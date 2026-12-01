@@ -31,6 +31,7 @@ pub const Command = enum {
     copy_relative_path,
     open_coding_partners,
     open_model_services,
+    debugger_panel,
 
     /// Stable action names used by persisted global/workspace keymaps.
     pub fn keymapAction(command: Command) []const u8 {
@@ -64,6 +65,7 @@ pub const Command = enum {
             .copy_relative_path => "workspace::CopyRelativePath",
             .open_coding_partners => "assistant::Open",
             .open_model_services => "model_selector::Open",
+            .debugger_panel => "debugger_panel::ToggleFocus",
         };
     }
 
@@ -120,6 +122,7 @@ pub const Command = enum {
             .copy_relative_path => .copy_relative_path,
             .open_coding_partners => .coding_partners,
             .open_model_services => .model_services,
+            .debugger_panel => .debugger_panel,
         };
     }
 };
@@ -266,7 +269,7 @@ pub const Group = enum(u8) {
                 run(.reveal_file, ""),
                 unavailable("大纲面板", "Outline Panel", ""),
                 .{ .action = .terminal, .names = .{ "终端面板", "Terminal Panel" } },
-                unavailable("调试器面板", "Debugger Panel", ""),
+                run(.debugger_panel, ""),
                 unavailable("Git 面板", "Git Panel", ""),
                 rule,
                 unavailable("诊断", "Diagnostics", ""),

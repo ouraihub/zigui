@@ -19,6 +19,7 @@ const Folds = @import("text_field_folds.zig").Folds;
 const Geometry = motion.Geometry;
 const replaceSelections = clipboard.replaceSelections;
 const pasteClipboard = clipboard.paste;
+const linked = @import("text_field_linked.zig");
 
 pub const Options = struct {
     pub const Appearance = @import("editor_appearance.zig").Appearance;
@@ -26,6 +27,7 @@ pub const Options = struct {
     pub const Viewport = viewport.Options;
     pub const Decorations = @import("text_field_decorations.zig").Options;
     pub const max_cursors = editor.max_cursors;
+    pub const FoldRegion = @import("text_field_folds.zig").Region;
 
     /// Stable structural identity. Defaults to `label` for static fields.
     /// Keep this independent from translated text and the field value.
@@ -49,6 +51,10 @@ pub const Options = struct {
     drag_selection_delay: ?u32 = null,
     bookmarks_label: ?[]const u8 = null,
     folds_label: ?[]const u8 = null,
+    fold_regions: []const FoldRegion = &.{},
+    /// One-shot navigation to a committed UTF-8 byte boundary in an editable multiline field.
+    jump_to: ?usize = null,
+    jump_alignment: @import("containers.zig").ListReveal.Alignment = .minimum,
     submit: Submit = .standard,
     password: bool = false,
     /// Hint shown only when the committed and composing values are both empty.
@@ -71,6 +77,9 @@ pub const Options = struct {
     appearance: Appearance = .{},
     viewport: Viewport = .{},
     decorations: Decorations = .{},
+    linked_editing: bool = false,
+    /// Committed byte ranges for this revision; an empty slice can use locally rebased ranges.
+    linked_ranges: []const editor.Range = &.{},
 };
 
 /// Enter policy for multiline fields. Shift+Enter always inserts a line break.
@@ -106,6 +115,7 @@ const State = struct {
     preedit_signature: ?u64 = null,
     motion: visual.Motion = .{},
     paired_at: ?usize = null,
+    linked_edit: linked.State = .{},
     bookmarks: Bookmarks = .{},
     folds: Folds = .{},
     bars: viewport.Bars = .{},
@@ -133,7 +143,7 @@ pub fn textField(c: *Context, label: []const u8, value: *editor.EditBuffer, opts
     const middle_paste = multiline and !opts.read_only and opts.middle_click_paste and
         c.input.secondary_pressed == .middle and c.hot == hit.id and c.input.preedit == null and c.input.ime_commit == null;
     if (middle_paste) c.setFocus(hit.id);
-    const focused = hit.focused or middle_paste;
+    var focused = hit.focused or middle_paste;
     if (multiline and !opts.read_only and opts.indent != null and focused) c.tab_owner = hit.id;
     const s = c.useState(State, hit.id);
     var metrics: visual.Metrics = .{ .text = c.text, .style = c.theme.textStyle(.{
@@ -193,6 +203,8 @@ pub fn textField(c: *Context, label: []const u8, value: *editor.EditBuffer, opts
         };
     };
     const geometry: Geometry = .{ .metrics = metrics, .width = wrap_width, .multiline = multiline, .wrap = wrap, .revision = &mapped_revision, .lines = &lines, .folds = &s.folds };
+    const link_enabled = opts.linked_editing and reply.editable and focused and c.window_active and c.input.preedit == null and !reply.composing;
+    if (!link_enabled) s.linked_edit.len = 0;
     if (focused and !opts.read_only) {
         if (marked == null and s.revision == before and
             c.input.ime_commit == null and
@@ -216,23 +228,37 @@ pub fn textField(c: *Context, label: []const u8, value: *editor.EditBuffer, opts
                 reply.failure = err;
             };
         }
-        edit(c, value, s, geometry, opts, appearance, &reply) catch |err| {
+        edit(c, value, s, geometry, opts, appearance, &reply, before, link_enabled) catch |err| {
             reply.failure = err;
         };
         if (value.revision != before) s.drag = .none;
     }
     if (value.revision != before or reply.composing) s.folds.len = 0;
+    const jumped = blk: {
+        const at = opts.jump_to orelse break :blk false;
+        const text = value.text();
+        if (!multiline or !reply.editable or reply.composing or value.revision != before or at > text.len or
+            (at < text.len and text[at] & 0xc0 == 0x80)) break :blk false;
+        s.cursors.reset(grapheme.floor(text, at));
+        s.drag = .none;
+        s.paired_at = null;
+        focused = true;
+        c.setFocus(hit.id);
+        if (opts.indent != null) c.tab_owner = hit.id;
+        break :blk true;
+    };
+    s.linked_edit.retain(value, &s.cursors);
     s.revision = value.revision;
     reply.changed = before != value.revision;
     reply.revision = value.revision;
-    if (hit.focused and !opts.read_only and !opts.password) {
+    if ((hit.focused or jumped) and !opts.read_only and !opts.password) {
         reply.selection = .{ .start = primary.anchor, .end = primary.caret };
         const selections = c.alloc().alloc(editor.Range, s.cursors.len) catch @import("context.zig").oom();
         for (selections, s.cursors.slice()) |*r, cur| r.* = .{ .start = cur.anchor, .end = cur.caret };
         reply.selections = selections;
     }
-    if (hit.focused or !opts.inset) {
-        _ = field.border(if (hit.focused) c.theme.focus else c.theme.border, m.stroke);
+    if (focused or !opts.inset) {
+        _ = field.border(if (focused) c.theme.focus else c.theme.border, m.stroke);
     }
     c.node(field.index).semantic = .{ .textbox = .{
         .value = if (opts.password) null else c.alloc().dupe(u8, value.text()) catch @import("context.zig").oom(),
@@ -275,7 +301,7 @@ pub fn textField(c: *Context, label: []const u8, value: *editor.EditBuffer, opts
     const size: types.Size = .{ .w = width, .h = height };
     const reset = !std.meta.eql(previous, primary.*) or reply.changed or reply.composing;
     if (display_opts.scroll) |prefs| {
-        const reveal = focused and (!s.was_focused or reply.changed or reply.composing or
+        const reveal = focused and (jumped or !s.was_focused or reply.changed or reply.composing or
             zoomed or
             (reset and (!c.input.pressed or prefs.click_reveal)) or
             (prefs.click_reveal and hit.hovered and c.input.pressed));
@@ -284,6 +310,8 @@ pub fn textField(c: *Context, label: []const u8, value: *editor.EditBuffer, opts
             .reveal = reveal,
             .wrapped = wrap,
             .revision = if (marked == null) value.revision else null,
+            .jump_alignment = if (jumped) opts.jump_alignment else null,
+            .origin = if (jumped) previous.visualCaret() else null,
         });
     }
     s.was_focused = focused;
@@ -298,7 +326,11 @@ pub fn textField(c: *Context, label: []const u8, value: *editor.EditBuffer, opts
         .manual_scroll = display_opts.scroll != null,
         .ornaments = if (multiline) blk: {
             var ornaments = opts.decorations;
-            if (reply.changed or reply.composing) ornaments.annotations = &.{};
+            if (reply.changed or reply.composing) {
+                ornaments.annotations = &.{};
+                ornaments.styled_runs = &.{};
+                ornaments.document_highlights = null;
+            }
             break :blk ornaments;
         } else .{},
     };
@@ -308,7 +340,7 @@ pub fn textField(c: *Context, label: []const u8, value: *editor.EditBuffer, opts
         const row = widgets.div(c).row().wFull().h(height).gap(0);
         defer row.end();
         if (opts.bookmarks_label) |name| s.bookmarks.draw(c, metrics, map, bookmark_width, height, s.scroll.y, name, !reply.composing);
-        if (opts.folds_label) |name| if (!reply.composing) s.folds.draw(c, metrics, map, fold_width, height, s.scroll.y, name, primary.caret);
+        if (opts.folds_label) |name| if (!reply.composing) s.folds.draw(c, metrics, map, fold_width, height, s.scroll.y, name, primary.caret, if (reply.changed) &.{} else opts.fold_regions);
         viewport.drawGutter(c, metrics, map, display, display_opts, numbers, height, s.scroll.y, focused);
         const content = widgets.div(c).size(width, height).clip();
         const pos = visual.draw(c, metrics, map, display, paint, &s.scroll);
@@ -351,6 +383,7 @@ pub fn selectTextField(c: *Context, field: Response, value: *const editor.EditBu
     const s = c.state.get(State, field.id) orelse return false;
     if (s.revision != value.revision) return false;
     s.cursors.select(value.text(), command);
+    s.linked_edit.retain(value, &s.cursors);
     s.drag = .none;
     s.was_focused = false;
     c.setFocus(field.id);
@@ -373,6 +406,8 @@ fn edit(
     opts: Options,
     appearance: Options.Appearance,
     reply: *Response,
+    before: u64,
+    link_enabled: bool,
 ) editor.Error!void {
     const multiline = geometry.multiline;
     const indent = if (multiline) opts.indent else null;
@@ -381,14 +416,16 @@ fn edit(
         if (appearance.hide_mouse != .never and !c.input.pointer_down) c.pointer_hidden_owner = reply.id;
         const src = try clipboard.normalize(c, c.input.text(), multiline);
         if (src.len != 0) {
-            const paired = multiline and !ime_commit and src.len == 1 and
+            const mirrored = link_enabled and try linked.replace(&s.linked_edit, value, &s.cursors, if (value.revision == before) opts.linked_ranges else &.{}, s.cursors.primary().range(), src, multiline);
+            if (mirrored) s.paired_at = null;
+            const paired = !mirrored and multiline and !ime_commit and src.len == 1 and
                 (opts.auto_close_brackets or opts.auto_surround or opts.always_treat_brackets_as_autoclosed) and
                 try pairs.typeByte(c.alloc(), value, &s.cursors, src, .{
                     .close = opts.auto_close_brackets,
                     .surround = opts.auto_surround,
                     .skip_existing = opts.always_treat_brackets_as_autoclosed,
                 }, &s.paired_at);
-            if (!paired) {
+            if (!mirrored and !paired) {
                 try replaceSelections(value, &s.cursors, src, multiline);
                 s.paired_at = null;
             }
@@ -418,6 +455,7 @@ fn edit(
         const cursors = &s.cursors;
         var action = true;
         const revision = value.revision;
+        defer s.linked_edit.retain(value, cursors);
         defer if (revision != value.revision) {
             s.paired_at = null;
         };
@@ -461,7 +499,8 @@ fn edit(
                         } else ranges[i].end = at;
                     }
                 }
-                try cursors.replace(value, ranges[0..cursors.len], "", multiline);
+                const mirrored = link_enabled and mods == (input.Mods{}) and try linked.replace(&s.linked_edit, value, cursors, if (revision == before) opts.linked_ranges else &.{}, ranges[0], "", multiline);
+                if (!mirrored) try cursors.replace(value, ranges[0..cursors.len], "", multiline);
             },
             .a => {
                 if (!mods.ctrl) continue;

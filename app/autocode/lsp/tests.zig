@@ -145,8 +145,8 @@ test "local zls honors authorization, resolves a definition, reports a diagnosti
         if (view.notice != null) return error.DefinitionFailed;
         pauseUntil(io, definition_deadline) catch return error.DefinitionTimedOut;
     };
-    try t.expectEqualStrings("lib.zig", target.path);
-    try t.expectEqual(@as(u32, 0), target.point.line);
+    try t.expectEqualStrings("lib.zig", target.targets[0].path);
+    try t.expectEqual(@as(u32, 0), target.targets[0].point.line);
 
     ctx.path = "broken.zig";
     ctx.text = broken;

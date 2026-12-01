@@ -14,7 +14,13 @@ pub const Merge = struct {
     languages: std.ArrayList(E.Override) = .empty,
 
     pub fn apply(self: *Merge, arena: Allocator, root: Value) Error!void {
-        try read(arena, &self.global, root, .global);
+        try self.applyMode(arena, root, .all);
+    }
+
+    const Mode = enum { all, authorization, profile };
+
+    fn applyMode(self: *Merge, arena: Allocator, root: Value, comptime mode: Mode) Error!void {
+        try read(arena, &self.global, root, .global, mode);
         const languages = json.field(root, "languages") orelse return;
         if (languages == .null) return;
         if (languages != .object) return error.InvalidSettings;
@@ -28,8 +34,17 @@ pub const Merge = struct {
                 try self.languages.append(arena, .{ .name = try arena.dupe(u8, entry.key_ptr.*) });
                 break :blk &self.languages.items[self.languages.items.len - 1];
             };
-            try read(arena, &slot.values, entry.value_ptr.*, .language);
+            try read(arena, &slot.values, entry.value_ptr.*, .language, mode);
         }
+    }
+
+    /// Execution consent comes from user roots, not from the selected profile.
+    pub fn applyFormatterAuthorization(self: *Merge, arena: Allocator, root: Value) Error!void {
+        try self.applyMode(arena, root, .authorization);
+    }
+
+    pub fn applyProfile(self: *Merge, arena: Allocator, root: Value) Error!void {
+        try self.applyMode(arena, root, .profile);
     }
 
     pub fn finish(self: *Merge) E.Settings {
@@ -37,10 +52,12 @@ pub const Merge = struct {
     }
 };
 
-fn read(arena: Allocator, out: *[E.count]?E.Value, root: Value, scope: E.Scope) Error!void {
+fn read(arena: Allocator, out: *[E.count]?E.Value, root: Value, scope: E.Scope, comptime mode: Merge.Mode) Error!void {
     inline for (E.fields, 0..) |f, i| {
-        if (scope == .global or f.scope == .language) {
-            if (try lookup(root, f.path)) |raw| out[i] = try decode(arena, @fromBackingInt(i), raw);
+        const id: E.Id = @fromBackingInt(i);
+        const authorization = id == .prettier_allowed or id == .prettier_executable;
+        if ((mode == .all or authorization == (mode == .authorization)) and (scope == .global or f.scope == .language)) {
+            if (try lookup(root, f.path)) |raw| out[i] = try decode(arena, id, raw);
         }
     }
 }
@@ -87,7 +104,31 @@ fn decode(arena: Allocator, comptime id: E.Id, raw: Value) Error!?E.Value {
                     (std.unicode.utf8CountCodepoints(raw.string) catch 0) != 1) return error.InvalidSettings;
                 return .{ .glyph = raw.string };
             },
-            .language_servers => return .{ .names = try decodeNames(arena, raw) },
+            .language_servers, .debuggers, .prettier_plugins => return .{ .names = try decodeNames(arena, raw) },
+            .prettier_parser => {
+                if (raw != .string or (raw.string.len != 0 and !validName(raw.string))) return error.InvalidSettings;
+                return .{ .text = raw.string };
+            },
+            .prettier_options => {
+                if (raw != .object or raw.object.count() > 64) return error.InvalidSettings;
+                return .{ .json = raw };
+            },
+            .prettier_executable => {
+                if (raw != .object or raw.object.count() != 2) return error.InvalidSettings;
+                const path = json.field(raw, "path") orelse return error.InvalidSettings;
+                const sha256 = json.field(raw, "sha256") orelse return error.InvalidSettings;
+                if (path != .string or path.string.len == 0 or path.string.len > 4096 or
+                    !std.unicode.utf8ValidateSlice(path.string) or
+                    sha256 != .string or sha256.string.len != 64) return error.InvalidSettings;
+                for (path.string) |byte| if (byte < 0x20 or byte == 0x7f) return error.InvalidSettings;
+                var digest: [32]u8 = undefined;
+                _ = std.fmt.hexToBytes(&digest, sha256.string) catch return error.InvalidSettings;
+                const spelling = try arena.dupe(u8, path.string);
+                for (spelling) |*byte| if (byte.* == '/') {
+                    byte.* = '\\';
+                };
+                return .{ .formatter_executable = .{ .path = spelling, .sha256 = digest } };
+            },
             .file_type_associations => {
                 if (raw != .object or raw.object.count() > 256) return error.InvalidSettings;
                 const associations = try arena.alloc(E.Association, raw.object.count());
@@ -185,4 +226,37 @@ test "editor settings merge global values, variant payloads and language overrid
     try t.expectEqual(E.ShowScrollbar.never, s.choice(E.ShowScrollbar, .scrollbar_show, "Zig"));
     try t.expectError(error.InvalidSettings, merge.apply(a, try json.parse(a, a, "{\"tab_size\":0}")));
     try t.expectError(error.InvalidSettings, merge.apply(a, try json.parse(a, a, "{\"soft_wrap\":\"sideways\"}")));
+}
+
+test "Prettier JSONC values merge by language without granting consent through profiles" {
+    const t = std.testing;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const root = try json.parse(a, a,
+        \\{
+        \\  // Only the user root can grant formatting and choose an executable.
+        \\  "prettier": {"allowed":false, "options":{"semi":false}, "plugins":["example"],
+        \\    "executable":{"path":"C:/Tools/prettier.exe","sha256":"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"}},
+        \\  "languages":{"JavaScript":{"prettier":{"allowed":true,"parser":"babel","plugins":[],},},},
+        \\}
+    );
+    var merge: Merge = .{};
+    try merge.apply(a, root);
+    try merge.applyProfile(a, try json.parse(a, a,
+        \\{"prettier":{"allowed":true,"executable":null},"languages":{"JavaScript":{"prettier":{"allowed":false,"parser":"babel-flow"}}}}
+    ));
+    const effective = merge.finish();
+    try t.expect(!effective.flag(.prettier_allowed, null));
+    try t.expect(effective.flag(.prettier_allowed, "JavaScript"));
+    try t.expectEqualStrings("babel-flow", effective.get(.prettier_parser, "JavaScript").?.text);
+    try t.expectEqual(@as(usize, 0), effective.get(.prettier_plugins, "JavaScript").?.names.len);
+    try t.expect(!effective.get(.prettier_options, "JavaScript").?.json.object.get("semi").?.bool);
+    try t.expectEqual(@as(u8, 0xff), effective.get(.prettier_executable, null).?.formatter_executable.sha256[31]);
+    try t.expectEqualStrings("C:\\Tools\\prettier.exe", effective.get(.prettier_executable, null).?.formatter_executable.path);
+    var factory: Merge = .{};
+    try factory.applyFormatterAuthorization(a, root);
+    try t.expect(factory.finish().flag(.prettier_allowed, "JavaScript"));
+    try t.expect(factory.finish().get(.prettier_options, null) == null);
+    try t.expectError(error.InvalidSettings, merge.apply(a, try json.parse(a, a, "{\"prettier\":{\"executable\":{\"path\":\"prettier.exe\",\"sha256\":\"bad\"}}}")));
 }

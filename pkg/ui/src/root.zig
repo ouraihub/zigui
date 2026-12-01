@@ -99,6 +99,8 @@ pub const CompletionState = @import("completion_popup.zig").State;
 pub const scrollArea = @import("containers.zig").scrollArea;
 pub const virtualList = @import("containers.zig").virtualList;
 pub const virtualListReveal = @import("containers.zig").virtualListReveal;
+pub const ListReveal = @import("containers.zig").ListReveal;
+pub const virtualListScroll = @import("containers.zig").virtualListScroll;
 pub const menu = @import("popups.zig").menu;
 pub const menuAboveEnd = @import("popups.zig").menuAboveEnd;
 pub const menuBelow = @import("popups.zig").menuBelow;
@@ -123,4 +125,5 @@ test {
     _ = @import("edit_buffer.zig");
     _ = @import("editor_grapheme.zig");
     _ = @import("text_field_indent.zig");
+    _ = @import("containers.zig");
 }

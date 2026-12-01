@@ -81,7 +81,11 @@ const Preparation = struct {
     }
 };
 
-pub const Navigation = struct { path: []const u8, point: View.Position };
+pub const Navigation = struct {
+    targets: []const Target,
+    references: bool,
+    pub const Target = struct { path: []const u8, point: View.Position };
+};
 
 pub const Controller = struct {
     runtime: ?Runtime = null,
@@ -90,7 +94,10 @@ pub const Controller = struct {
     session: ?*lsp.Session = null,
     diagnostics: ?lsp.Update.Diagnostics = null,
     assistance: ?lsp.Update.Assistance = null,
-    background: [4]?lsp.Update.Assistance = @splat(null),
+    background: [View.document_count + 1]?lsp.Update.Assistance = @splat(null),
+    navigation: [protocol.max_locations]Navigation.Target = undefined,
+    pull_generation: ?u64 = null,
+    pull_due: u64 = 0,
     unnecessary: [protocol.max_diagnostics]View.Range = undefined,
     diagnostic_lines: [protocol.max_diagnostics]View.Diagnostic = undefined,
     diagnostic_serial: u64 = 0,
@@ -119,6 +126,7 @@ pub const Controller = struct {
         self.session = null;
         self.plan = null;
         self.synced = null;
+        self.pull_generation = null;
         view.details = "";
         self.clearDiagnostics(view);
         self.clearEditorResults(view);
@@ -215,6 +223,17 @@ pub const Controller = struct {
         self.assistance = null;
     }
 
+    fn schedulePull(self: *Controller, view: *View, ctx: Context) void {
+        if (!ctx.diagnostics_pull or view.status != .ready or self.synced != ctx.generation or self.pull_generation == ctx.generation) return;
+        if (ctx.now_ms < self.pull_due) {
+            view.wake_after_ms = @intCast(self.pull_due - ctx.now_ms);
+            return;
+        }
+        const session = self.session orelse return;
+        self.pull_generation = ctx.generation;
+        session.assist(ctx.generation, .{ .kind = .pull, .position = .{}, .token = ctx.generation, .revision = ctx.revision orelse 0 }) catch return;
+    }
+
     pub fn deselect(self: *Controller, view: *View) void {
         self.clearDiagnostics(view);
         self.clearEditorResults(view);
@@ -243,9 +262,14 @@ pub const Controller = struct {
         revision: ?u64 = null,
         diagnostics_max_severity: settings.editor.DiagnosticSeverity = .all,
         diagnostics_include_warnings: bool = true,
+        diagnostics_pull: bool = false,
+        diagnostics_pull_ms: u32 = 50,
+        now_ms: u64 = 0,
+        definition_fallback: bool = false,
     };
 
     pub fn beforeFrame(self: *Controller, view: *View, ctx: Context, storage: []u8) ?Navigation {
+        view.wake_after_ms = null;
         if (!ctx.allowed) {
             self.reset(view, ctx.gpa);
             return null;
@@ -277,6 +301,7 @@ pub const Controller = struct {
             view.notice = null;
             view.target = null;
             view.reveal = null;
+            self.pull_due = ctx.now_ms +| ctx.diagnostics_pull_ms;
             self.send(ctx, server.?) catch {
                 self.stop(view, ctx.gpa);
                 failed(view, .failed);
@@ -292,6 +317,11 @@ pub const Controller = struct {
             return null;
         }
         view.status = if (update.status == .ready) .ready else .starting;
+        if (ctx.diagnostics_pull and update.diagnostic_refresh) {
+            self.pull_generation = null;
+            self.pull_due = ctx.now_ms +| ctx.diagnostics_pull_ms;
+        }
+        self.schedulePull(view, ctx);
         const policy: DiagnosticPolicy = .{ .max_severity = ctx.diagnostics_max_severity, .include_warnings = ctx.diagnostics_include_warnings };
         const policy_changed = !std.meta.eql(self.diagnostic_policy, policy);
         self.diagnostic_policy = policy;
@@ -314,7 +344,7 @@ pub const Controller = struct {
             update.assistance = null;
             view.assist_result = event.result;
         };
-        for (&update.background, &self.background, 0..) |*incoming, *slot, index| {
+        for (update.background[0..self.background.len], &self.background, 0..) |*incoming, *slot, index| {
             const event = incoming.* orelse continue;
             if (event.generation != self.synced or event.result.request.revision != ctx.revision) continue;
             if (slot.*) |*previous| previous.arena.deinit();
@@ -324,15 +354,31 @@ pub const Controller = struct {
         }
         const event = update.definition orelse return null;
         if (event.generation != self.synced) return null;
-        const location = event.location orelse {
-            view.notice = .no_definition;
+        if (!event.references and event.empty and ctx.definition_fallback) {
+            if (session.references(event.generation, event.point)) |_| return null else |_| {}
+        }
+        const root = self.plan.?.root;
+        var scratch: [protocol.max_uri_bytes]u8 = undefined;
+        var used: usize = 0;
+        var count: usize = 0;
+        for (event.locations) |location| {
+            const path = uri.relative(root, location.uri, &scratch) orelse continue;
+            if (path.len > storage.len - used) continue;
+            const point: View.Position = .{ .line = location.position.line, .character = location.position.character };
+            for (self.navigation[0..count]) |old| {
+                if (std.meta.eql(old.point, point) and std.os.windows.eqlIgnoreCaseWtf8(old.path, path)) break;
+            } else {
+                @memcpy(storage[used..][0..path.len], path);
+                self.navigation[count] = .{ .path = storage[used..][0..path.len], .point = point };
+                used += path.len;
+                count += 1;
+            }
+        }
+        if (count == 0) {
+            view.notice = if (event.locations.len > 0) .outside else .no_definition;
             return null;
-        };
-        const path = uri.relative(self.plan.?.root, location.uri, storage) orelse {
-            view.notice = .outside;
-            return null;
-        };
-        return .{ .path = path, .point = .{ .line = location.position.line, .character = location.position.character } };
+        }
+        return .{ .targets = self.navigation[0..count], .references = event.references };
     }
 
     pub fn afterFrame(self: *Controller, view: *View, ctx: Context) void {
@@ -385,6 +431,7 @@ pub const Controller = struct {
                 const server = ctx.server orelse return;
                 self.clearDiagnostics(view);
                 self.clearEditorResults(view);
+                self.pull_due = ctx.now_ms +| ctx.diagnostics_pull_ms;
                 self.send(ctx, server) catch {
                     for ([_]?View.AssistRequest{ foreground, format } ++ document) |item| {
                         if (item) |request| if (ctx.revision == request.revision) self.assistFailed(view, request);
@@ -392,6 +439,7 @@ pub const Controller = struct {
                     ctx.waker.wake();
                     return;
                 };
+                if (ctx.diagnostics_pull) ctx.waker.wake();
             }
             for ([_]?View.AssistRequest{ foreground, format } ++ document) |item| {
                 const request = item orelse continue;
@@ -406,6 +454,7 @@ pub const Controller = struct {
         view.definition = null;
         const session = self.session orelse return;
         const gen = self.synced orelse return;
+        if (ctx.generation != gen) return;
         view.notice = null;
         session.definition(gen, .{ .line = point.line, .character = point.character }) catch {
             view.notice = .failed;

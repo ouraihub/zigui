@@ -3,9 +3,12 @@ const std = @import("std");
 const visual = @import("text_field_visual.zig");
 const Canvas = @import("canvas.zig").Canvas;
 const types = @import("types.zig");
+const Range = @import("edit_buffer.zig").Range;
 
 pub const Options = struct {
     pub const Annotation = @import("text_field_decorations.zig").Annotation;
+    pub const StyledRun = @import("text_field_decorations.zig").StyledRun;
+    pub const DocumentHighlights = @import("text_field_decorations.zig").DocumentHighlights;
     indent: ?Indent = null,
     whitespace: enum { selection, none, all, boundary, trailing } = .none,
     space_marker: ?[]const u8 = null,
@@ -17,6 +20,9 @@ pub const Options = struct {
     diagnostic_padding: f32 = 0,
     diagnostic_min_column: f32 = 0,
     document_colors: enum { none, inlay, border, background } = .none,
+    /// Sorted, non-overlapping byte ranges in the committed value.
+    styled_runs: []const @This().StyledRun = &.{},
+    document_highlights: ?@This().DocumentHighlights = null,
 };
 pub const Annotation = struct {
     range: @import("edit_buffer.zig").Range,
@@ -24,6 +30,9 @@ pub const Annotation = struct {
     color: ?[4]f32 = null,
     diagnostic_color: ?types.Color = null,
 };
+
+pub const StyledRun = struct { range: Range, color: types.Color };
+pub const DocumentHighlights = struct { caret: usize, ranges: []const Range };
 
 pub const Indent = struct {
     width: f32 = 1,
@@ -149,18 +158,56 @@ pub const Brackets = struct {
         for (source) |ch| _ = self.advance(ch);
     }
 
-    pub fn draw(self: *Brackets, cv: *Canvas, m: visual.Metrics, line: []const u8, x: f32, y: f32) void {
-        var start: usize = 0;
-        for (line, 0..) |ch, i| {
+    fn draw(self: *Brackets, cv: *Canvas, m: visual.Metrics, line: []const u8, from: usize, end: usize, x: f32, y: f32, color: types.Color) void {
+        var start = from;
+        for (line[from..end], from..) |ch, i| {
             const depth = self.advance(ch);
             if (depth == null and ch != '\t') continue;
-            if (start < i) cv.text(.{ .x = x + m.width(line[0..start], false), .y = y }, line[start..i], m.style, cv.c.theme.text);
+            textRun(cv, m, line, start, i, x, y, color);
             if (depth) |level| cv.text(.{ .x = x + m.width(line[0..i], false), .y = y }, line[i..][0..1], m.style, ink(cv, level));
             start = i + 1;
         }
-        if (start < line.len) cv.text(.{ .x = x + m.width(line[0..start], false), .y = y }, line[start..], m.style, cv.c.theme.text);
+        textRun(cv, m, line, start, end, x, y, color);
     }
 };
+
+fn textRun(cv: *Canvas, m: visual.Metrics, line: []const u8, start: usize, end: usize, x: f32, y: f32, color: types.Color) void {
+    if (start < end) cv.text(.{ .x = x + m.width(line[0..start], false), .y = y }, line[start..end], m.style, color);
+}
+
+fn coloredRun(cv: *Canvas, m: visual.Metrics, line: []const u8, start: usize, end: usize, x: f32, y: f32, color: types.Color, brackets: ?*Brackets) void {
+    if (brackets) |b| return b.draw(cv, m, line, start, end, x, y, color);
+    var at = start;
+    while (std.mem.indexOfScalarPos(u8, line[0..end], at, '\t')) |tab| {
+        textRun(cv, m, line, at, tab, x, y, color);
+        at = tab + 1;
+    }
+    textRun(cv, m, line, at, end, x, y, color);
+}
+
+pub fn paintText(cv: *Canvas, m: visual.Metrics, line: []const u8, r: Range, x: f32, y: f32, runs: []const StyledRun, brackets: ?*Brackets) void {
+    var lo: usize = 0;
+    var hi = runs.len;
+    while (lo < hi) {
+        const mid = lo + (hi - lo) / 2;
+        if (runs[mid].range.end <= r.start) lo = mid + 1 else hi = mid;
+    }
+    if (brackets == null and (lo == runs.len or runs[lo].range.start >= r.end)) {
+        cv.text(.{ .x = x, .y = y }, line, m.style, cv.c.theme.text);
+        return;
+    }
+    var at: usize = 0;
+    for (runs[lo..]) |run| {
+        if (run.range.start >= r.end) break;
+        const start = @max(r.start, run.range.start) - r.start;
+        const end = @min(r.end, run.range.end) - r.start;
+        coloredRun(cv, m, line, at, start, x, y, cv.c.theme.text, brackets);
+        coloredRun(cv, m, line, start, end, x, y, run.color, brackets);
+        at = end;
+    }
+    coloredRun(cv, m, line, at, line.len, x, y, cv.c.theme.text, brackets);
+}
+
 pub fn annotationColor(value: [4]f32) types.Color {
     return .{ .r = value[0], .g = value[1], .b = value[2], .a = value[3] };
 }

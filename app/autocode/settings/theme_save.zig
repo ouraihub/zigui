@@ -242,7 +242,11 @@ pub fn patchEditor(arena: Allocator, source: []const u8, change: contract.editor
             .flag => |b| if (b) "true" else "false",
             .choice => |i| try std.json.Stringify.valueAlloc(arena, f.kind.choice[i].json, .{}),
             .number => |n| try std.fmt.allocPrint(arena, "{d}", .{n}),
-            .glyph, .columns, .names, .associations => return error.InvalidSettings, // Edited through JSONC, not the scalar controls.
+            .names => |names| if (change.id == .debuggers)
+                try std.json.Stringify.valueAlloc(arena, names, .{})
+            else
+                return error.InvalidSettings,
+            .glyph, .columns, .associations, .text, .json, .formatter_executable => return error.InvalidSettings, // Edited through JSONC.
         },
     };
     return patchMember(arena, source, normalized, path.items, encoded);

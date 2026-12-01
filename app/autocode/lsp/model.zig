@@ -124,9 +124,10 @@ pub const Update = struct {
     status: Status = .starting,
     failure: ?anyerror = null,
     diagnostics: ?Diagnostics = null,
+    diagnostic_refresh: bool = false,
     definition: ?Definition = null,
     assistance: ?Assistance = null,
-    background: [4]?Assistance = @splat(null),
+    background: [State.background_count]?Assistance = @splat(null),
 
     pub const Diagnostics = struct {
         generation: u64,
@@ -135,7 +136,10 @@ pub const Update = struct {
     };
     pub const Definition = struct {
         generation: u64,
-        location: ?protocol.Location,
+        locations: []const protocol.Location,
+        point: protocol.Position,
+        references: bool,
+        empty: bool,
         arena: Arena,
     };
     pub const Assistance = struct {
@@ -216,17 +220,19 @@ pub fn copyDiagnostics(gpa: Allocator, generation: u64, list: []const protocol.V
     return .{ .generation = generation, .items = items[0..len], .arena = arena };
 }
 
-pub fn copyDefinition(gpa: Allocator, generation: u64, result: protocol.Value) !Update.Definition {
+pub fn copyDefinition(gpa: Allocator, generation: u64, point: protocol.Position, references: bool, success: bool, result: protocol.Value) !Update.Definition {
     var arena = Arena.init(gpa);
     errdefer arena.deinit();
-    var loc = protocol.location(result);
-    if (loc) |*target| target.uri = try arena.allocator().dupe(u8, target.uri);
-    return .{ .generation = generation, .location = loc, .arena = arena };
+    const a = arena.allocator();
+    var tmp: [protocol.max_locations]protocol.Location = undefined;
+    const locations = try a.dupe(protocol.Location, protocol.locations(result, &tmp));
+    for (locations) |*loc| loc.uri = try a.dupe(u8, loc.uri);
+    return .{ .generation = generation, .locations = locations, .point = point, .references = references, .empty = success and (result == .null or (result == .array and result.array.items.len == 0)), .arena = arena };
 }
 
-pub fn copyAssistance(gpa: Allocator, generation: u64, request: State.AssistRequest, result: protocol.Value) !Update.Assistance {
+pub fn copyAssistance(gpa: Allocator, generation: u64, request: State.AssistRequest, result: protocol.Value, legend: *const @import("document_features.zig").Legend) !Update.Assistance {
     var arena = Arena.init(gpa);
     errdefer arena.deinit();
-    const parsed = try assistance.decode(arena.allocator(), request, result);
+    const parsed = try assistance.decode(arena.allocator(), request, result, legend);
     return .{ .generation = generation, .result = parsed, .arena = arena };
 }

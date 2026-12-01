@@ -9,6 +9,7 @@ test {
     _ = @import("tester_test.zig");
     _ = @import("controls_test.zig");
     _ = @import("text_field_test.zig");
+    _ = @import("text_field_linked_test.zig");
     _ = @import("containers_test.zig");
     _ = @import("select_test.zig");
     _ = @import("svg_icon_test.zig");

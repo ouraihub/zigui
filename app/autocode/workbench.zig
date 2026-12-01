@@ -23,6 +23,8 @@ const managed = @import("agents/managed.zig");
 const engines = @import("agents/engine_manager.zig");
 const trust = @import("workspace_trust.zig");
 const editor = @import("workspace_editor.zig");
+const definitions = @import("workspace_definition.zig");
+const definition_position = @import("definition_position.zig");
 const update_check = @import("autocode_update");
 
 pub const Workbench = struct {
@@ -39,6 +41,7 @@ pub const Workbench = struct {
     workspace_path: ?[]u8 = null,
     workspace_trust: trust.State = .{},
     editor: editor.State = .{},
+    debugger: @import("platform/windows/debugger.zig").Host = .{},
     window_routing: ?*@import("platform/windows/window_routing.zig").Listener = null,
     close_approved: bool = false,
     updates: ?update_check.Checker = null,
@@ -70,6 +73,7 @@ pub const Workbench = struct {
     image: ?ui.Pixmap = null,
     markdown_doc: ?markdown.Document = null,
     highlights: ?[]settings.HighlightSpan = null,
+    draft_syntax: @import("draft_syntax.zig").State = .{},
     language: lsp.Controller = .{},
     agent: agents.Controller = .{},
     model_services: ?*ProviderHost = null,
@@ -78,7 +82,7 @@ pub const Workbench = struct {
     agent_home: ?[]const u8 = null,
     document_generation: base.Generation = .{},
     language_edit: ?struct { generation: usize, revision: u64 } = null,
-    definition_target: ?lsp.Position = null,
+    definition_target: ?definitions.Pending = null,
     preview_position: ?@import("autocode_shell").PreviewPosition = null,
 
     /// Opens the initial project through the same location handler as the File menu.
@@ -92,6 +96,7 @@ pub const Workbench = struct {
         settings_window.close(self);
         self.agent.deinit();
         self.agent.closeCatalog();
+        self.debugger.stop(self);
         locations.close(self);
         trust.deinit(self);
         editor.release(self);
@@ -136,6 +141,8 @@ pub const Workbench = struct {
         const self: *Workbench = @ptrCast(@alignCast(ptr));
         trust.refresh(self);
         editor.beforeFrame(self);
+        self.draft_syntax.update(self);
+        self.debugger.beforeFrame(self);
         @import("general_updates.zig").refresh(self);
         coding_partners.poll(self);
         if (self.shell.conversation) |chat| {
@@ -202,6 +209,7 @@ pub const Workbench = struct {
                     };
                 },
                 .binary => |bytes| {
+                    self.definition_target = null;
                     if (space.masked) {
                         space.preview = .none;
                         return;
@@ -267,6 +275,7 @@ pub const Workbench = struct {
         if (prompting) return;
         @import("workspace_code_actions.zig").apply(self);
         editor.afterFrame(self);
+        self.debugger.afterFrame(self);
         if (locations.handle(self)) return;
         if (self.shell.conversation) |chat| {
             if (chat.pendingSubmission() != null and self.workspace_path != null) _ = trust.validateExecutionRoot(self);
@@ -281,7 +290,18 @@ pub const Workbench = struct {
         self.applyExtensionRequest();
         search_host.handle(self);
         const space = &self.shell.workspace;
-        if (space.open_request == null) self.language.afterFrame(&space.lsp, self.languageContext());
+        if (space.open_request == null) {
+            const ctx = self.languageContext();
+            if (space.lsp.definition != null or space.lsp.intent == .stop) space.clearDefinitionResults();
+            const stale_definition = space.lsp.definition != null and !definitions.sourceCurrent(self, ctx);
+            if (stale_definition) space.lsp.definition = null;
+            definitions.pick(self, ctx);
+            self.language.afterFrame(&space.lsp, self.languageContext());
+            if (stale_definition and ctx.allowed) {
+                space.lsp.notice = .changed;
+                ctx.waker.wake();
+            }
+        }
         const requested = space.open_request orelse return;
         space.open_request = null;
         const position = self.shell.preview_position;
@@ -342,48 +362,41 @@ pub const Workbench = struct {
             .generation = self.document_generation.value,
             .revision = if (draft) |edit| edit.revision else null,
             .diagnostics_max_severity = self.config.editor.choice(settings.editor.DiagnosticSeverity, .diagnostics_max_severity, null),
+            .now_ms = self.window.ctx.time_ms,
+            .diagnostics_pull = self.config.editor.flag(.diagnostics_lsp_pull_enabled, null),
+            .diagnostics_pull_ms = @intFromFloat(self.config.editor.number(.diagnostics_lsp_pull_debounce_ms, null)),
+            .definition_fallback = self.config.editor.choice(definitions.Fallback, .go_to_definition_fallback, null) == .find_all_references,
             .diagnostics_include_warnings = self.config.editor.flag(.diagnostics_include_warnings, null),
         };
     }
 
     fn readLanguage(self: *Workbench) void {
         const space = &self.shell.workspace;
+        const ctx = self.languageContext();
+        definitions.invalidate(self, ctx);
         var storage: [32 * 1024]u8 = undefined;
-        if (self.language.beforeFrame(&space.lsp, self.languageContext(), &storage)) |nav| {
-            if (self.selected == null or !std.mem.eql(u8, self.selected.?, nav.path)) {
-                self.openPreview(nav.path, nav.point);
-                return;
-            }
-            self.definition_target = nav.point;
+        if (self.language.beforeFrame(&space.lsp, ctx, &storage)) |nav| {
+            definitions.collect(self, ctx.generation, nav);
         }
         if (space.preview != .lines) return;
-        const point = self.definition_target orelse return;
+        const target = self.definition_target orelse return;
         self.definition_target = null;
-        self.applyDefinitionTarget(point);
-    }
-
-    fn applyDefinitionTarget(self: *Workbench, point: lsp.Position) void {
-        const space = &self.shell.workspace;
-        if (space.masked or space.preview != .lines) return;
-        if (point.line >= space.preview.lines.len) {
-            space.lsp.notice = .outside;
-            return;
-        }
-        space.lsp.target = point;
-        space.lsp.reveal = point.line;
-        space.show_source = true;
+        definitions.apply(self, target);
     }
 
     /// Queues a workspace-relative preview on the current worker; copies the path.
-    pub fn openPreview(self: *Workbench, requested: []const u8, target: ?lsp.Position) void {
+    pub fn openPreview(self: *Workbench, requested: []const u8, target: ?definitions.Pending) void {
         const space = &self.shell.workspace;
         const worker = self.worker orelse return;
-        if (self.config.general.reveal_if_open and space.preview == .lines and
+        if (target == null) {
+            space.clearDefinitionResults();
+            self.definition_target = null;
+        }
+        if (target == null and self.config.general.reveal_if_open and space.preview == .lines and
             self.selected != null and std.mem.eql(u8, self.selected.?, requested))
         {
             self.shell.center.zoomed = false;
             self.shell.revealWorkspace();
-            if (target) |point| self.applyDefinitionTarget(point);
             self.window.waker().wake();
             return;
         }
@@ -536,6 +549,7 @@ pub const Workbench = struct {
 
     fn clearHighlights(self: *Workbench) void {
         const space = &self.shell.workspace;
+        self.draft_syntax.clear(self);
         space.language_name = null;
         space.source = "";
         space.source_spans = &.{};
@@ -545,6 +559,7 @@ pub const Workbench = struct {
 
     /// Clears parsed preview resources before replacing the source bytes or the project.
     pub fn clearPreview(self: *Workbench) void {
+        self.clearHighlights();
         self.shell.workspace.clearNavigation();
         if (self.git_marks) |marks| self.allocator.free(marks);
         self.git_marks = null;
@@ -563,9 +578,14 @@ pub const Workbench = struct {
 
     fn indexLines(self: *Workbench, bytes: []const u8) std.mem.Allocator.Error![][]const u8 {
         const content = withoutBom(bytes);
-        const lines = try self.allocator.alloc([]const u8, if (content.len == 0) 0 else 1 + std.mem.count(u8, content, "\n"));
-        var parts = std.mem.splitScalar(u8, content, '\n');
-        for (lines) |*line| line.* = std.mem.trimEnd(u8, parts.next().?, "\r");
+        var parts: definition_position.Lines = .{ .remaining = content };
+        var count: usize = 0;
+        if (content.len != 0) while (parts.next()) |_| {
+            count += 1;
+        };
+        const lines = try self.allocator.alloc([]const u8, count);
+        parts = .{ .remaining = content };
+        for (lines) |*line| line.* = parts.next().?.text;
         return lines;
     }
 };

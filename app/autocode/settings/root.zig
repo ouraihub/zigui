@@ -378,7 +378,9 @@ pub const Config = struct {
         for (keymap_roots.items) |root| try bindings.apply(arena, root);
         if (name != null and profile == null) return error.InvalidSettings;
         for (settings_roots.items) |root| {
-            if (profile == null or !profile.?.factory) try self.applyRoot(arena, root, &editor_merge);
+            if (profile != null and profile.?.factory) {
+                try editor_merge.applyFormatterAuthorization(arena, root);
+            } else try self.applyRoot(arena, root, &editor_merge, false);
         }
         if (profile) |active| {
             // Authorization and launch preferences are user-scoped, never profile-scoped.
@@ -390,7 +392,7 @@ pub const Config = struct {
                 try terminal_settings.apply(&base_terminal, arena, root);
                 try base_lsp.apply(arena, root);
             }
-            try self.applyRoot(arena, active.settings, &editor_merge);
+            try self.applyRoot(arena, active.settings, &editor_merge, true);
             self.general.trust_all_worktrees = baseline.trust_all_worktrees;
             self.general.private_files = baseline.private_files;
             self.general.redact_private_values = baseline.redact_private_values;
@@ -414,10 +416,10 @@ pub const Config = struct {
         self.catalog = try self.theme_model.catalog(arena);
     }
 
-    fn applyRoot(self: *Config, arena: Allocator, root: std.json.Value, editor_merge: *editor_settings.Merge) ParseError!void {
+    fn applyRoot(self: *Config, arena: Allocator, root: std.json.Value, editor_merge: *editor_settings.Merge, comptime is_profile: bool) ParseError!void {
         try general_settings.apply(&self.general, arena, root);
         try appearance_settings.apply(&self.appearance, arena, root);
-        try editor_merge.apply(arena, root);
+        if (is_profile) try editor_merge.applyProfile(arena, root) else try editor_merge.apply(arena, root);
         try self.theme_model.applySettings(arena, root);
         try self.icon_theme_setting.apply(root);
         try self.lsp_settings.apply(arena, root);

@@ -215,6 +215,7 @@ fn stop(app: *Workbench) void {
     }
     app.language.reset(&app.shell.workspace.lsp, app.allocator);
     app.definition_target = null;
+    app.debugger.stop(app);
     @import("terminal_host.zig").stopProject(app);
 }
 

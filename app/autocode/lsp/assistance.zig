@@ -14,7 +14,7 @@ const max_label_bytes = 256;
 const max_detail_bytes = 512;
 const max_documentation_bytes = 1024;
 
-pub fn decode(a: Allocator, request: State.AssistRequest, payload: rpc.Value) !State.AssistResult {
+pub fn decode(a: Allocator, request: State.AssistRequest, payload: rpc.Value, legend: *const @import("document_features.zig").Legend) !State.AssistResult {
     var result: State.AssistResult = .{ .request = request };
     switch (request.kind) {
         .hover => result.text = try hover(a, payload),
@@ -23,6 +23,8 @@ pub fn decode(a: Allocator, request: State.AssistRequest, payload: rpc.Value) !S
         .hints, .lenses, .colors => result.annotations = try @import("document_assistance.zig").annotations(a, request.kind, payload),
         .format => result.edits = try @import("document_assistance.zig").textEdits(a, payload),
         .actions => result.actions = try @import("document_assistance.zig").actions(a, payload),
+        .highlights, .linked, .folds, .symbols, .semantic => result.annotations = try @import("document_features.zig").decode(a, request.kind, payload, legend),
+        .pull => unreachable,
     }
     return result;
 }
@@ -145,17 +147,17 @@ test "hover and signature decode legacy and markup text within UTF-8 limits" {
     const marked = try std.json.parseFromSliceLeaky(rpc.Value, a,
         \\{"contents":[null,"description",{"language":"zig","value":"fn f()"},{"kind":"markdown","value":"**docs**"}]}
     , .{});
-    try t.expectEqualStrings("description\n\nfn f()\n\n**docs**", (try decode(a, req, marked)).text);
+    try t.expectEqualStrings("description\n\nfn f()\n\n**docs**", (try decode(a, req, marked, &.{})).text);
     const padding: [max_text_bytes - 1]u8 = @splat('x');
     const utf8 = padding ++ "🚀".*;
     const markup = try std.json.parseFromSliceLeaky(rpc.Value, a, "{\"contents\":{\"kind\":\"plaintext\",\"value\":\"" ++ utf8 ++ "\"}}", .{});
-    try t.expectEqualStrings(utf8[0 .. max_text_bytes - 1], (try decode(a, req, markup)).text);
+    try t.expectEqualStrings(utf8[0 .. max_text_bytes - 1], (try decode(a, req, markup, &.{})).text);
     req.kind = .signature;
     const signatures = try std.json.parseFromSliceLeaky(rpc.Value, a,
         \\{"signatures":[{"label":"first"},{"label":"active(x)","documentation":{"kind":"plaintext","value":"explains x"}}],"activeSignature":1}
     , .{});
-    try t.expectEqualStrings("active(x)\n\nexplains x", (try decode(a, req, signatures)).text);
-    try t.expectEqualStrings("", (try decode(a, req, .null)).text);
+    try t.expectEqualStrings("active(x)\n\nexplains x", (try decode(a, req, signatures, &.{})).text);
+    try t.expectEqualStrings("", (try decode(a, req, .null, &.{})).text);
 }
 
 test "completion decodes bounded plain items without applying commands or edits" {
@@ -173,7 +175,7 @@ test "completion decodes bounded plain items without applying commands or edits"
         \\ {"label":"valid","insertTextFormat":1,"insertText":"value","kind":6,"detail":"const","documentation":{"kind":"markdown","value":"docs"},"command":{"command":"ignored"}}
         \\]}
     , .{});
-    const items = (try decode(a, req, list)).items;
+    const items = (try decode(a, req, list, &.{})).items;
     try t.expectEqual(@as(usize, 1), items.len);
     try t.expectEqualStrings("valid", items[0].label);
     try t.expectEqualStrings("value", items[0].insert);
@@ -183,12 +185,12 @@ test "completion decodes bounded plain items without applying commands or edits"
     const range_defaults = try std.json.parseFromSliceLeaky(rpc.Value, a,
         \\{"itemDefaults":{"editRange":{}},"items":[{"label":"wrong range"}]}
     , .{});
-    try t.expectEqual(@as(usize, 0), (try decode(a, req, range_defaults)).items.len);
+    try t.expectEqual(@as(usize, 0), (try decode(a, req, range_defaults, &.{})).items.len);
     const padding: [max_insert_bytes + 1]u8 = @splat('x');
     const repeated: [max_completions]["{\"label\":\"simple\"},".len]u8 = @splat("{\"label\":\"simple\"},".*);
     const many = try std.json.parseFromSliceLeaky(rpc.Value, a, "[{\"label\":\"oversize\",\"insertText\":\"" ++
         padding ++ "\"}," ++ @as(*const [@sizeOf(@TypeOf(repeated))]u8, @ptrCast(&repeated)).* ++ "null]", .{});
-    const bounded = (try decode(a, req, many)).items;
+    const bounded = (try decode(a, req, many, &.{})).items;
     try t.expectEqual(max_completions - 1, bounded.len);
     try t.expectEqualStrings("simple", bounded[0].insert);
 }

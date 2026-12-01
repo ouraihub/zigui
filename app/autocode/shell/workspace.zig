@@ -29,6 +29,11 @@ pub const Workspace = struct {
         reveal: bool = true,
     };
     const LanguageService = @import("autocode_language_contract").State;
+    pub const DefinitionResults = @import("definition_results.zig").Results;
+    pub const DefinitionRow = @import("definition_results.zig").Row;
+    pub const DefinitionMode = @import("definition_results.zig").Mode;
+    pub const definition_max_radius = @import("definition_results.zig").max_radius;
+    pub const definition_max_line_bytes = @import("definition_results.zig").max_line_bytes;
 
     pub const EditAction = enum { begin, save, discard };
     pub const EditNote = enum { saved, discarded, conflict, failed, invalid_edit, private_draft, memory_only, recovered, restricted, limit };
@@ -73,10 +78,15 @@ pub const Workspace = struct {
     language_name: ?[]const u8 = null,
     source: []const u8 = "",
     source_spans: []const Span = &.{},
+    draft_spans: []const Span = &.{},
+    syntax_wait: ?u32 = null,
     lsp: LanguageService = .{},
     show_source: bool = false,
     navigation_revision: usize = 0,
     navigation: ?Target = null,
+    definition_results: ?DefinitionResults = null,
+    /// Committed UTF-8 byte offset for a one-shot editable draft jump.
+    definition_jump: ?usize = null,
     font_size: f32 = 15,
     editor_appearance: ?settings.EditorAppearance = null,
     editor_settings: settings.editor.Settings = .{},
@@ -98,6 +108,7 @@ pub const Workspace = struct {
     dirty: bool = true,
 
     pub fn deinit(self: *Workspace, allocator: std.mem.Allocator) void {
+        self.clearDefinitionResults();
         var keys = self.collapsed.keyIterator();
         while (keys.next()) |key| allocator.free(key.*);
         self.collapsed.deinit(allocator);
@@ -284,10 +295,18 @@ pub const Workspace = struct {
         };
     }
 
+    pub fn clearDefinitionResults(self: *Workspace) void {
+        if (self.definition_results) |*results| results.arena.deinit();
+        self.definition_results = null;
+    }
+
     /// Invalidate before the host releases or replaces the borrowed preview.
     pub fn clearNavigation(self: *Workspace) void {
         self.navigation_revision +%= 1;
         self.navigation = null;
+        self.definition_jump = null;
+        self.lsp.target = null;
+        self.lsp.reveal = null;
     }
 
     /// Reveal a zero-based line / UTF-8 scalar column, clamped to the document.
@@ -317,6 +336,10 @@ pub const Workspace = struct {
         }
         const opts: ui.TextOptions = .{ .color = c.theme.muted, .wrap = true };
         if (self.status == .absent) return ui.text(c, lang.text(.no_project), opts);
+        if (self.definition_results) |*results| {
+            results.update(c, lang, &self.editor_settings, height);
+            if (results.mode == .multi_buffer and results.open) return;
+        }
         const selection = self.selection orelse {
             _ = self.draftBar(c, lang);
             return ui.text(c, lang.text(.select_file), opts);
@@ -335,7 +358,7 @@ pub const Workspace = struct {
         else
             .{};
         const toolbar_height = if (toolbar_visible) 1.5 * c.theme.font_size + 2 * c.theme.controls.button_pad_y + c.theme.controls.gap else 0;
-        const reserved = self.draftBar(c, lang) + toolbar_height;
+        const reserved = self.draftBar(c, lang) + toolbar_height + if (has_editor and !self.edit_private) language_service.draw(&self.lsp, c, lang) else 0;
         if (self.masked) return ui.text(c, translated(lang, "私有文件内容已隐藏。", "Private file content is hidden."), opts);
         const face = self.buffer_typeface orelse settings.Typeface{ .size = self.font_size };
         const style: ui.text_system.TextStyle = .{ .mono = true, .size = face.size, .font = face.font, .weight = face.weight };
@@ -351,7 +374,12 @@ pub const Workspace = struct {
             c.keyInt(self.edit_generation);
             const field = ui.div(c).wFull();
             defer field.end();
-            const rows: u16 = @intFromFloat(std.math.clamp(@floor((height - reserved - 2 * c.theme.controls.gap) / row_h), 2, 120));
+            const doc_lsp = @import("editor_document_lsp.zig");
+            const linked_lsp = @import("editor_linked.zig");
+            const allowed = !self.edit_read_only and !self.edit_private;
+            const outline_label = translated(lang, "文档大纲", "Document Outline");
+            const outline_height = if (allowed) doc_lsp.outline(c, outline_label, field.id(), edit, prefs, self.language_name, &self.lsp) else 0;
+            const rows: u16 = @intFromFloat(std.math.clamp(@floor((height - reserved - outline_height - 2 * c.theme.controls.gap) / row_h), 2, 120));
             var field_options: ui.TextFieldOptions = .{
                 .rows = rows,
                 .mono = true,
@@ -375,14 +403,37 @@ pub const Workspace = struct {
                 if (self.git_markers) |marks| {
                     if (self.editor_settings.flag(.scrollbar_git_diff, null)) {
                         const projected = c.alloc().alloc(ui.TextFieldOptions.Viewport.Marker, marks.len) catch @panic("git markers");
-                        for (projected, marks) |*marker, git_mark| marker.* = .{ .line = git_mark.line, .color = switch (git_mark.kind) { .added => c.theme.accent, .modified => c.theme.focus, .deleted => c.theme.accent_pressed } };
+                        for (projected, marks) |*marker, git_mark| marker.* = .{ .line = git_mark.line, .color = switch (git_mark.kind) {
+                            .added => c.theme.accent,
+                            .modified => c.theme.focus,
+                            .deleted => c.theme.accent_pressed,
+                        } };
                         scroll.markers = projected;
                     }
                 }
             }
-            if (!self.edit_read_only and !self.edit_private)
-                @import("editor_annotations.zig").options(c, field.id(), edit, &self.editor_settings, self.language_name, &self.lsp, &field_options);
+            if (allowed) {
+                @import("editor_annotations.zig").options(c, field.id(), edit, prefs, self.language_name, &self.lsp, &field_options);
+                doc_lsp.options(c, field.id(), edit, prefs, self.language_name, &self.lsp, &field_options, self.draft_spans, &self.syntax);
+                linked_lsp.options(c, field.id(), edit, prefs.flag(.linked_edits, self.language_name), &self.lsp, &field_options);
+            }
+            if (self.definition_jump) |target| {
+                field_options.jump_to = target;
+                field_options.jump_alignment = prefs.choice(ui.ListReveal.Alignment, .go_to_definition_scroll_strategy, null);
+                self.definition_jump = null;
+            }
             const reply = ui.textField(c, translated(lang, "文档编辑器", "Document editor"), edit, field_options);
+            if (allowed) {
+                doc_lsp.afterField(c, outline_label, field.id(), reply, edit, prefs, self.language_name, &self.lsp);
+                linked_lsp.afterField(c, field.id(), reply, edit, prefs.flag(.linked_edits, self.language_name), &self.lsp);
+                if (self.lsp.status == .ready and !reply.changed and !reply.composing) {
+                    const offset = if (c.input.released and c.input.ctrl_down) reply.hover_offset else if (reply.id == c.focus and c.input.keyPressed(.f12, .{}))
+                        if (reply.selection) |range| range.end else null
+                    else
+                        null;
+                    if (offset) |at| self.lsp.definition = linked_lsp.position(edit.text(), at);
+                }
+            }
             if (self.toolbar_result.selection) |command| {
                 if (ui.selectTextField(c, reply, edit, switch (command) {
                     .all => .all,
@@ -461,7 +512,11 @@ pub const Workspace = struct {
                 const slot = ui.div(c).wFull();
                 defer slot.end();
                 const nav_reveal = if (self.navigation) |target| if (target.reveal) target.line else null else null;
-                const list = ui.virtualListReveal(c, "workspace-preview", lines.len, row_h, viewport, self.lsp.reveal orelse nav_reveal);
+                const reveal: ?ui.ListReveal = if (self.lsp.reveal) |index| .{
+                    .index = index,
+                    .alignment = self.editor_settings.choice(ui.ListReveal.Alignment, .go_to_definition_scroll_strategy, null),
+                } else if (nav_reveal) |index| .{ .index = index } else null;
+                const list = ui.virtualListScroll(c, "workspace-preview", lines.len, row_h, viewport, reveal);
                 if (list.stop != 0) {
                     if (self.lsp.reveal == null) {
                         if (self.navigation) |*target| target.reveal = false;

@@ -48,6 +48,7 @@ pub const Number = struct { min: f32, max: f32, step: f32, integer: bool };
 /// `json` fields are edited in settings.json only, as in the reference.
 pub const Kind = union(enum) { toggle, choice: []const Choice, number: Number, json };
 pub const Association = struct { language: []const u8, patterns: []const []const u8 };
+pub const FormatterExecutable = struct { path: []const u8, sha256: [32]u8 };
 pub const Value = union(enum) {
     flag: bool,
     choice: u8,
@@ -56,6 +57,9 @@ pub const Value = union(enum) {
     columns: []const u16,
     names: []const []const u8,
     associations: []const Association,
+    text: []const u8,
+    json: std.json.Value,
+    formatter_executable: FormatterExecutable,
 };
 pub const Scope = enum { global, language };
 /// Shown only while the parent choice field has this value (variant payloads).
@@ -107,7 +111,11 @@ pub const available: std.EnumSet(Id) = .initMany(&.{
     .whitespace_map_space,                  .whitespace_map_tab,                 .double_click_in_multibuffer,         .enable_language_server,
     .language_servers,                      .file_type_associations,             .completions_lsp,                     .completions_lsp_fetch_timeout_ms,
     .completions_lsp_insert_mode,           .diagnostics_max_severity,           .diagnostics_include_warnings,        .diagnostics_inline_enabled,
-    .diagnostics_inline_update_debounce_ms, .diagnostics_inline_padding,         .diagnostics_inline_min_column,
+    .diagnostics_inline_update_debounce_ms, .diagnostics_inline_padding,         .diagnostics_inline_min_column,       .linked_edits,
+    .go_to_definition_fallback,             .go_to_definition_scroll_strategy,   .lsp_results_location,                .semantic_tokens,
+    .document_folding_ranges,               .document_symbols,                   .lsp_highlight_debounce,              .diagnostics_lsp_pull_enabled,
+    .diagnostics_lsp_pull_debounce_ms,      .prettier_allowed,                   .prettier_parser,                     .prettier_options,
+    .prettier_executable,                   .debuggers,
 });
 
 /// A null value clears the setting at its scope so it inherits again.

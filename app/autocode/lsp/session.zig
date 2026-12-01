@@ -32,19 +32,19 @@ pub const Session = struct {
         target: Target,
 
         const Target = union(enum) {
-            definition: rpc.Position,
+            definition: struct { point: rpc.Position, references: bool = false },
             assistance: State.AssistRequest,
 
             fn position(self: Target) rpc.Position {
                 return switch (self) {
-                    .definition => |point| point,
+                    .definition => |query| query.point,
                     .assistance => |req| .{ .line = req.position.line, .character = req.position.character },
                 };
             }
 
             fn method(self: Target) []const u8 {
                 return switch (self) {
-                    .definition => "textDocument/definition",
+                    .definition => |query| if (query.references) "textDocument/references" else "textDocument/definition",
                     .assistance => |req| switch (req.kind) {
                         .hover => "textDocument/hover",
                         .signature => "textDocument/signatureHelp",
@@ -54,6 +54,12 @@ pub const Session = struct {
                         .colors => "textDocument/documentColor",
                         .format => if (req.end == null) "textDocument/formatting" else "textDocument/rangeFormatting",
                         .actions => "textDocument/codeAction",
+                        .highlights => "textDocument/documentHighlight",
+                        .linked => "textDocument/linkedEditingRange",
+                        .folds => "textDocument/foldingRange",
+                        .symbols => "textDocument/documentSymbol",
+                        .semantic => "textDocument/semanticTokens/full",
+                        .pull => "textDocument/diagnostic",
                     },
                 };
             }
@@ -82,6 +88,9 @@ pub const Session = struct {
     shutdown_result: Shutdown = .forced,
     sync: ?rpc.Sync = null,
     capabilities: ?std.EnumSet(State.AssistKind) = null,
+    legend: @import("document_features.zig").Legend = .{},
+    diagnostic_identifier: ?[]const u8 = null,
+    references_supported: bool = false,
     pending_select: bool = false,
     next_document: ?model.OwnedDocument = null,
     generation: ?u64 = null,
@@ -92,9 +101,9 @@ pub const Session = struct {
     next_assistance: ?Request = null,
     latest_assistance: ?i64 = null,
     outstanding_assistance: ?Request = null,
-    next_background: [4]?Request = @splat(null),
-    latest_background: [4]?i64 = @splat(null),
-    outstanding_background: [4]?Request = @splat(null),
+    next_background: [State.background_count]?Request = @splat(null),
+    latest_background: [State.background_count]?i64 = @splat(null),
+    outstanding_background: [State.background_count]?Request = @splat(null),
     next_id: i64 = rpc.first_request_id,
     replies: [8]rpc.Reply = undefined,
     reply_head: usize = 0,
@@ -139,7 +148,11 @@ pub const Session = struct {
     }
 
     pub fn definition(self: *Session, generation: u64, position: rpc.Position) !void {
-        try self.queueRequest(generation, .{ .definition = position });
+        try self.queueRequest(generation, .{ .definition = .{ .point = position } });
+    }
+
+    pub fn references(self: *Session, generation: u64, position: rpc.Position) !void {
+        try self.queueRequest(generation, .{ .definition = .{ .point = position, .references = true } });
     }
 
     /// Assistance kinds share one latest-result slot, independent of definition.
@@ -155,6 +168,7 @@ pub const Session = struct {
         if (target == .assistance) if (self.capabilities) |caps| {
             if (!caps.contains(target.assistance.kind)) return error.UnsupportedRequest;
         };
+        if (target == .definition and target.definition.references and !self.references_supported) return error.UnsupportedRequest;
         // LSP integers are signed 32-bit; never wrap a live request ID.
         const position = target.position();
         if (position.line > std.math.maxInt(i32) or position.character > std.math.maxInt(i32)) return error.InvalidPosition;
@@ -205,6 +219,7 @@ pub const Session = struct {
         defer self.mutex.unlock(self.io);
         const update = self.update;
         self.update.diagnostics = null;
+        self.update.diagnostic_refresh = false;
         self.update.definition = null;
         self.update.assistance = null;
         self.update.background = @splat(null);
@@ -458,7 +473,12 @@ pub const Session = struct {
             const opts = .{ .tabSize = query.tab_size, .insertSpaces = query.insert_spaces };
             switch (query.kind) {
                 .hints => return rpc.request(tx.pipe, tx.scratch, req.id, method, .{ .textDocument = document, .range = span }),
-                .lenses, .colors => return rpc.request(tx.pipe, tx.scratch, req.id, method, .{ .textDocument = document }),
+                .lenses, .colors, .folds, .symbols, .semantic => return rpc.request(tx.pipe, tx.scratch, req.id, method, .{ .textDocument = document }),
+                .pull => {
+                    const identifier = self.diagnostic_identifier;
+                    if (identifier) |name| return rpc.request(tx.pipe, tx.scratch, req.id, method, .{ .textDocument = document, .identifier = name });
+                    return rpc.request(tx.pipe, tx.scratch, req.id, method, .{ .textDocument = document });
+                },
                 .format => if (query.end != null) {
                     return rpc.request(tx.pipe, tx.scratch, req.id, method, .{ .textDocument = document, .range = span, .options = opts });
                 } else return rpc.request(tx.pipe, tx.scratch, req.id, method, .{ .textDocument = document, .options = opts }),
@@ -466,6 +486,8 @@ pub const Session = struct {
                 else => {},
             }
         }
+        if (req.target == .definition and req.target.definition.references)
+            return rpc.request(tx.pipe, tx.scratch, req.id, method, .{ .textDocument = document, .position = req.target.position(), .context = .{ .includeDeclaration = false } });
         try rpc.request(tx.pipe, tx.scratch, req.id, method, .{ .textDocument = document, .position = req.target.position() });
     }
 
@@ -473,7 +495,7 @@ pub const Session = struct {
         self.mutex.lockUncancelable(self.io);
         const definition_id = takeObsolete(&self.outstanding, self.latest_definition);
         const assistance_id = takeObsolete(&self.outstanding_assistance, self.latest_assistance);
-        var cancelled: [4]?i64 = undefined;
+        var cancelled: [State.background_count]?i64 = undefined;
         for (&self.outstanding_background, self.latest_background, &cancelled) |*slot, latest, *id| id.* = takeObsolete(slot, latest);
         self.mutex.unlock(self.io);
         for ([_]?i64{ definition_id, assistance_id } ++ cancelled) |obsolete| if (obsolete) |id|
@@ -589,6 +611,10 @@ pub const Session = struct {
                 self.replies[(self.reply_head + self.reply_count) % self.replies.len] = reply;
                 self.reply_count += 1;
                 self.changed.broadcast(self.io);
+                if (reply.acknowledged) {
+                    self.update.diagnostic_refresh = true;
+                    return true;
+                }
                 return false;
             }
             if (!std.mem.eql(u8, method, "textDocument/publishDiagnostics")) return false;
@@ -609,6 +635,17 @@ pub const Session = struct {
             if (rpc_error != null) return error.InitializeRejected;
             self.sync = try rpc.syncKind(result orelse return error.InvalidInitializeResult);
             self.capabilities = @import("document_assistance.zig").capabilities(result.?);
+            const caps = rpc.get(result.?, "capabilities").?;
+            if (rpc.get(caps, "semanticTokensProvider")) |provider| self.legend = .init(provider);
+            if (self.legend.len == 0) self.capabilities.?.remove(.semantic);
+            if (rpc.get(caps, "diagnosticProvider")) |provider| {
+                if (rpc.string(rpc.get(provider, "identifier"))) |name| {
+                    if (name.len > 256 or std.mem.indexOfScalar(u8, name, 0) != null) {
+                        self.capabilities.?.remove(.pull);
+                    } else self.diagnostic_identifier = try self.launch.arena.allocator().dupe(u8, name);
+                }
+            }
+            if (rpc.get(caps, "referencesProvider")) |v| self.references_supported = v == .object or (v == .bool and v.bool);
             self.changed.broadcast(self.io);
             return false;
         }
@@ -617,7 +654,8 @@ pub const Session = struct {
             if (response_id == req.id) {
                 self.outstanding = null;
                 if (self.latest_definition != req.id or self.generation != req.generation) return false;
-                const event = try model.copyDefinition(self.gpa, req.generation, payload);
+                const query = req.target.definition;
+                const event = try model.copyDefinition(self.gpa, req.generation, query.point, query.references, rpc_error == null and result != null, payload);
                 if (self.update.definition) |*old| old.arena.deinit();
                 self.update.definition = event;
                 return true;
@@ -628,7 +666,17 @@ pub const Session = struct {
             if (response_id != req.id) continue;
             slot.* = null;
             if (latest != req.id or self.generation != req.generation) return false;
-            const event = try model.copyAssistance(self.gpa, req.generation, req.target.assistance, payload);
+            if (req.target.assistance.kind == .pull) {
+                const kind = rpc.string(rpc.get(payload, "kind")) orelse return false;
+                if (!std.mem.eql(u8, kind, "full")) return false;
+                const items = rpc.get(payload, "items") orelse return false;
+                if (items != .array) return false;
+                const event = try model.copyDiagnostics(self.gpa, req.generation, items.array.items);
+                if (self.update.diagnostics) |*old| old.arena.deinit();
+                self.update.diagnostics = event;
+                return true;
+            }
+            const event = try model.copyAssistance(self.gpa, req.generation, req.target.assistance, payload, &self.legend);
             if (output.*) |*old| old.arena.deinit();
             output.* = event;
             return true;
@@ -637,7 +685,7 @@ pub const Session = struct {
         if (response_id != req.id) return false;
         self.outstanding_assistance = null;
         if (self.latest_assistance != req.id or self.generation != req.generation) return false;
-        var event = try model.copyAssistance(self.gpa, req.generation, req.target.assistance, payload);
+        var event = try model.copyAssistance(self.gpa, req.generation, req.target.assistance, payload, &self.legend);
         errdefer event.arena.deinit();
         if (req.target.assistance.kind == .actions) {
             const wire = self.wire;
@@ -667,4 +715,8 @@ test "assistance transport is independent of definition and drops stale results"
 
 test "assistance releases unread results on replacement and deselection" {
     try @import("session_test.zig").assistanceOwnership(Session, Session.receiveLocked);
+}
+
+test "document pulls ignore stale generations and related documents" {
+    try @import("session_test.zig").pullFreshness(Session, Session.receiveLocked);
 }

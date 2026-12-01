@@ -11,6 +11,7 @@ const trust = @import("workspace_trust.zig");
 const Allocator = std.mem.Allocator;
 const save_format = @import("workspace_save_format.zig");
 const workspace_format = @import("workspace_format.zig");
+const prettier = @import("workspace_prettier.zig");
 const bom_bytes = "\xef\xbb\xbf";
 
 const Buffer = struct {
@@ -67,10 +68,20 @@ pub const State = struct {
     last_selected: ?[]u8 = null,
     focused_generation: ?usize = null,
     window_active: bool = false,
-    pending_format: ?struct { generation: usize, revision: u64, started_at: u64, token: u64, autosave: bool } = null,
+    pending_format: ?struct { generation: usize, revision: u64, started_at: u64, token: u64, autosave: bool, external: bool } = null,
+    prettier_job: ?*prettier.Job = null,
     format_token: u64 = 0,
 
+    fn cancelPendingFormat(self: *State) void {
+        if (self.pending_format) |pending| if (pending.external) self.prettier_job.?.cancel();
+        self.pending_format = null;
+    }
+
     pub fn deinit(self: *State, gpa: Allocator) void {
+        if (self.prettier_job) |job| {
+            job.cancel();
+            job.deinit();
+        }
         for (self.buffers.items) |*buffer| buffer.deinit(gpa);
         self.buffers.deinit(gpa);
         if (self.last_workspace) |root| gpa.free(root);
@@ -128,7 +139,7 @@ pub fn protected(app: *const Workbench, path: []const u8) bool {
     return app.config.general.redact_private_values and private(app.config.general, path);
 }
 
-fn private(general: settings.General, path: []const u8) bool {
+pub fn private(general: settings.General, path: []const u8) bool {
     // Fail closed for unsupported names, paths with alternate separators, and
     // Windows short-name aliases. These are never persisted as drafts either.
     if (!files.validRelative(path) or (builtin.os.tag == .windows and std.mem.indexOfScalar(u8, path, '~') != null)) return true;
@@ -280,12 +291,15 @@ pub fn beforeFrame(app: *Workbench) void {
         const delay: u64 = @intFromFloat(prefs.number(.autosave_delay, null));
         for (app.editor.buffers.items) |buffer| {
             if (!buffer.dirty or buffer.autosave_failed or protected(app, buffer.path)) continue;
+            if (app.editor.pending_format) |pending| {
+                if (pending.generation == buffer.generation and pending.revision == buffer.value.revision) continue;
+            }
             const remaining: u32 = @intCast(@max(16, delay -| (app.window.ctx.time_ms -| buffer.changed_at)));
             space.autosave_wait = @min(space.autosave_wait orelse remaining, remaining);
         }
     }
     if (app.editor.pending_format) |pending| {
-        const delay: u32 = @intCast(@max(16, 2000 -| (app.window.ctx.time_ms -| pending.started_at)));
+        const delay: u32 = @intCast(@max(16, prettier.timeout_ms -| (app.window.ctx.time_ms -| pending.started_at)));
         space.autosave_wait = @min(space.autosave_wait orelse delay, delay);
     }
 }
@@ -299,7 +313,6 @@ pub fn afterFrame(app: *Workbench) void {
     if (state.recovery_attempted and !state.recovery_loaded and app.shell.path_notice == null)
         report(app, .draft_recovery_failed);
     collectChanges(app);
-    processPendingFormat(app);
     const space = &app.shell.workspace;
     if (space.edit_action) |action| {
         space.edit_action = null;
@@ -308,6 +321,7 @@ pub fn afterFrame(app: *Workbench) void {
         };
         app.window.waker().wake();
     }
+    processPendingFormat(app);
     autosave(app);
 
     if (space.draft_request) |path| {
@@ -331,24 +345,38 @@ pub fn afterFrame(app: *Workbench) void {
     remember(app);
 }
 
+fn formatLanguage(app: *const Workbench, path: []const u8) ?[]const u8 {
+    const entry = app.config.matchLanguage(path) orelse return null;
+    return entry.definition.name;
+}
+
+fn wholeDocumentFormat(app: *const Workbench, lang: ?[]const u8) bool {
+    return switch (app.config.editor.choice(settings.editor.FormatOnSave, .format_on_save, lang)) {
+        .off, .modifications => false,
+        .on, .modifications_if_available => true,
+    };
+}
+
 fn beginFormatSave(app: *Workbench, buffer: *Buffer, is_autosave: bool) bool {
-    if (!recovery.samePath(buffer.path, app.selected orelse "") or private(app.config.general, buffer.path)) return false;
-    const lang = if (app.config.matchLanguage(buffer.path)) |entry| entry.definition.name else null;
-    const mode = app.config.editor.choice(settings.editor.FormatOnSave, .format_on_save, lang);
-    switch (mode) {
-        .off, .modifications => return false,
-        .on, .modifications_if_available => {},
-    }
-    // Git range discovery is intentionally unavailable here. The fallback mode formats
-    // the whole document; strict modifications mode skips before reaching this function.
-    if (app.shell.workspace.lsp.status != .ready) return false;
-    if (app.shell.workspace.edit_composing) return false;
+    const lang = formatLanguage(app, buffer.path);
+    if (!wholeDocumentFormat(app, lang) or !recovery.samePath(buffer.path, app.selected orelse "") or
+        private(app.config.general, buffer.path) or app.shell.workspace.edit_composing) return false;
+    // Git range discovery is unavailable; strict modifications mode skips above.
     if (app.editor.pending_format) |*pending| {
         if (pending.generation == buffer.generation and pending.revision == buffer.value.revision) {
             pending.autosave = pending.autosave and is_autosave;
             return true;
         }
+        app.editor.cancelPendingFormat();
     }
+    const external = if (app.editor.prettier_job == null) if (trust.executionRoot(app)) |root| blk: {
+        app.editor.prettier_job = prettier.Job.start(app.allocator, app.io, app.window.waker(), &app.config.editor, buffer.path, lang, root, buffer.value.text()) catch {
+            app.log.warn("app.workspace.prettier_unavailable", .{});
+            break :blk false;
+        };
+        break :blk app.editor.prettier_job != null;
+    } else false else false;
+    if (!external and app.shell.workspace.lsp.status != .ready) return false;
     app.editor.format_token +%= 1;
     app.shell.workspace.lsp.format_result = null;
     app.editor.pending_format = .{
@@ -357,8 +385,9 @@ fn beginFormatSave(app: *Workbench, buffer: *Buffer, is_autosave: bool) bool {
         .started_at = app.window.ctx.time_ms,
         .token = app.editor.format_token,
         .autosave = is_autosave,
+        .external = external,
     };
-    app.shell.workspace.lsp.format_request = .{
+    if (!external) app.shell.workspace.lsp.format_request = .{
         .kind = .format,
         .position = .{},
         .revision = buffer.value.revision,
@@ -371,33 +400,48 @@ fn beginFormatSave(app: *Workbench, buffer: *Buffer, is_autosave: bool) bool {
 }
 
 fn processPendingFormat(app: *Workbench) void {
-    const pending = app.editor.pending_format orelse return;
+    const state = &app.editor;
+    defer if (state.prettier_job) |job| {
+        if ((state.pending_format == null or !state.pending_format.?.external) and job.complete.load(.acquire)) {
+            state.prettier_job = null;
+            job.deinit();
+        }
+    };
+    const pending = state.pending_format orelse return;
     const index = for (app.editor.buffers.items, 0..) |*buffer, i| {
         if (buffer.generation == pending.generation) break i;
     } else {
-        app.editor.pending_format = null;
+        state.cancelPendingFormat();
         return;
     };
     const buffer = &app.editor.buffers.items[index];
     const space = &app.shell.workspace;
-    if (buffer.value.revision != pending.revision or !buffer.dirty or
-        !recovery.samePath(buffer.path, app.selected orelse "") or protected(app, buffer.path) or space.masked or
+    const lang = formatLanguage(app, buffer.path);
+    if (buffer.value.revision != pending.revision or !buffer.dirty or space.open_request != null or
+        !recovery.samePath(buffer.path, app.selected orelse "") or private(app.config.general, buffer.path) or space.masked or
         space.edit_composing or !trust.executionAllowed(app))
     {
-        app.editor.pending_format = null;
+        state.cancelPendingFormat();
         return;
     }
     const result = app.shell.workspace.lsp.format_result;
-    const matching = if (result) |reply| reply.request.kind == .format and
+    const matching = !pending.external and if (result) |reply| reply.request.kind == .format and
         reply.request.revision == pending.revision and reply.request.token == pending.token else false;
-    const timed_out = app.window.ctx.time_ms -| pending.started_at >= 2000;
-    if (!matching and !timed_out) return;
-    app.editor.pending_format = null;
+    const timed_out = app.window.ctx.time_ms -| pending.started_at >= prettier.timeout_ms;
+    const job = if (pending.external) state.prettier_job.? else null;
+    const completed = if (job) |j| j.complete.load(.acquire) else false;
+    const allowed = wholeDocumentFormat(app, lang) and if (job) |j| if (trust.executionRoot(app)) |root|
+        j.stillAllowed(&app.config.editor, buffer.path, lang, root)
+    else
+        false else true;
+    if (!matching and !completed and !timed_out and allowed) return;
+    state.pending_format = null;
     defer app.window.waker().wake();
+    if (job) |j| if (!completed) j.cancel();
     app.shell.workspace.lsp.format_result = null;
     if (!trust.validateExecutionRoot(app)) return;
     const root = app.workspace_path orelse return;
-    const formatted: ?[]u8 = if (matching) if (result.?.edits) |edits|
+    const formatted: ?[]u8 = if (allowed and matching) if (result.?.edits) |edits|
         workspace_format.apply(app.allocator, buffer.value.text(), edits) catch {
             if (pending.autosave) buffer.autosave_failed = true;
             if (recovery.samePath(buffer.path, app.selected orelse "")) app.shell.workspace.edit_note = .invalid_edit;
@@ -406,7 +450,11 @@ fn processPendingFormat(app: *Workbench) void {
     else
         null else null;
     defer if (formatted) |bytes| app.allocator.free(bytes);
-    saveBuffer(app, root, buffer, pending.autosave, formatted) catch |err| {
+    const external_text = if (job) |j| if (allowed and completed) j.result catch blk: {
+        app.log.warn("app.workspace.prettier_failed", .{});
+        break :blk null;
+    } else null else null;
+    saveBuffer(app, root, buffer, pending.autosave, external_text orelse formatted) catch |err| {
         if (pending.autosave) {
             buffer.autosave_failed = true;
         }
@@ -490,9 +538,15 @@ fn saveError(space: *Workspace, err: anyerror) void {
 }
 
 fn saveBuffer(app: *Workbench, root: []const u8, buffer: *Buffer, keep_open: bool, formatted: ?[]const u8) !void {
+    // A formatter result may be within the pipe limit but exceed the disk budget
+    // once BOM/CRLF are applied. Preserve the user's draft in that case.
     const gpa = app.allocator;
     const lang = if (app.config.matchLanguage(buffer.path)) |entry| entry.definition.name else null;
-    const bytes = try save_format.encode(gpa, formatted orelse buffer.value.text(), buffer.bom, buffer.crlf, buffer.existing_eol, &app.config.editor, lang);
+    const bytes = save_format.encode(gpa, formatted orelse buffer.value.text(), buffer.bom, buffer.crlf, buffer.existing_eol, &app.config.editor, lang) catch |err|
+        if (formatted != null and (err == error.TooLarge or err == error.InvalidUtf8))
+            try save_format.encode(gpa, buffer.value.text(), buffer.bom, buffer.crlf, buffer.existing_eol, &app.config.editor, lang)
+        else
+            return err;
     defer gpa.free(bytes);
     const version = try files.save(gpa, app.io, root, buffer.path, buffer.base, buffer.identity, bytes);
     app.editor.journal_dirty = app.editor.journal_dirty or buffer.published;
@@ -576,6 +630,7 @@ pub fn saveCopy(app: *Workbench, destination: []const u8) !void {
 pub fn selected(app: *Workbench) void {
     const state = &app.editor;
     const space = &app.shell.workspace;
+    state.cancelPendingFormat();
     var i: usize = state.buffers.items.len;
     while (i != 0) {
         i -= 1;
@@ -734,7 +789,7 @@ fn resetProject(app: *Workbench) void {
     state.journal_dirty = false;
     state.focused_generation = null;
     state.window_active = false;
-    state.pending_format = null;
+    state.cancelPendingFormat();
 }
 
 /// Workbench teardown leaves the session metadata intact but releases the lease.
@@ -869,6 +924,7 @@ test "editor validates bytes and preserves BOM and uniform CRLF" {
 test {
     _ = recovery;
     _ = save_format;
+    _ = prettier;
 }
 
 test "workspace drafts survive switching and crash recovery; private drafts veto close" {

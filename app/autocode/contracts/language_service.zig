@@ -10,7 +10,12 @@ pub const State = struct {
         message: []const u8 = "",
     };
     pub const DiagnosticPublication = struct { serial: u64, revision: ?u64 };
-    pub const AssistKind = enum { hover, signature, completion, hints, lenses, colors, format, actions };
+    pub const AssistKind = enum { hover, signature, completion, hints, lenses, colors, format, actions, highlights, linked, folds, symbols, semantic, pull };
+    pub const TokenKind = enum { namespace, type, parameter, variable, property, function, keyword, comment, string, number, operator, other };
+    pub const document_count = 8;
+    pub const format_slot = document_count;
+    pub const pull_slot = document_count + 1;
+    pub const background_count = document_count + 2;
     pub const AssistRequest = struct {
         kind: AssistKind,
         position: Position,
@@ -25,6 +30,7 @@ pub const State = struct {
         text: []const u8 = "",
         hint: enum { other, type, parameter } = .other,
         color: ?[4]f32 = null,
+        semantic: ?TokenKind = null,
     };
     pub const TextEdit = struct { range: Range, text: []const u8 };
     pub const CodeAction = struct { title: []const u8, uri: []const u8, edits: []const TextEdit };
@@ -51,11 +57,12 @@ pub const State = struct {
     /// Borrowed until the next host hook; use only for the matching request and revision.
     assist_result: ?AssistResult = null,
     apply_action: ?struct { request: AssistRequest, index: usize } = null,
-    document_requests: [3]?AssistRequest = @splat(null),
-    document_results: [3]?AssistResult = @splat(null),
+    document_requests: [document_count]?AssistRequest = @splat(null),
+    document_results: [document_count]?AssistResult = @splat(null),
     format_request: ?AssistRequest = null,
     format_result: ?AssistResult = null,
     notice: ?Notice = null,
+    wake_after_ms: ?u32 = null,
     details: []const u8 = "",
     diagnostics: []const u8 = "",
     /// Borrowed from the controller for the current document generation.
@@ -71,11 +78,20 @@ pub const State = struct {
             .hints => 0,
             .lenses => 1,
             .colors => 2,
+            .highlights => 3,
+            .linked => 4,
+            .folds => 5,
+            .symbols => 6,
+            .semantic => 7,
             else => null,
         };
     }
 
     pub fn backgroundIndex(kind: AssistKind) ?usize {
-        return if (kind == .format) 3 else documentIndex(kind);
+        return switch (kind) {
+            .format => format_slot,
+            .pull => pull_slot,
+            else => documentIndex(kind),
+        };
     }
 };

@@ -116,6 +116,24 @@ pub const VirtualList = struct {
     }
 };
 
+pub const ListReveal = struct {
+    index: usize,
+    alignment: Alignment = .minimum,
+
+    pub const Alignment = enum { center, minimum, top, preserve };
+
+    fn offset(self: ListReveal, current: f32, row_height: f32, viewport: f32, max: f32) f32 {
+        const top = @as(f32, @floatFromInt(self.index)) * row_height;
+        const centered = top - (viewport - row_height) / 2;
+        return std.math.clamp(switch (self.alignment) {
+            .center => centered,
+            .top => top,
+            .preserve => if (top >= current and top + row_height <= current + viewport) current else centered,
+            .minimum => if (top < current or row_height >= viewport) top else @max(current, top + row_height - viewport),
+        }, 0, max);
+    }
+};
+
 /// Only emit rows in [first, stop), each `row_height` tall. Give each a stable data key.
 /// Invalid geometry produces an empty viewport. The visible range includes one spare row.
 pub fn virtualList(
@@ -138,6 +156,17 @@ pub fn virtualListReveal(
     height: f32,
     reveal: ?usize,
 ) VirtualList {
+    return virtualListScroll(c, label, count, row_height, height, if (reveal) |index| .{ .index = index } else null);
+}
+
+pub fn virtualListScroll(
+    c: *context.Context,
+    label: []const u8,
+    count: usize,
+    row_height: f32,
+    height: f32,
+    reveal: ?ListReveal,
+) VirtualList {
     const area = scrollArea(c, label, height);
     c.node(area.viewport.index).semantic = .list;
     const total = @as(f32, @floatFromInt(count)) * row_height;
@@ -147,15 +176,8 @@ pub fn virtualListReveal(
     const state = c.useState(context.ScrollState, area.viewport.id());
     const max = @max(0, total - area.height);
     var offset = @min(state.offset.y, max);
-    if (reveal) |i| if (i < count) {
-        const top = @as(f32, @floatFromInt(i)) * row_height;
-        const bottom = top + row_height;
-        if (top < offset or row_height >= area.height) {
-            offset = top;
-        } else if (bottom > offset + area.height) {
-            offset = bottom - area.height;
-        }
-        offset = std.math.clamp(offset, 0, max);
+    if (reveal) |request| if (request.index < count) {
+        offset = request.offset(offset, row_height, area.height, max);
         state.offset.y = offset;
     };
     const first = rowIndex(@floor(offset / row_height), count);
@@ -173,4 +195,15 @@ pub fn virtualListReveal(
 
 fn rowIndex(value: f32, count: usize) usize {
     return if (value >= @as(f32, @floatFromInt(count))) count else @intFromFloat(value);
+}
+
+test "list reveal aligns and clamps a navigation target" {
+    const t = std.testing;
+    for ([_]struct { ListReveal.Alignment, f32 }{ .{ .center, 160 }, .{ .minimum, 120 }, .{ .top, 200 }, .{ .preserve, 160 } }) |case| {
+        const request: ListReveal = .{ .index = 10, .alignment = case[0] };
+        try t.expectEqual(case[1], request.offset(40, 20, 100, 300));
+    }
+    try t.expectEqual(@as(f32, 160), (ListReveal{ .index = 9, .alignment = .preserve }).offset(160, 20, 100, 300));
+    try t.expectEqual(@as(f32, 300), (ListReveal{ .index = 19, .alignment = .top }).offset(40, 20, 100, 300));
+    try t.expectEqual(@as(f32, 0), (ListReveal{ .index = 0, .alignment = .center }).offset(40, 20, 100, 300));
 }

@@ -10,8 +10,10 @@ pub fn capabilities(payload: rpc.Value) std.EnumSet(State.AssistKind) {
     const caps = get(payload, "capabilities") orelse return .{};
     var supported: std.EnumSet(State.AssistKind) = .{};
     const names = .{
-        .hoverProvider,    .signatureHelpProvider, .completionProvider,         .inlayHintProvider,
-        .codeLensProvider, .colorProvider,         .documentFormattingProvider, .codeActionProvider,
+        .hoverProvider,             .signatureHelpProvider,      .completionProvider,         .inlayHintProvider,
+        .codeLensProvider,          .colorProvider,              .documentFormattingProvider, .codeActionProvider,
+        .documentHighlightProvider, .linkedEditingRangeProvider, .foldingRangeProvider,       .documentSymbolProvider,
+        .semanticTokensProvider,    .diagnosticProvider,
     };
     inline for (std.enums.values(State.AssistKind), names) |kind, name| {
         if (get(caps, @tagName(name))) |value| {

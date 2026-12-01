@@ -306,6 +306,12 @@ pub fn draw(c: *context.Context, m: Metrics, lines: Lines, d: Display, p: Paint,
         const radius = if (a.rounded_selection) @min(c.theme.radius, h / 4) else 0;
         if (focus and a.selection_highlight and d.mark == null and d.selection.start != d.selection.end)
             occurrences(cv, m, lines, d.selection, p.secondary, first, last, scroll.*, contrastFill(c.theme.text, over(c.theme.focus.withAlpha(0.32), p.background), a.minimum_contrast_for_highlights), radius);
+        if (focus and d.mark == null) if (p.ornaments.document_highlights) |matches| {
+            if (matches.caret == d.caret.at) {
+                const color = contrastFill(c.theme.text, over(c.theme.accent.withAlpha(0.22), p.background), a.minimum_contrast_for_highlights);
+                for (matches.ranges) |r| highlight(cv, m, lines, r, first, last, scroll.*, color, radius);
+            }
+        };
         const has_selection = d.selection.start != d.selection.end or blk: {
             for (p.secondary) |cur| if (cur.selection.start != cur.selection.end) break :blk true;
             break :blk false;
@@ -319,15 +325,14 @@ pub fn draw(c: *context.Context, m: Metrics, lines: Lines, d: Display, p: Paint,
     }
     const text_top = if (m.line_height == null) 0 else (h - m.text.lineHeight(m.style)) / 2;
     var brackets: decorations.Brackets = .{};
-    if (p.ornaments.brackets and first < last) brackets.scan(str[0..lines.rows[first].start]);
+    var bracket_at: usize = 0;
     for (first..last) |row| {
         const r = lines.range(row);
         const top = @as(f32, @floatFromInt(row)) * h - y;
         const line = str[r.start..r.end];
-        if (p.ornaments.brackets) {
-            if (r.start != 0 and str[r.start - 1] == '\n') brackets.scan("\n");
-            brackets.draw(cv, m, line, -x, top + text_top);
-        } else cv.text(.{ .x = -x, .y = top + text_top }, line, m.style, c.theme.text);
+        if (p.ornaments.brackets) brackets.scan(str[bracket_at..r.start]);
+        decorations.paintText(cv, m, line, r, -x, top + text_top, p.ornaments.styled_runs, if (p.ornaments.brackets) &brackets else null);
+        bracket_at = r.end;
         decorations.spaces(cv, m, line, .{
             .x = x,
             .y = top,

@@ -22,6 +22,7 @@ pub const Workspace = @import("workspace.zig").Workspace;
 pub const FileIconsProvider = @import("workspace.zig").FileIconsProvider;
 pub const Conversation = @import("conversation.zig").Conversation;
 pub const TerminalPane = @import("terminal_pane.zig").TerminalPane;
+pub const Debugger = @import("debugger_view.zig").State;
 /// A zero-based source position for a requested file preview.
 pub const PreviewPosition = document_nav.Position;
 
@@ -59,6 +60,7 @@ pub const Shell = struct {
     focus_request: ?FocusDestination = null,
     project_name: ?[]const u8 = null,
     security: WorkspaceSecurity.State = .{},
+    debugger: Debugger = .{},
     menu: app_menu.Menu = .{},
     text_field_focus: ui.Id = 0,
     project_focus_toggle: bool = false,
@@ -102,6 +104,7 @@ pub const Shell = struct {
 
     /// Closes the current preview tab without closing the project tree.
     pub fn hideWorkspace(s: *Shell) void {
+        s.workspace.clearDefinitionResults();
         s.workspace_open = false;
         s.center.split = null;
         if (s.active_tab == .workspace) s.active_tab = if (s.conversation != null) .chat else .overview;
@@ -161,6 +164,7 @@ pub const Shell = struct {
         s.preferences.deinit();
         s.navigation.deinit();
         s.document_nav.deinit();
+        s.debugger.deinit();
         if (s.path_dialog_value) |*value| value.deinit();
     }
 
@@ -182,7 +186,8 @@ pub const Shell = struct {
     pub fn settingsOpen(s: *const Shell) bool {
         return s.theme_picker.open or s.icon_picker.open or s.settings_menu.keymap_open or
             s.settings_menu.open or (s.preferences.open and !s.preferences.detached) or s.navigation.open or
-            s.document_nav.open or s.path_dialog_open or s.security.prompt.kind != null;
+            s.document_nav.open or s.path_dialog_open or s.security.prompt.kind != null or
+            (if (s.workspace.definition_results) |result| result.open and result.mode == .picker else false);
     }
 
     /// Draws the workspace. Dock preferences are retained across resize and hide/show.
@@ -221,7 +226,7 @@ pub const Shell = struct {
             s.dispatchMenu(c, cmd);
         }
         const blocked = menu_was_open or s.menu.open or s.center.split_menu or settings_were_open or
-            s.settingsOpen() or chat_menu_open or c.keyboard_target != 0 or
+            s.settingsOpen() or chat_menu_open or s.debugger.open or c.keyboard_target != 0 or
             (c.focus != 0 and c.focus == s.terminal_focus);
         const text_field = c.focus != 0 and c.focus == s.text_field_focus;
         if (s.menu.shortcut(c, blocked, text_field)) |cmd| s.dispatchMenu(c, cmd);
@@ -248,6 +253,8 @@ pub const Shell = struct {
         if (s.security.mode == .trusted or s.security.mode == .blanket)
             c.frame_after_ms = @min(c.frame_after_ms orelse 1000, 1000);
         if (s.workspace.autosave_wait) |delay| c.frame_after_ms = @min(c.frame_after_ms orelse delay, delay);
+        if (s.workspace.syntax_wait) |delay| c.frame_after_ms = @min(c.frame_after_ms orelse delay, delay);
+        if (s.workspace.lsp.wake_after_ms) |delay| c.frame_after_ms = @min(c.frame_after_ms orelse delay, delay);
         if (s.terminal != null) {
             ui.spacer(c);
             if (ui.iconButton(c, "status-terminal", s.locale.text(.terminal), .terminal, .{
@@ -273,6 +280,7 @@ pub const Shell = struct {
         };
         if (s.active_tab != .workspace) s.document_nav.open = false;
         s.document_nav.draw(c, s.locale, &s.workspace);
+        s.debugger.draw(c, s.locale);
         s.drawPathDialog(c);
         if (!s.preferences.detached or s.security.prompt.kind != .blanket)
             s.security.prompt.draw(c, s.locale);
@@ -352,6 +360,7 @@ pub const Shell = struct {
             .close_project => s.open_location = .close_project,
             .close_editor => s.closeActive(c),
             .sidebar => s.toggleSidebar(s.left.active),
+            .debugger_panel => s.debugger.open = true,
             .terminal => s.toggleTerminal(c),
             .minimize => c.request(.minimize),
             .maximize_restore => c.request(.toggle_maximize),
@@ -483,6 +492,8 @@ test {
     _ = @import("editor_assistance.zig");
     _ = @import("editor_completion.zig");
     _ = @import("editor_annotations.zig");
+    _ = @import("editor_document_lsp.zig");
+    _ = @import("definition_results.zig");
     _ = WorkspaceSecurity;
 }
 

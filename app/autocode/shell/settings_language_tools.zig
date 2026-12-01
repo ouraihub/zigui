@@ -36,6 +36,8 @@ pub fn draw(page: *Page, c: *ui.Context, locale: Locale, pane: ui.Div, entry: na
         }
         if (index == @backingInt(Group.languages)) {
             drawLanguages(g);
+        } else if (index == @backingInt(Group.debuggers)) {
+            drawDebuggers(g);
         } else {
             for (E.fields, 0..) |_, i| {
                 const id: E.Id = @fromBackingInt(@intCast(i));
@@ -44,6 +46,42 @@ pub fn draw(page: *Page, c: *ui.Context, locale: Locale, pane: ui.Div, entry: na
         }
     }
     return focus;
+}
+
+fn drawDebuggers(g: Grid) void {
+    const name = tr(g.l, "Debuggers", "调试器");
+    const language = g.p.editor_language;
+    const box = rows.row(g.c, g.stacked);
+    defer box.end();
+    const label = rows.label(g.c, g.stacked);
+    rows.name(g.c, name);
+    rows.detail(g.c, tr(g.l, "Choose the adapter for this language. Install LLVM lldb-dap on PATH and launch a native executable with debug symbols from the Debugger Panel.", "选择此语言的调试适配器。请在 PATH 中安装 LLVM lldb-dap，然后从调试器面板启动带调试符号的本机程序。"));
+    label.end();
+    const explicit = g.p.editor_settings.explicit(.debuggers, language);
+    const effective = g.p.editor_settings.get(.debuggers, language);
+    const configured = struct {
+        fn lldb(value: E.Value) bool {
+            for (value.names) |item| if (std.mem.eql(u8, item, "lldb-dap")) return true;
+            return false;
+        }
+    }.lldb;
+    const enabled = if (effective) |value| configured(value) else true;
+    const choices = [_][]const u8{
+        if (language == null) tr(g.l, "Default (LLVM LLDB DAP)", "默认（LLVM LLDB DAP）") else if (enabled)
+            tr(g.l, "Inherit (LLVM LLDB DAP)", "继承（LLVM LLDB DAP）")
+        else
+            tr(g.l, "Inherit (disabled)", "继承（禁用）"),
+        "LLVM LLDB DAP",
+        tr(g.l, "Disabled", "禁用"),
+    };
+    const selected: usize = if (explicit) |value| if (configured(value)) 1 else 2 else 0;
+    if (rows.select(g.c, "debugger-choice", name, &choices, selected, "", g.width).picked) |index| {
+        g.p.requested = .{ .editor = .{ .id = .debuggers, .language = language, .value = switch (index) {
+            1 => .{ .names = &.{"lldb-dap"} },
+            2 => .{ .names = &.{} },
+            else => null,
+        } } };
+    }
 }
 
 fn drawLanguages(g: Grid) void {

@@ -29,6 +29,8 @@ test {
     _ = @import("workspace_view_test.zig");
     _ = @import("terminal_host.zig");
     _ = @import("workspace_editor.zig");
+    _ = @import("workspace_definition.zig");
+    _ = @import("definition_position.zig");
     _ = @import("workspace_trust.zig");
     _ = @import("keymap_host_test.zig");
 }
@@ -227,4 +229,8 @@ fn loadReplay(chat: *shell.Conversation, gpa: std.mem.Allocator, io: std.Io, pat
     const bytes = try reader.interface.allocRemaining(gpa, limit);
     defer gpa.free(bytes);
     try chat.importCodex(bytes);
+}
+
+test {
+    _ = @import("platform/windows/debugger.zig");
 }

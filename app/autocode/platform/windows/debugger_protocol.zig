@@ -1,0 +1,164 @@
+//! The built-in LLDB profile speaks only stdio DAP, never adapter commands or reverse requests.
+const std = @import("std");
+const proc = @import("zigui_proc");
+const Value = std.json.Value;
+
+pub const max_body = 1024 * 1024;
+pub const first_continue = 5;
+
+pub fn send(gpa: std.mem.Allocator, out: *std.Io.Writer, seq: u32, command: []const u8, arguments: anytype) !void {
+    const body = try std.json.Stringify.valueAlloc(gpa, .{
+        .type = "request",
+        .seq = seq,
+        .command = command,
+        .arguments = arguments,
+    }, .{});
+    defer gpa.free(body);
+    try proc.writeStdio(out, body);
+    try out.flush();
+}
+
+pub fn initialize(gpa: std.mem.Allocator, out: *std.Io.Writer) !void {
+    try send(gpa, out, 1, "initialize", .{
+        .clientID = "autocode",
+        .adapterID = "lldb-dap",
+        .linesStartAt1 = true,
+        .columnsStartAt1 = true,
+        .pathFormat = "path",
+        .supportsRunInTerminalRequest = false,
+        .supportsStartDebuggingRequest = false,
+        .@"$__lldb_sourceInitFile" = false,
+    });
+}
+
+pub fn field(object: Value, name: []const u8) Value {
+    return if (object == .object) object.object.get(name) orelse .null else .null;
+}
+
+pub fn text(value: Value) []const u8 {
+    return if (value == .string) value.string else "";
+}
+
+fn is(value: Value, expected: []const u8) bool {
+    return std.mem.eql(u8, text(value), expected);
+}
+
+pub fn positive(value: Value) ?u32 {
+    if (value != .integer or value.integer <= 0 or value.integer > std.math.maxInt(i32)) return null;
+    return @intCast(value.integer);
+}
+
+fn yes(value: Value) bool {
+    return value == .bool and value.bool;
+}
+
+pub const Message = union(enum) {
+    ignore,
+    initialized,
+    stopped: struct { thread: u32, breakpoint: bool },
+    ended,
+    response: struct { id: u32, command: []const u8, ok: bool, body: Value },
+};
+
+pub fn decode(value: Value) !Message {
+    const kind = field(value, "type");
+    if (is(kind, "event")) {
+        const name = field(value, "event");
+        if (is(name, "initialized")) return .initialized;
+        if (is(name, "terminated") or is(name, "exited")) return .ended;
+        if (is(name, "stopped")) {
+            const body = field(value, "body");
+            return .{ .stopped = .{
+                .thread = positive(field(body, "threadId")) orelse return error.InvalidDapMessage,
+                .breakpoint = is(field(body, "reason"), "breakpoint"),
+            } };
+        }
+        return .ignore;
+    }
+    if (is(kind, "response")) return .{ .response = .{
+        .id = positive(field(value, "request_seq")) orelse return error.InvalidDapMessage,
+        .command = text(field(value, "command")),
+        .ok = yes(field(value, "success")),
+        .body = field(value, "body"),
+    } };
+    // Unsupported reverse requests are terminal, never instructions for the host to execute.
+    return error.InvalidDapMessage;
+}
+
+pub const Startup = struct {
+    initialize_ok: bool = false,
+    launch_ok: bool = false,
+    initialized_event: bool = false,
+    breakpoint_ok: bool = false,
+    configuration_ok: bool = false,
+
+    pub const Next = enum { ignore, launch, breakpoint, configure, ready };
+
+    pub fn accept(self: *Startup, message: Message) !Next {
+        switch (message) {
+            .initialized => {
+                if (!self.initialize_ok or self.initialized_event) return error.InvalidDapMessage;
+                self.initialized_event = true;
+                return .breakpoint;
+            },
+            .response => |reply| {
+                switch (reply.id) {
+                    1 => {
+                        if (self.initialize_ok or !std.mem.eql(u8, reply.command, "initialize")) return error.InvalidDapMessage;
+                        if (!reply.ok or !yes(field(reply.body, "supportsConfigurationDoneRequest"))) return error.IncompatibleAdapter;
+                        self.initialize_ok = true;
+                        return .launch;
+                    },
+                    2 => {
+                        if (!self.initialize_ok or self.launch_ok or !std.mem.eql(u8, reply.command, "launch")) return error.InvalidDapMessage;
+                        if (!reply.ok) return error.LaunchFailed;
+                        self.launch_ok = true;
+                    },
+                    3 => {
+                        if (!self.initialized_event or self.breakpoint_ok or !std.mem.eql(u8, reply.command, "setBreakpoints")) return error.InvalidDapMessage;
+                        const list = field(reply.body, "breakpoints");
+                        if (!reply.ok or list != .array or list.array.items.len != 1 or !yes(field(list.array.items[0], "verified"))) return error.UnverifiedBreakpoint;
+                        self.breakpoint_ok = true;
+                        return .configure;
+                    },
+                    4 => {
+                        if (!self.breakpoint_ok or self.configuration_ok or !std.mem.eql(u8, reply.command, "configurationDone")) return error.InvalidDapMessage;
+                        if (!reply.ok) return error.LaunchFailed;
+                        self.configuration_ok = true;
+                    },
+                    else => return .ignore,
+                }
+                if (self.configuration_ok and self.launch_ok) return .ready;
+            },
+            else => {},
+        }
+        return .ignore;
+    }
+};
+
+test "reject reverse requests and require the breakpoint before configuration" {
+    const t = std.testing;
+    const Packet = struct {
+        fn decodeText(body: []const u8) !Message {
+            const value = try std.json.parseFromSlice(Value, t.allocator, body, .{});
+            defer value.deinit();
+            return switch (try decode(value.value)) {
+                .ignore => .ignore,
+                else => error.UnexpectedMessage,
+            };
+        }
+    };
+    try t.expectError(error.InvalidDapMessage, Packet.decodeText("{\"type\":\"request\",\"command\":\"runInTerminal\"}"));
+    var startup: Startup = .{};
+    try t.expectError(error.InvalidDapMessage, startup.accept(.initialized));
+    const capabilities = try std.json.parseFromSlice(Value, t.allocator, "{\"supportsConfigurationDoneRequest\":true}", .{});
+    defer capabilities.deinit();
+    try t.expectEqual(.launch, try startup.accept(.{ .response = .{ .id = 1, .command = "initialize", .ok = true, .body = capabilities.value } }));
+    try t.expectEqual(.breakpoint, try startup.accept(.initialized));
+    try t.expectError(error.UnverifiedBreakpoint, startup.accept(.{ .response = .{ .id = 3, .command = "setBreakpoints", .ok = false, .body = .null } }));
+    const breakpoint = try std.json.parseFromSlice(Value, t.allocator, "{\"breakpoints\":[{\"verified\":true}]}", .{});
+    defer breakpoint.deinit();
+    try t.expectEqual(.configure, try startup.accept(.{ .response = .{ .id = 3, .command = "setBreakpoints", .ok = true, .body = breakpoint.value } }));
+    try t.expectEqual(.ignore, try startup.accept(.{ .response = .{ .id = 4, .command = "configurationDone", .ok = true, .body = .null } }));
+    try t.expectEqual(.ready, try startup.accept(.{ .response = .{ .id = 2, .command = "launch", .ok = true, .body = .null } }));
+}
