@@ -106,6 +106,84 @@ test "Git history orders branches and merges, honors loose refs, and marks missi
     try t.expectError(error.Canceled, history.scan(&model, &cancel));
 }
 
+test "Git default-branch gutter compares with the best shared commit, not either tip" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = tmp.dir;
+    const older = try commit(dir, try tree(dir, "older\nkeep\nlast\n"), &.{}, 900, "Older");
+    const base_tree = try tree(dir, "first\nkeep\nlast\n");
+    const base = try commit(dir, base_tree, &.{older}, 500, "Base");
+    // Main and topic touched unrelated lines. Both have a shorter path to the
+    // older common commit, and timestamps do not reflect ancestry.
+    const main = try commit(dir, try tree(dir, "default-only\nkeep\nlast\n"), &.{ older, base }, 2, "Default branch change");
+    const intermediate = try commit(dir, base_tree, &.{base}, 3, "Topic intermediate");
+    const current = "first\nkeep\ntopic-only\n";
+    const head = try commit(dir, try tree(dir, current), &.{ older, intermediate }, 1, "Topic branch change");
+    try writeRef(dir, ".git/refs/heads/main", main);
+    try writeRef(dir, ".git/refs/heads/topic", head);
+    try dir.writeFile(io, .{ .sub_path = ".git/HEAD", .data = "ref: refs/heads/topic\n" });
+    const gitdir = try history.openRepo(io, dir);
+    defer gitdir.close(io);
+    const cancel: std.atomic.Value(bool) = .init(false);
+    try t.expectEqual(@as(?Oid, base), try history.resolveDefaultMergeBase(a, io, gitdir, head, &cancel));
+    try t.expectEqual(@as(?Oid, base), try history.resolveDefaultMergeBase(a, io, gitdir, base, &cancel));
+
+    var model = try modelFor(dir);
+    defer model.deinit();
+    try model.configure(.{ .git_default_branch = true });
+    const marks = try @import("git_markers.zig").read(&model, "file.txt", current, &cancel);
+    defer a.free(marks);
+    try t.expectEqualSlices(git.Mark, &.{.{ .line = 2, .kind = .modified }}, marks);
+}
+
+test "Git default-branch gutter refuses incomplete ancestry even with a known common commit" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = tmp.dir;
+    const tree_id = try tree(dir, "base\n");
+    const base = try commit(dir, tree_id, &.{}, 1, "Common commit");
+    const missing: Oid = @splat(0x56);
+    const main = try commit(dir, tree_id, &.{ base, missing }, 2, "Unavailable second parent");
+    const current = "edited on topic\n";
+    const head = try commit(dir, try tree(dir, current), &.{base}, 3, "Topic change");
+    try writeRef(dir, ".git/refs/heads/main", main);
+    try writeRef(dir, ".git/HEAD", head);
+    const gitdir = try history.openRepo(io, dir);
+    defer gitdir.close(io);
+    var cancel: std.atomic.Value(bool) = .init(false);
+    try t.expectError(error.Unsupported, history.resolveDefaultMergeBase(a, io, gitdir, head, &cancel));
+
+    var model = try modelFor(dir);
+    defer model.deinit();
+    try model.configure(.{ .git_default_branch = true });
+    try t.expectError(error.Unsupported, @import("git_markers.zig").read(&model, "file.txt", current, &cancel));
+    cancel.store(true, .release);
+    try t.expectError(error.Canceled, history.resolveDefaultMergeBase(a, io, gitdir, head, &cancel));
+}
+
+test "Git default merge base distinguishes unrelated history from a criss-cross merge" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = tmp.dir;
+    const tree_id = try object(dir, "tree", "");
+    const left = try commit(dir, tree_id, &.{}, 1, "Left root");
+    const right = try commit(dir, tree_id, &.{}, 2, "Right root");
+    try writeRef(dir, ".git/refs/heads/main", left);
+    const gitdir = try history.openRepo(io, dir);
+    defer gitdir.close(io);
+    try t.expectEqual(@as(?Oid, null), try history.resolveDefaultMergeBase(a, io, gitdir, right, null));
+
+    const main = try commit(dir, tree_id, &.{ left, right }, 3, "Main merge");
+    const head = try commit(dir, tree_id, &.{ right, left }, 4, "Topic merge");
+    try writeRef(dir, ".git/refs/heads/main", main);
+    try t.expectError(error.Unsupported, history.resolveDefaultMergeBase(a, io, gitdir, head, null));
+
+    // All objects are present, but a shallow boundary changes the parent graph.
+    const hex = std.fmt.bytesToHex(main, .lower);
+    try dir.writeFile(io, .{ .sub_path = ".git/shallow", .data = &hex });
+    try t.expectError(error.Unsupported, history.resolveDefaultMergeBase(a, io, gitdir, left, null));
+}
+
 test "Git blame attributes only the captured HEAD text and does not guess at ancestry boundaries" {
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();

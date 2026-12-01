@@ -171,17 +171,19 @@ const Scan = struct {
     fn inspect(self: *Scan, path: []const u8, before: Pair) Error!void {
         try self.check();
         var row: Change = .{ .path = path };
+        const branch = self.snapshot.comparison == .default_branch;
         const index = if (before.intent_to_add) null else before.index;
-        row.staged = if (before.conflict) .conflict else delta(before.head, index);
+        row.staged = if (before.conflict) .conflict else if (branch) null else delta(before.head, index);
         if (row.staged != null and row.staged != .conflict and regularOrMissing(before.head) and regularOrMissing(index)) {
             row.staged_diff = try self.stagedDiff(before.head, index);
             row.staged_stats = stats(row.staged_diff);
         }
+        const basis = if (branch) before.head else index;
         const parent = self.openParent(path) catch |err| switch (err) {
             error.FileNotFound, error.NotDir => {
-                if (index != null and !before.skip_worktree and !before.conflict) {
+                if (basis != null and !before.skip_worktree and !before.conflict) {
                     row.worktree = .deleted;
-                    if (regularOrMissing(index)) row.worktree_diff = try self.stagedDiff(index, null);
+                    if (regularOrMissing(basis)) row.worktree_diff = try self.stagedDiff(basis, null);
                     row.worktree_stats = stats(row.worktree_diff);
                 }
                 if (row.staged != null or row.worktree != null) try self.append(row);
@@ -196,9 +198,9 @@ const Scan = struct {
         defer if (parent.owned) parent.dir.close(self.model.io);
         const name = std.Io.Dir.path.basename(path);
         const info = parent.dir.statFile(self.model.io, name, .{ .follow_symlinks = false }) catch |err| blk: {
-            if (err != error.FileNotFound) self.snapshot.limited = true else if (index != null and !before.conflict and !before.skip_worktree) {
+            if (err != error.FileNotFound) self.snapshot.limited = true else if (basis != null and !before.conflict and !before.skip_worktree) {
                 row.worktree = .deleted;
-                if (regularOrMissing(index)) row.worktree_diff = try self.stagedDiff(index, null);
+                if (regularOrMissing(basis)) row.worktree_diff = try self.stagedDiff(basis, null);
                 row.worktree_stats = stats(row.worktree_diff);
             }
             break :blk null;
@@ -206,10 +208,10 @@ const Scan = struct {
         if (info) |stat| {
             row.openable = stat.kind == .file;
             if (!before.conflict and !before.skip_worktree) {
-                if (index) |entry| {
+                if (basis) |entry| {
                     row.worktree = try self.compare(parent.dir, name, stat, entry, &row.worktree_diff);
                     row.worktree_stats = stats(row.worktree_diff);
-                } else if (before.intent_to_add and row.openable) {
+                } else if ((before.intent_to_add or (branch and index != null)) and row.openable) {
                     row.worktree = .added;
                     row.worktree_diff = try self.addedDiff(parent.dir, name, stat.size);
                     row.worktree_stats = stats(row.worktree_diff);
@@ -378,6 +380,7 @@ const Scan = struct {
             const decision = if (stack) |s| s.decision(path, next.name, directory) else null;
             if (decision orelse exclude.decision(path, next.name, directory) orelse false) continue;
             if (self.paths.get(path)) |p| {
+                if (self.snapshot.comparison == .default_branch and p.head != null and !directory) continue;
                 if (p.conflict or (p.index != null and (!directory or p.index.?.mode == gitlink))) continue;
             }
             if (directory) {
@@ -439,11 +442,23 @@ fn fill(model: *project.Model, gitdir: Dir, cancel: *const std.atomic.Value(bool
     defer model.allocator.free(head_text);
     snapshot.head_digest = @splat(0);
     Sha.hash(head_text, &snapshot.head_digest.?, .{});
-    if (try git.resolveHead(model.allocator, model.io, gitdir, head_text, cancel)) |id| {
-        snapshot.head_oid = id;
+    snapshot.head_oid = try git.resolveHead(model.allocator, model.io, gitdir, head_text, cancel);
+    if (snapshot.head_oid) |head| {
+        const id = if (model.scanPolicy().git_default_branch) blk: {
+            snapshot.comparison = .default_unavailable;
+            const base = project.git_history.resolveDefaultMergeBase(model.allocator, model.io, gitdir, head, cancel) catch |err| switch (err) {
+                error.Canceled, error.OutOfMemory => return err,
+                else => return,
+            };
+            snapshot.comparison = if (base == null) .default_unavailable else .default_branch;
+            break :blk base orelse return;
+        } else head;
         const raw = try state.object(id, "commit", 256 * 1024);
         defer model.allocator.free(raw);
         try state.readTree(try git.commitTree(git.payload(raw)), "", 0);
+    } else if (model.scanPolicy().git_default_branch) {
+        snapshot.comparison = .default_unavailable;
+        return;
     }
     for (state.paths.keys(), state.paths.values()) |path, entry| try state.inspect(path, entry);
     const exclude_bytes = blk: {

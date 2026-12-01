@@ -13,6 +13,16 @@ pub const Request = union(enum) {
     unstage: []const u8,
     stage_all,
     unstage_all,
+    hunk: struct {
+        path: []const u8,
+        kind: project.GitHunk.Kind,
+        span: project.GitHunk,
+        diff: project.GitChange.Diff,
+        index_digest: ?project.GitOid,
+        work_exists: ?bool,
+        head_oid: ?project.GitOid,
+        head_digest: project.GitOid,
+    },
     commit: struct {
         title: []const u8,
         name: []const u8,

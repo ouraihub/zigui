@@ -434,3 +434,37 @@ test "keymap aligns both controls and requests a base scheme or the editor" {
     try tester.click("Open Keymap");
     try t.expect(page.requested.? == .open_keymap);
 }
+
+test "Version Control settings nest dependent rows and retain their values" {
+    const t = std.testing;
+    const E = settings.editor;
+    const View = struct {
+        fn draw(page: *Page, c: *ui.Context) void {
+            page.drawWindow(c, .en, .configured, settings.light_theme_name);
+        }
+    };
+    var page: Page = .{};
+    defer page.deinit();
+    page.show(.version_control);
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 900, .h = 2500 } });
+    defer tester.deinit();
+    const view = ui.View.init(&page, View.draw);
+    tester.frame(view);
+    const RowTitle = struct {
+        fn x(c: *const ui.Context, name: []const u8) !f32 {
+            for (c.nodes.items) |node| if (node.semantic == .text and std.mem.eql(u8, node.name orelse "", name)) return node.rect.x;
+            return error.MissingTitle;
+        }
+    };
+    try t.expect(try RowTitle.x(&tester.ctx, "Enable Git Status") > try RowTitle.x(&tester.ctx, "Disable Git Integration"));
+    try tester.expectText("0ms");
+    try tester.click("Disable Git Integration");
+    try t.expectEqual(E.Id.git_disable_git, page.requested.?.editor.id);
+    page.editor_settings.global[@backingInt(E.Id.git_disable_git)] = .{ .flag = true };
+    page.editor_settings.global[@backingInt(E.Id.git_inline_blame_enabled)] = .{ .flag = false };
+    tester.frame(view);
+    try t.expect(!tester.has("Enable Git Status") and !tester.has("Enable Git Diff") and !tester.has("Location"));
+    try t.expect(page.editor_settings.flag(.git_enable_status, null));
+    try t.expect(page.editor_settings.flag(.git_enable_diff, null));
+    try tester.expectText("0ms");
+}

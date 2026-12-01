@@ -27,7 +27,7 @@ pub const ids = [_][:0]const u8{
     "git_hunk_style", "git_diff_base", "git_path_style", "git_show_stage_restore_buttons",
 };
 pub const fields = [_]E.Field{
-    toggle(.integration, "git.disable_git", false, title("Disable Git Integration", "禁用 Git 集成"), title("Disable all Git integration features in autocode.", "禁用 autocode 中的所有 Git 集成功能。")),
+    toggle(.integration, "git.disable_git", false, title("Disable Git Integration", "停用 Git 集成"), title("Disable all Git integration features in autocode.", "停用 autocode 中所有的 Git 集成功能。")),
     toggle(.integration, "git.enable_status", true, title("Enable Git Status", "启用 Git 状态"), title("Show Git status information in the editor.", "在编辑器中显示 Git 状态信息。")),
     toggle(.integration, "git.enable_diff", true, title("Enable Git Diff", "启用 Git 差异"), title("Show Git diff information in the editor.", "在编辑器中显示 Git 差异信息。")),
     choice(.gutter, "git.git_gutter", &.{ option("tracked_files", "Tracked Files", "已跟踪文件"), option("hide", "Hide", "隐藏") }, .{ .choice = @intFromEnum(GitGutter.tracked_files) }, title("Visibility", "可见性"), title("Control whether Git status is shown in the editor's gutter.", "控制是否在编辑器装订线中显示 Git 状态。")),
@@ -38,13 +38,13 @@ pub const fields = [_]E.Field{
     number(.inline_blame, "git.inline_blame.padding", 7, 0, 1000, 1, title("Padding", "内边距"), title("Padding between the end of the source line and the start of the inline blame in columns.", "源代码行末尾与行内逐行追溯信息之间的列内边距。")),
     number(.inline_blame, "git.inline_blame.min_column", 0, 0, 1000, 1, title("Minimum Column", "最小列"), title("The minimum column number at which to show the inline blame information.", "显示行内逐行追溯信息的最小列号。")),
     toggle(.inline_blame, "git.inline_blame.show_commit_summary", false, title("Show Commit Summary", "显示提交摘要"), title("Show commit summary as part of the inline blame.", "在行内逐行追溯信息中显示提交摘要。")),
-    toggle(.blame, "git.blame.show_avatar", true, title("Show Avatar", "显示头像"), title("Show the avatar of the author of the commit.", "显示提交作者的头像。")),
-    toggle(.branch_picker, "git.branch_picker.show_author_name", true, title("Show Author Name", "显示作者姓名"), title("Show author name as part of the commit information in branch picker.", "在分支选择器的提交信息中显示作者姓名。")),
+    toggle(.blame, "git.blame.show_avatar", true, title("Show Avatar", "显示头像"), title("Show an author avatar in Git Blame. This build uses a local placeholder and does not request remote images.", "在 Git 逐行追溯视图中显示作者头像。当前版本使用本地占位图标，不请求远程图片。")),
+    toggle(.branch_picker, "git.branch_picker.show_author_name", true, title("Show Author Name", "显示作者名称"), title("Show author name as part of the commit information in branch picker.", "在分支选择器的提交信息中显示作者名称。")),
     choice(.graph, "git.graph_date_format", &.{ option("default", "Default", "默认"), option("iso", "ISO", "ISO") }, .{ .choice = @intFromEnum(GraphDateFormat.default) }, title("Date Format", "日期格式"), title("How commit dates are shown in the Git Graph.", "Git 图谱中提交日期的显示方式。")),
     toggle(.file_diff, "git.file_diff.show_full_file", true, title("Show Full File by Default", "默认显示完整文件"), title("Whether newly opened file diffs show the full file instead of changes only.", "新打开的文件差异是否显示完整文件而不只是更改。")),
     choice(.hunks, "git.hunk_style", &.{ option("staged_hollow", "Staged Hollow", "已暂存空心"), option("unstaged_hollow", "Unstaged Hollow", "未暂存空心") }, .{ .choice = @intFromEnum(HunkStyle.staged_hollow) }, title("Hunk Style", "差异块样式"), title("How Git hunks are displayed visually in the editor.", "Git 差异块在编辑器中的视觉显示方式。")),
-    choice(.hunks, "git.diff_base", &.{ option("head", "HEAD", "HEAD"), option("default_branch", "Default Branch", "默认分支") }, .{ .choice = @intFromEnum(DiffBase.head) }, title("Diff Base", "差异基准"), title("Whether Git features show changes relative to HEAD or to the default branch.", "Git 功能显示相对于 HEAD 还是默认分支的更改。")),
-    choice(.hunks, "git.path_style", &.{ option("file_name_first", "File Name First", "文件名优先"), option("file_path_first", "File Path First", "文件路径优先") }, .{ .choice = @intFromEnum(PathStyle.file_name_first) }, title("Path Style", "路径样式"), title("Should the name or path be displayed first in the Git view.", "Git 视图中应首先显示名称还是路径。")),
+    choice(.hunks, "git.diff_base", &.{ option("head", "HEAD", "HEAD"), option("default_branch", "Default Branch", "默认分支") }, .{ .choice = @intFromEnum(DiffBase.head) }, title("Diff Base", "差异基准"), title("Compare uncommitted changes against HEAD, or compare all changes on the current branch against its common ancestor with the default branch.", "以 HEAD 为基准查看未提交的更改，或以当前分支与默认分支的共同祖先为基准查看当前分支上的所有更改。")),
+    choice(.hunks, "git.path_style", &.{ option("file_name_first", "File Name First", "文件名在前"), option("file_path_first", "File Path First", "文件路径在前") }, .{ .choice = @intFromEnum(PathStyle.file_name_first) }, title("Path Style", "路径样式"), title("Should the name or path be displayed first in the Git view.", "在 Git 视图中先显示名称还是路径。")),
     toggle(.hunks, "git.show_stage_restore_buttons", true, title("Show Stage/Restore Buttons", "显示暂存/还原按钮"), title("Whether to show the stage and restore buttons on diff hunks.", "是否在差异块上显示暂存和还原按钮。")),
 };
 

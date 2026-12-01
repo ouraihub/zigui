@@ -3,6 +3,7 @@ const std = @import("std");
 const contract = @import("autocode_project_contract");
 const git = @import("git.zig");
 const objects = @import("git_history_objects.zig");
+const merge_base = @import("git_merge_base.zig");
 const blame_reader = @import("git_history_blame.zig");
 const Model = @import("root.zig").Model;
 const Directory = @import("links.zig").Directory;
@@ -326,6 +327,16 @@ pub fn resolveDefaultBranch(a: Allocator, io: Io, gitdir: Dir, cancel: Cancel) E
         if (try git.resolveRef(a, io, gitdir, name, cancel)) |oid| return oid;
     }
     return null;
+}
+
+/// Resolve the unique best local common ancestor of captured HEAD and the default
+/// branch. Null means no default ref or unrelated histories; incomplete, ambiguous,
+/// unsupported or canceled ancestry is an error. Never fall back to the branch tip.
+pub fn resolveDefaultMergeBase(a: Allocator, io: Io, gitdir: Dir, head: Oid, cancel: Cancel) Error!?Oid {
+    const tip = try resolveDefaultBranch(a, io, gitdir, cancel);
+    try objects.check(cancel);
+    var store: objects.Store = .{ .a = a, .io = io, .dir = gitdir, .cancel = cancel };
+    return merge_base.find(&store, head, tip orelse return null);
 }
 
 test {

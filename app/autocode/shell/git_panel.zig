@@ -15,7 +15,7 @@ pub fn count(prefs: *const E.Settings, state: ?*const Result) ?usize {
     if (!prefs.flag(.git_panel_show_count_badge, null)) return null;
     const result = state orelse return null;
     // Partial counts must not appear to be exact in the status bar.
-    return if (result.* == .ready and !result.ready.limited) result.ready.changes.len else null;
+    return if (result.* == .ready and !result.ready.limited and result.ready.comparison != .default_unavailable) result.ready.changes.len else null;
 }
 
 pub fn drawConfigured(c: *ui.Context, locale: Locale, prefs: *const E.Settings, height: f32, state: ?*const Result, icons: Icons, system_auto_hide: bool, actions: *@import("git_actions.zig").State, trusted: bool) ?Selection {
@@ -26,10 +26,11 @@ pub fn drawConfigured(c: *ui.Context, locale: Locale, prefs: *const E.Settings, 
         .unavailable => return message(c, local(locale, "Could not read Git status.", "无法读取 Git 状态。")),
         .ready => |s| s,
     };
+    if (snapshot.comparison == .default_unavailable) return message(c, local(locale, "No verified local merge base for the default branch.", "无法确认当前分支与默认分支的共同祖先。"));
     if (snapshot.changes.len == 0 and !snapshot.limited) {
         const empty = ui.div(c).wFull().h(height).shrink(0).center().clip();
         defer empty.end();
-        return message(c, local(locale, "No changes to commit", "没有要提交的更改"));
+        return message(c, if (snapshot.comparison == .default_branch) local(locale, "No changes from the default branch", "相对于默认分支没有更改") else local(locale, "No changes to commit", "没有要提交的更改"));
     }
     const tree = prefs.flag(.git_panel_tree_view, null);
     const diff_enabled = !prefs.flag(.git_disable_git, null) and prefs.flag(.git_enable_diff, null);
@@ -110,7 +111,7 @@ pub fn drawConfigured(c: *ui.Context, locale: Locale, prefs: *const E.Settings, 
                     if (worktree != null) if (file.worktree_stats) |value| statText(c, value, if (staged == null or entry.group == .unstaged) "" else "W ");
                 }
                 contents.end();
-                if (trusted and file.staged != .conflict) actions.drawRow(c, locale, file.path, staged != null, worktree != null, row_h);
+                if (trusted and snapshot.comparison == .head and file.staged != .conflict) actions.drawRow(c, locale, file.path, staged != null, worktree != null, row_h);
             },
         }
     }

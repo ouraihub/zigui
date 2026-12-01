@@ -100,15 +100,19 @@ pub fn validBranch(branch: []const u8) bool {
     return true;
 }
 
-/// Open every parent independently. Only an absent component proves a deletion.
-pub fn workFile(a: Allocator, io: Io, root: Dir, path: []const u8) !?struct { bytes: []const u8, mode: u32 } {
+const WorkPath = struct { dir: Dir, name: []const u8 };
+pub const WorkFile = struct { bytes: []const u8, mode: u32, stat: File.Stat };
+
+/// Only an absent component proves a deletion; never traverse nested repositories.
+fn workPath(io: Io, root: Dir, path: []const u8) !?WorkPath {
     var current = root;
-    defer if (current.handle != root.handle) current.close(io);
+    var retained = false;
+    defer if (!retained and current.handle != root.handle) current.close(io);
     var parts = std.mem.splitScalar(u8, path, '/');
     while (parts.next()) |name| {
         if (current.handle != root.handle) try requireAbsent(io, current, &.{".git"});
-        const before = try info(io, current, name) orelse return null;
         if (parts.peek() != null) {
+            const before = try info(io, current, name) orelse return null;
             if (before.kind != .directory) return error.UnsafePath;
             const next = try requireDir(io, current, name, false);
             if (current.handle != root.handle) current.close(io);
@@ -116,20 +120,61 @@ pub fn workFile(a: Allocator, io: Io, root: Dir, path: []const u8) !?struct { by
             if (next.inode != before.inode) return error.WorkspaceChanged;
             continue;
         }
-        if (before.kind != .file or before.nlink != 1) return error.UnsafePath;
-        const file = try current.openFile(io, name, .{ .allow_directory = false, .follow_symlinks = false });
-        defer file.close(io);
-        if (!sameFile(before, try file.stat(io))) return error.WorkspaceChanged;
-        if (before.size > git.max_file_bytes - 64) return error.TooLarge;
-        const bytes = try a.alloc(u8, @intCast(before.size));
-        errdefer a.free(bytes);
-        const n = try file.readPositionalAll(io, bytes, 0);
-        if (n != bytes.len or !sameFile(before, try file.stat(io)) or
-            !sameFile(before, try info(io, current, name) orelse return error.WorkspaceChanged)) return error.WorkspaceChanged;
-        const executable = builtin.os.tag != .windows and @backingInt(before.permissions) & 0o100 != 0;
-        return .{ .bytes = bytes, .mode = if (executable) 0o100755 else 0o100644 };
+        retained = true;
+        return .{ .dir = current, .name = name };
     }
     unreachable;
+}
+
+pub fn workFile(a: Allocator, io: Io, root: Dir, path: []const u8) !?WorkFile {
+    const target = try workPath(io, root, path) orelse return null;
+    defer if (target.dir.handle != root.handle) target.dir.close(io);
+    return readWorkFile(a, io, target);
+}
+
+fn readWorkFile(a: Allocator, io: Io, target: WorkPath) !?WorkFile {
+    const before = try info(io, target.dir, target.name) orelse return null;
+    if (before.kind != .file or before.nlink != 1) return error.UnsafePath;
+    const file = try target.dir.openFile(io, target.name, .{ .allow_directory = false, .follow_symlinks = false });
+    defer file.close(io);
+    if (!sameFile(before, try file.stat(io))) return error.WorkspaceChanged;
+    if (before.size > git.max_file_bytes - 64) return error.TooLarge;
+    const bytes = try a.alloc(u8, @intCast(before.size));
+    errdefer a.free(bytes);
+    const n = try file.readPositionalAll(io, bytes, 0);
+    if (n != bytes.len or !sameFile(before, try file.stat(io)) or
+        !sameFile(before, try info(io, target.dir, target.name) orelse return error.WorkspaceChanged)) return error.WorkspaceChanged;
+    const executable = builtin.os.tag != .windows and @backingInt(before.permissions) & 0o100 != 0;
+    return .{ .bytes = bytes, .mode = if (executable) 0o100755 else 0o100644, .stat = before };
+}
+
+pub fn checkWorkFile(expected: ?WorkFile, current: ?WorkFile) !void {
+    if ((expected == null) != (current == null)) return error.WorkspaceChanged;
+    if (expected) |old| {
+        const fresh = current.?;
+        if (!sameFile(old.stat, fresh.stat) or !std.mem.eql(u8, old.bytes, fresh.bytes)) return error.WorkspaceChanged;
+    }
+}
+
+pub fn replaceWorkFile(a: Allocator, io: Io, root: Dir, path: []const u8, expected: WorkFile, bytes: []const u8) !void {
+    const target = try workPath(io, root, path) orelse return error.WorkspaceChanged;
+    defer if (target.dir.handle != root.handle) target.dir.close(io);
+    const before = try info(io, target.dir, target.name) orelse return error.WorkspaceChanged;
+    if (!sameFile(expected.stat, before)) return error.WorkspaceChanged;
+    var temp = try target.dir.createFileAtomic(io, target.name, .{ .replace = true, .permissions = before.permissions });
+    defer temp.deinit(io);
+    try temp.file.writeStreamingAll(io, bytes);
+    if (builtin.os.tag != .windows) try temp.file.setPermissions(io, before.permissions);
+    try temp.file.sync(io);
+
+    const current = try workPath(io, root, path) orelse return error.WorkspaceChanged;
+    defer if (current.dir.handle != root.handle) current.dir.close(io);
+    if ((try current.dir.stat(io)).inode != (try target.dir.stat(io)).inode) return error.WorkspaceChanged;
+    const actual = try readWorkFile(a, io, current);
+    defer if (actual) |file| a.free(file.bytes);
+    try checkWorkFile(expected, actual);
+    // As with editor saves, portable rename has no compare-and-swap operation.
+    try temp.replace(io);
 }
 
 fn sameFile(a: File.Stat, b: File.Stat) bool {

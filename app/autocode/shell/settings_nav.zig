@@ -243,7 +243,7 @@ pub const Entry = struct {
 
 fn languageToolFieldMatches(group: ?usize, word: []const u8) bool {
     for (E.fields, 0..) |f, i| {
-        if (E.search_files.groupIndex(&f) != null or E.window_layout.groupIndex(&f) != null or E.panels.groupIndex(&f) != null or E.debugger.inGroup(&f)) continue;
+        if (E.search_files.groupIndex(&f) != null or E.window_layout.groupIndex(&f) != null or E.panels.groupIndex(&f) != null or E.debugger.inGroup(&f) or E.version_control.groupIndex(&f) != null) continue;
         if (f.group < E.groups.len and i != @backingInt(E.Id.debuggers)) continue;
         if (group) |g| if (!E.language_tools.inGroup(@fromBackingInt(@intCast(i)), g)) continue;
         if (title(f.title.en, f.title.zh).matches(word) or title(f.path, "").matches(word)) return true;

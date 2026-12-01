@@ -177,6 +177,7 @@ pub const Workbench = struct {
         defer self.git_history_request.receive(self, &update.history);
         if (update.git_panel) |result| {
             if (self.git_panel_requested and self.git_panel_generation.isCurrent(update.git_panel_generation)) {
+                self.shell.git_diff.restore_review = null;
                 if (self.shell.git_panel) |*old| old.deinit();
                 self.shell.git_panel = result;
                 update.git_panel = null;
@@ -355,7 +356,7 @@ pub const Workbench = struct {
         if (self.worker) |worker| {
             const prefs = &self.config.editor;
             const visible = !prefs.flag(.git_disable_git, null) and prefs.flag(.git_enable_status, null) and
-                (self.shell.panelSelected(.git) or (self.shell.panelSelected(.outline) and prefs.flag(.outline_panel_git_status, null)));
+                (self.shell.panelSelected(.git) or self.shell.git_diff.open or (self.shell.panelSelected(.outline) and prefs.flag(.outline_panel_git_status, null)));
             if (visible != self.git_panel_requested or (visible and refresh_git)) {
                 self.git_panel_requested = visible;
                 const generation = self.git_panel_generation.next();

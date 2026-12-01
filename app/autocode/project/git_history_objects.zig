@@ -6,6 +6,7 @@ const Commit = @import("autocode_project_contract").GitHistory.Commit;
 pub const Oid = @import("autocode_project_contract").GitOid;
 pub const Error = git.Error || error{Canceled};
 pub const Cancel = ?*const std.atomic.Value(bool);
+pub const max_parents = 16;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const Dir = Io.Dir;
@@ -42,42 +43,24 @@ pub const Store = struct {
     pub fn commit(self: *Store, arena: Allocator, id: Oid) Error!struct { tree: Oid, row: Commit } {
         const raw = try self.read(id, "commit", 256 * 1024);
         defer self.a.free(raw);
-        const body = git.payload(raw);
-        const tree = try git.commitTree(body);
-        var parents: [16]Oid = undefined;
-        var count: usize = 0;
-        var author: ?Author = null;
-        var in_parents = true;
-        const tail = body[46..];
-        const separator = std.mem.indexOf(u8, tail, "\n\n") orelse return error.Invalid;
-        var headers = std.mem.splitScalar(u8, tail[0..separator], '\n');
-        while (headers.next()) |line| {
-            try check(self.cancel);
-            if (line.len == 0) return error.Invalid;
-            if (std.mem.startsWith(u8, line, "parent ")) {
-                if (!in_parents) return error.Invalid;
-                if (count == parents.len) return error.TooLarge;
-                parents[count] = git.validHeadOid(line[7..]) orelse return error.Invalid;
-                if (std.mem.eql(u8, &id, &parents[count])) return error.Invalid;
-                count += 1;
-            } else {
-                in_parents = false;
-                if (std.mem.startsWith(u8, line, "author ")) {
-                    if (author != null) return error.Invalid;
-                    author = try parseAuthor(line[7..]);
-                } else if (std.mem.startsWith(u8, line, "tree ")) return error.Invalid;
-            }
-        }
-        const identity = author orelse return error.Invalid;
-        const message = std.mem.trimStart(u8, tail[separator + 2 ..], " \t\r\n");
+        var parents: [max_parents]Oid = undefined;
+        const headers = try commitHeaders(git.payload(raw), id, &parents, self.cancel);
+        const message = std.mem.trimStart(u8, headers.message, " \t\r\n");
         const summary = std.mem.trimEnd(u8, message[0 .. std.mem.indexOfScalar(u8, message, '\n') orelse message.len], " \t\r");
-        return .{ .tree = tree, .row = .{
+        return .{ .tree = headers.tree, .row = .{
             .oid = id,
-            .parents = try arena.dupe(Oid, parents[0..count]),
-            .author = try displayText(arena, identity.name, 256),
-            .timestamp = identity.timestamp,
+            .parents = try arena.dupe(Oid, headers.parents),
+            .author = try displayText(arena, headers.author.name, 256),
+            .timestamp = headers.author.timestamp,
             .summary = try displayText(arena, summary, 512),
         } };
+    }
+
+    /// Get verified parent links without allocating display metadata.
+    pub fn commitParents(self: *Store, id: Oid, parents: *[max_parents]Oid) Error![]const Oid {
+        const raw = try self.read(id, "commit", 256 * 1024);
+        defer self.a.free(raw);
+        return (try commitHeaders(git.payload(raw), id, parents, self.cancel)).parents;
     }
 
     /// Null means absent from a verified tree. Non-regular entries are unsupported.
@@ -100,6 +83,36 @@ pub const Store = struct {
         unreachable;
     }
 };
+
+const CommitHeaders = struct { tree: Oid, parents: []const Oid, author: Author, message: []const u8 };
+
+fn commitHeaders(body: []const u8, id: Oid, parents: *[max_parents]Oid, cancel: Cancel) Error!CommitHeaders {
+    const tree = try git.commitTree(body);
+    var count: usize = 0;
+    var author: ?Author = null;
+    var in_parents = true;
+    const tail = body[46..];
+    const separator = std.mem.indexOf(u8, tail, "\n\n") orelse return error.Invalid;
+    var headers = std.mem.splitScalar(u8, tail[0..separator], '\n');
+    while (headers.next()) |line| {
+        try check(cancel);
+        if (line.len == 0) return error.Invalid;
+        if (std.mem.startsWith(u8, line, "parent ")) {
+            if (!in_parents) return error.Invalid;
+            if (count == parents.len) return error.TooLarge;
+            parents[count] = git.validHeadOid(line[7..]) orelse return error.Invalid;
+            if (std.mem.eql(u8, &id, &parents[count])) return error.Invalid;
+            count += 1;
+        } else {
+            in_parents = false;
+            if (std.mem.startsWith(u8, line, "author ")) {
+                if (author != null) return error.Invalid;
+                author = try parseAuthor(line[7..]);
+            } else if (std.mem.startsWith(u8, line, "tree ")) return error.Invalid;
+        }
+    }
+    return .{ .tree = tree, .parents = parents[0..count], .author = author orelse return error.Invalid, .message = tail[separator + 2 ..] };
+}
 
 const TreeEntry = struct { name: []const u8, mode: u32, oid: Oid };
 

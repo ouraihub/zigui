@@ -29,6 +29,13 @@ pub const GitChange = struct {
     pub const Stats = struct { added: usize = 0, deleted: usize = 0 };
 };
 
+pub const GitHunk = struct {
+    pub const Kind = enum { stage, unstage, restore };
+    pub const Range = struct { start: usize, end: usize };
+    old_range: Range,
+    new_range: Range,
+};
+
 /// A ready snapshot owns its rows and paths; move the result and deinitialize it once.
 pub const GitPanelResult = union(enum) {
     not_repository,
@@ -43,6 +50,7 @@ pub const GitPanelResult = union(enum) {
         index_digest: ?[20]u8 = null,
         head_oid: ?[20]u8 = null,
         head_digest: ?[20]u8 = null,
+        comparison: enum { head, default_branch, default_unavailable } = .head,
     };
 
     pub fn deinit(self: *GitPanelResult) void {

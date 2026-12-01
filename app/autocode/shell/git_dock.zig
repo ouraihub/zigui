@@ -61,7 +61,7 @@ pub fn draw(s: *Shell, c: *ui.Context, height: f32) void {
     const notice_h = s.git_actions.drawNotice(c, locale, row_h);
     drawToolbar(s, c, snapshot, trusted, row_h);
     const tip = if (history) |data| history_view.headCommit(data) else null;
-    const show_composer = trusted and snapshot != null and available - notice_h >= 3 * (row_h + m.inset);
+    const show_composer = trusted and snapshot != null and snapshot.?.comparison == .head and available - notice_h >= 3 * (row_h + m.inset);
     const fixed = notice_h + 2 * (row_h + m.inset);
     const room = @max(0, available - fixed);
     const show_tip = tip != null and room >= 3 * row_h;
@@ -116,6 +116,10 @@ fn drawToolbar(s: *Shell, c: *ui.Context, snapshot: ?*const Snapshot, trusted: b
     const locale = s.locale;
     const row = ui.div(c).row().wFull().h(row_h).gap(c.theme.controls.inset).itemsCenter().shrink(0).clip();
     defer row.end();
+    if (snapshot != null and snapshot.?.comparison != .head) {
+        ui.text(c, tr(locale, "Default Branch · Read-only", "默认分支 · 只读"), .{ .truncate = true, .color = c.theme.muted });
+        ui.spacer(c);
+    }
     const first = if (snapshot != null and snapshot.?.changes.len != 0) &snapshot.?.changes[0] else null;
     const view = ui.div(c).w(0).grow(1).clip();
     if (ui.button(c, tr(locale, "View Diff", "查看差异"), .{
@@ -124,7 +128,7 @@ fn drawToolbar(s: *Shell, c: *ui.Context, snapshot: ?*const Snapshot, trusted: b
     }).clicked) s.git_diff.show(.{ .path = first.?.path, .action = .project_diff, .staged = first.?.worktree == null });
     view.end();
     if (ui.iconButton(c, "git-panel-settings", tr(locale, "Version Control Settings", "版本控制设置"), .filter, .{ .size = row_h }).clicked) s.preferences.show(.version_control);
-    if (!trusted) return;
+    if (!trusted or (snapshot != null and snapshot.?.comparison != .head)) return;
     var staged: usize = 0;
     var unstaged: usize = 0;
     var conflict = false;

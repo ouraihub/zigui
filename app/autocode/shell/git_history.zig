@@ -164,10 +164,13 @@ pub const State = struct {
                 if (buttonRow(c, row, name, false)) self.revealCommit(c, item.oid);
                 blameLineNumber(c, line, row_h);
                 ui.text(c, oid, .{ .mono = true, .color = c.theme.muted });
-                if (avatar_source) |source| if (source.lookup(source.context, item)) |image| {
-                    const side: f32 = @min(20, row_h);
-                    ui.image(c, image, author, .{ .width = .{ .px = side }, .height = .{ .px = side }, .shrink = 0 }) catch {};
-                };
+                if (prefs.flag(.git_blame_show_avatar, null)) {
+                    const image = if (avatar_source) |source| source.lookup(source.context, item) else null;
+                    const side = @min(20, row_h);
+                    if (image) |pixels| {
+                        ui.image(c, pixels, author, .{ .width = .{ .px = side }, .height = .{ .px = side }, .shrink = 0 }) catch {};
+                    } else authorIcon(c, side);
+                }
                 ui.text(c, author, .{ .truncate = true });
                 flexText(c, commitSummary(c, locale, item), .{ .color = c.theme.muted });
                 ui.text(c, date.label(c.alloc(), locale, item.timestamp, .default), .{ .color = c.theme.muted, .truncate = true });
@@ -186,6 +189,15 @@ pub const State = struct {
         c.changed = true;
     }
 };
+
+fn authorIcon(c: *ui.Context, side: f32) void {
+    const radius = side / 2;
+    const cv = ui.canvas(c, .{ .width = .{ .px = side }, .height = .{ .px = side }, .shrink = 0 });
+    const ink = c.theme.muted;
+    cv.circle(.{ .x = radius, .y = radius }, radius, c.theme.surface_pressed);
+    cv.circle(.{ .x = radius, .y = side * 0.36 }, side * 0.13, ink);
+    cv.rect(.{ .x = side * 0.26, .y = side * 0.55, .w = side * 0.48, .h = side * 0.24 }, ink, side * 0.12);
+}
 
 pub fn headCommit(history: *const History) ?*const History.Commit {
     const head = history.head orelse return null;
@@ -414,10 +426,12 @@ test "Git blame uses only supplied avatars and preserves unresolved lines" {
     tester.frame(view);
     try tester.expectText("Unknown attribution");
     try t.expectEqual(@as(usize, 0), model.avatar_lookups);
+    const with_placeholder = (try tester.find("Ada")).x;
     model.with_avatar = true;
     model.prefs.global[@backingInt(E.Id.git_blame_show_avatar)] = .{ .flag = false };
     tester.frame(view);
     try t.expectEqual(@as(usize, 0), model.avatar_lookups);
+    try t.expect((try tester.find("Ada")).x < with_placeholder);
     model.prefs.global[@backingInt(E.Id.git_blame_show_avatar)] = .{ .flag = true };
     tester.frame(view);
     try t.expect(model.avatar_lookups > 0);

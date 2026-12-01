@@ -5,6 +5,7 @@ const git = @import("git.zig");
 const index = @import("git_index.zig");
 const fs = @import("git_write_fs.zig");
 const objects = @import("git_write_objects.zig");
+const hunks = @import("git_write_hunk.zig");
 const Oid = objects.Oid;
 const Entry = objects.Entry;
 const Io = std.Io;
@@ -25,6 +26,7 @@ pub const Commit = struct {
 };
 
 const Batch = @import("autocode_project_contract").GitBatch;
+pub const Hunk = hunks.Hunk;
 
 pub const Action = union(enum) {
     init: []const u8,
@@ -32,6 +34,7 @@ pub const Action = union(enum) {
     unstage: []const u8,
     stage_all: Batch,
     unstage_all: Batch,
+    hunk: Hunk,
     commit: Commit,
 };
 
@@ -41,6 +44,7 @@ pub fn run(gpa: Allocator, io: Io, root_path: []const u8, inode: File.INode, pri
     switch (action) {
         .init => |branch| return init(io, root, root_path, branch),
         .stage, .unstage => |path| try fs.checkPrivate(private_patterns, path),
+        .hunk => |hunk| try fs.checkPrivate(private_patterns, hunk.path),
         .stage_all, .unstage_all => |batch| {
             if (batch.paths.len == 0 or batch.paths.len > 2048) return error.TooLarge;
             for (batch.paths) |path| try fs.checkPrivate(private_patterns, path);
@@ -79,24 +83,23 @@ pub fn run(gpa: Allocator, io: Io, root_path: []const u8, inode: File.INode, pri
     const ref_text = try git.readOptional(a, io, ref_dir.dir, ref_base, 128);
     const head_oid = if (ref_text) |raw| git.validHeadOid(stripEol(raw)) orelse return error.Unsupported else null;
     const raw_index = try git.readOptional(a, io, git_dir.dir, "index", max_index);
-    switch (action) {
-        .stage_all, .unstage_all => |batch| {
-            if (!std.meta.eql(head_oid, batch.head_oid) or !std.mem.eql(u8, &digest(head_text), &batch.head_digest)) return error.HeadChanged;
-            const current = if (raw_index) |raw| digest(raw) else null;
-            if (!std.meta.eql(current, batch.index_digest)) return error.IndexChanged;
-        },
-        else => {},
+    const guards: ?struct { ?Oid, Oid, ?Oid } = switch (action) {
+        inline .stage_all, .unstage_all, .hunk => |review| .{ review.head_oid, review.head_digest, review.index_digest },
+        else => null,
+    };
+    if (guards) |review| {
+        if (!std.meta.eql(head_oid, review[0]) or !std.mem.eql(u8, &digest(head_text), &review[1])) return error.HeadChanged;
+        const index_digest: ?Oid = if (raw_index) |raw| digest(raw) else null;
+        if (!std.meta.eql(index_digest, review[2])) return error.IndexChanged;
     }
-    if (action == .commit) {
-        const reviewed = action.commit;
-        if (!std.meta.eql(head_oid, reviewed.head_oid)) return error.HeadChanged;
-        if (raw_index == null or reviewed.index_digest == null or
-            !std.mem.eql(u8, &digest(raw_index.?), &reviewed.index_digest.?)) return error.IndexChanged;
-    }
+    if (action == .commit and !std.meta.eql(head_oid, action.commit.head_oid)) return error.HeadChanged;
+    if (action == .commit and (raw_index == null or action.commit.index_digest == null or
+        !std.mem.eql(u8, &digest(raw_index.?), &action.commit.index_digest.?))) return error.IndexChanged;
     if (raw_index == null and head_oid != null) return error.Unsupported; // Never rebuild a missing tracked index.
     var entries = try readIndex(a, raw_index, if (action == .commit) private_patterns else null);
     var store: objects.Objects = .{ .a = a, .io = io, .git_dir = git_dir.dir, .dir = dirs.objects.dir };
     const head = try store.headEntries(head_oid);
+    var hunk_plan: hunks.Plan = undefined;
     switch (action) {
         .init => unreachable,
         .stage, .unstage, .stage_all, .unstage_all => {
@@ -113,6 +116,18 @@ pub fn run(gpa: Allocator, io: Io, root_path: []const u8, inode: File.INode, pri
             if (!changed) return;
             try objects.validate(entries.items);
             try index_lock.prepare(io, try encodeIndex(a, entries.items));
+        },
+        .hunk => |hunk| {
+            if (builtin.os.tag == .windows) {
+                try refuseAliases(entries.items, hunk.path);
+                try refuseAliases(head, hunk.path);
+            }
+            hunk_plan = try hunks.plan(&store, root.dir, hunk, objects.get(entries.items, hunk.path), objects.get(head, hunk.path));
+            if (hunk.kind != .restore) {
+                if (!try update(a, &entries, hunk.path, try hunk_plan.entry(&store, hunk.path))) return;
+                try objects.validate(entries.items);
+                try index_lock.prepare(io, try encodeIndex(a, entries.items));
+            }
         },
         .commit => |details| {
             try verifyChanges(&store, entries.items, head, private_patterns, details.reviewed_files);
@@ -142,6 +157,11 @@ pub fn run(gpa: Allocator, io: Io, root_path: []const u8, inode: File.INode, pri
     try ref_lock.check(io);
     switch (action) {
         .commit => try ref_lock.publish(io, ref_base, head_oid != null),
+        .hunk => |hunk| {
+            if (hunk.kind == .restore) return fs.replaceWorkFile(a, io, current.dir, hunk.path, hunk_plan.work.?, hunk_plan.bytes.?);
+            if (hunk.kind == .stage) try fs.checkWorkFile(hunk_plan.work, try fs.workFile(a, io, current.dir, hunk.path));
+            try index_lock.publish(io, "index", raw_index != null);
+        },
         .stage, .unstage, .stage_all, .unstage_all => try index_lock.publish(io, "index", raw_index != null),
         .init => unreachable,
     }

@@ -16,15 +16,17 @@ pub fn read(model: *project.Model, path: []const u8, current: []const u8, cancel
     defer arena.deinit();
     const temp = arena.allocator();
     const index = try indexed(temp, io, dir, path, cancel);
-    const oid = if (model.scanPolicy().git_default_branch)
-        (try history.resolveDefaultBranch(temp, io, dir, cancel)) orelse return error.Unsupported
+    const default_branch = model.scanPolicy().git_default_branch;
+    const head = try git.readHead(temp, io, dir, cancel);
+    const oid = if (default_branch)
+        (try history.resolveDefaultMergeBase(a, io, dir, head orelse return error.Unsupported, cancel)) orelse return error.Unsupported
     else
-        try git.readHead(temp, io, dir, cancel);
+        head;
     const base = if (oid) |id| try history.readCommitFile(temp, io, dir, id, path, cancel) else null;
     if (base == null and index == null) return error.Unsupported; // Not tracked.
     const work = try lines(temp, current);
     const old = try lines(temp, base orelse "");
-    if (model.scanPolicy().git_default_branch) return compare(a, temp, old, null, work, cancel);
+    if (default_branch) return compare(a, temp, old, null, work, cancel);
     return compare(a, temp, old, try lines(temp, index orelse ""), work, cancel);
 }
 

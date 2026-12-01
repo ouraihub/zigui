@@ -1,4 +1,4 @@
-//! Read-only comparisons over the current Git worker snapshot; never opens or mutates a draft.
+//! Git snapshot comparison. Writes are explicit, reviewed intents consumed by the host.
 const std = @import("std");
 const ui = @import("zigui_ui");
 const Locale = @import("autocode_i18n").Locale;
@@ -8,6 +8,9 @@ const Change = project.GitChange;
 const git_panel = @import("git_panel.zig");
 const Selection = git_panel.Selection;
 const tr = @import("settings_content.zig").localized;
+const Actions = @import("git_actions.zig").State;
+const Hunk = project.GitHunk;
+const Snapshot = project.GitPanelResult.Snapshot;
 
 pub const State = struct {
     open: bool = false,
@@ -17,6 +20,8 @@ pub const State = struct {
     path: [4096]u8 = undefined,
     reveal_file: bool = true,
     len: usize = 0,
+    full_file: ?bool = null,
+    restore_review: ?Hunk = null,
 
     pub fn show(self: *State, selection: Selection) void {
         if (selection.path.len > self.path.len) return;
@@ -31,11 +36,13 @@ pub const State = struct {
         self.len = path.len;
         self.staged = staged;
         self.expand_untracked = false;
+        self.full_file = null;
+        self.restore_review = null;
     }
 
-    pub fn draw(self: *State, c: *ui.Context, locale: Locale, prefs: *const E.Settings, state: ?*const project.GitPanelResult) void {
-        const live = state != null and state.?.* == .ready;
-        if (!live) self.open = false;
+    pub fn draw(self: *State, c: *ui.Context, locale: Locale, prefs: *const E.Settings, state: ?*const project.GitPanelResult, actions: *Actions, trusted: bool) void {
+        if (prefs.flag(.git_disable_git, null) or !prefs.flag(.git_enable_diff, null) or !prefs.flag(.git_enable_status, null)) self.open = false;
+        if (!self.open) return;
         const m = c.theme.controls;
         const width = @min(c.size.w, if (self.project_view) @as(f32, 1000) else 820);
         const height = c.size.h * 0.84;
@@ -52,8 +59,12 @@ pub const State = struct {
             name.end();
             if (ui.iconButton(c, "close-git-diff", tr(locale, "Close Diff", "关闭差异"), .close, .{ .size = row_h }).clicked) dialog.dismiss();
         }
-        const snapshot = &state.?.ready;
-        const body_h = @max(0, height - row_h - 3 * m.gap);
+        const snapshot = if (state) |result| switch (result.*) {
+            .ready => &result.ready,
+            else => return ui.text(c, tr(locale, "Git changes are unavailable.", "无法读取 Git 更改。"), .{ .wrap = true }),
+        } else return ui.text(c, tr(locale, "Refreshing Git changes…", "正在刷新 Git 更改…"), .{ .wrap = true });
+        const notice_h = if (actions.notice != .done) actions.drawNotice(c, locale, row_h) else 0;
+        const body_h = @max(0, height - row_h - 3 * m.gap - notice_h);
         const path_style = prefs.choice(E.version_control.PathStyle, .git_path_style, null);
         const body = ui.div(c).row().wFull().h(body_h).gap(m.gap).clip();
         defer body.end();
@@ -82,24 +93,31 @@ pub const State = struct {
         defer content.end();
         for (snapshot.changes) |item| {
             if (std.mem.eql(u8, item.path, self.path[0..self.len])) {
-                self.drawFile(c, locale, prefs, item, row_h, body_h, path_style);
+                self.drawFile(c, locale, prefs, snapshot, item, row_h, body_h, path_style, actions, trusted);
                 return;
             }
         }
         ui.text(c, tr(locale, "This file no longer appears in the Git changes.", "此文件已不在 Git 更改列表中。"), .{ .wrap = true });
     }
 
-    fn drawFile(self: *State, c: *ui.Context, locale: Locale, prefs: *const E.Settings, item: Change, row_h: f32, height: f32, path_style: E.version_control.PathStyle) void {
+    fn drawFile(self: *State, c: *ui.Context, locale: Locale, prefs: *const E.Settings, snapshot: *const Snapshot, item: Change, row_h: f32, height: f32, path_style: E.version_control.PathStyle, actions: *Actions, trusted: bool) void {
         const m = c.theme.controls;
         const path = c.alloc().dupe(u8, item.path) catch @panic("Git diff path");
+        if (self.full_file == null) self.full_file = prefs.flag(.git_file_diff_show_full_file, null);
         const switcher = ui.div(c).row().wFull().h(row_h).shrink(0).itemsCenter().gap(m.inset);
         const name = ui.div(c).w(0).grow(1).clip();
         ui.text(c, git_panel.pathLabel(c.alloc(), path, path_style), .{ .weight = .semibold, .truncate = true });
         name.end();
-        if (item.staged != null and item.worktree != null) {
+        const was_staged = self.staged;
+        if (snapshot.comparison == .default_branch) {
+            ui.text(c, tr(locale, "Default Branch · Read-only", "默认分支 · 只读"), .{ .truncate = true, .color = c.theme.muted });
+            self.staged = false;
+        } else if (item.staged != null and item.worktree != null) {
             if (ui.button(c, tr(locale, "Staged", "已暂存"), .{ .key = "diff-staged", .variant = if (self.staged) .primary else .ghost }).clicked) self.staged = true;
             if (ui.button(c, tr(locale, "Working Tree", "工作树"), .{ .key = "diff-working", .variant = if (self.staged) .ghost else .primary }).clicked) self.staged = false;
         } else self.staged = item.worktree == null;
+        if (self.staged != was_staged) self.restore_review = null;
+        if (ui.button(c, if (self.full_file.?) tr(locale, "Changes Only", "仅显示更改") else tr(locale, "Full File", "显示完整文件"), .{ .key = "git-diff-full-file", .variant = .ghost, .truncate = true }).clicked) self.full_file = !self.full_file.?;
         switcher.end();
         if (item.staged == .conflict) return ui.text(c, tr(locale, "Conflict: resolve it in your Git client.", "此文件有冲突，请在 Git 客户端中解决。"), .{ .wrap = true });
         const collapsible = !self.staged and item.worktree == .untracked and prefs.flag(.git_panel_collapse_untracked_diff, null);
@@ -110,21 +128,61 @@ pub const State = struct {
         }
         const diff = (if (self.staged) item.staged_diff else item.worktree_diff) orelse
             return ui.text(c, tr(locale, "Text diff unavailable for this file (format or size limit).", "此文件无法显示文本差异（格式或大小受限）。"), .{ .wrap = true });
-        const count = if (diff.before.len == 0) 0 else 1 + std.mem.count(u8, diff.before, "\n");
-        const old = c.alloc().alloc([]const u8, count) catch @panic("Git diff lines");
-        var lines = std.mem.splitScalar(u8, diff.before, '\n');
-        for (old) |*line| line.* = lines.next().?;
+        var hunk_ui: HunkUi = .{
+            .actions = actions,
+            .locale = locale,
+            .snapshot = snapshot,
+            .item = item,
+            .diff = diff,
+            .staged = self.staged,
+            .review = &self.restore_review,
+        };
+        const controls = trusted and snapshot.comparison == .head and !snapshot.limited and snapshot.head_digest != null and prefs.flag(.git_show_stage_restore_buttons, null);
         c.keyInt(std.hash.Wyhash.hash(@intFromBool(self.staged), path));
         const box = ui.div(c).wFull().clip();
         defer box.end();
-        const controls: f32 = if (collapsible) 2 else 1;
-        const diff_height = @max(0, height - controls * (row_h + m.gap));
-        const renderer = @import("editor_diff.zig");
-        if (prefs.flag(.git_file_diff_show_full_file, null)) {
-            renderer.draw(c, old, diff.after, prefs, null, diff_height, c.theme.font_size);
-        } else {
-            renderer.drawChanges(c, old, diff.after, prefs, diff_height, c.theme.font_size);
+        const header_rows: f32 = if (collapsible) 2 else 1;
+        const diff_height = @max(0, height - header_rows * (row_h + m.gap));
+        @import("editor_diff.zig").drawGit(c, diff.before, diff.after, prefs, diff_height, !self.full_file.?, if (controls) .{ .context = &hunk_ui, .draw = HunkUi.draw } else null);
+    }
+};
+
+const HunkUi = struct {
+    actions: *Actions,
+    locale: Locale,
+    snapshot: *const Snapshot,
+    item: Change,
+    diff: Change.Diff,
+    staged: bool,
+    review: *?Hunk,
+
+    fn draw(ptr: *anyopaque, c: *ui.Context, span: Hunk) void {
+        const self: *HunkUi = @ptrCast(@alignCast(ptr));
+        const locale = self.locale;
+        ui.spacer(c);
+        if (self.review.* != null and std.meta.eql(self.review.*.?, span)) {
+            if (ui.button(c, tr(locale, "Confirm Restore", "确认还原"), .{ .key = "confirm-restore-hunk", .height = 24, .variant = .primary }).clicked) self.queue(.restore, span);
+            if (ui.button(c, tr(locale, "Cancel", "取消"), .{ .key = "cancel-restore-hunk", .height = 24, .variant = .ghost }).clicked) self.review.* = null;
+            return;
         }
+        if (ui.button(c, if (self.staged) tr(locale, "Unstage Hunk", "取消暂存差异块") else tr(locale, "Stage Hunk", "暂存差异块"), .{ .key = "stage-hunk", .height = 24, .variant = .ghost }).clicked) self.queue(if (self.staged) .unstage else .stage, span);
+        if (!self.staged and self.item.openable and self.item.worktree == .modified and self.item.staged != .deleted) {
+            if (ui.button(c, tr(locale, "Restore Hunk", "还原差异块"), .{ .key = "restore-hunk", .height = 24, .variant = .ghost }).clicked) self.review.* = span;
+        }
+    }
+
+    fn queue(self: *HunkUi, kind: Hunk.Kind, span: Hunk) void {
+        self.review.* = null;
+        self.actions.request = .{ .hunk = .{
+            .path = self.item.path,
+            .kind = kind,
+            .span = span,
+            .diff = self.diff,
+            .work_exists = if (self.staged) null else self.item.worktree != .deleted,
+            .index_digest = self.snapshot.index_digest,
+            .head_oid = self.snapshot.head_oid,
+            .head_digest = self.snapshot.head_digest.?,
+        } };
     }
 };
 
@@ -139,9 +197,10 @@ test "Git file diff full-file preference keeps changes and hides unchanged gaps"
         state: State = .{},
         prefs: E.Settings = .{},
         snapshot: project.GitPanelResult,
+        actions: Actions = .{},
 
         fn draw(self: *@This(), c: *ui.Context) void {
-            self.state.draw(c, .en, &self.prefs, &self.snapshot);
+            self.state.draw(c, .en, &self.prefs, &self.snapshot, &self.actions, true);
         }
     };
     const path = "src/code.zig";
@@ -167,6 +226,7 @@ test "Git file diff full-file preference keeps changes and hides unchanged gaps"
 
     fixture.prefs.global[@backingInt(E.Id.git_file_diff_show_full_file)] = .{ .flag = false };
     fixture.prefs.global[@backingInt(E.Id.git_path_style)] = .{ .choice = @backingInt(E.version_control.PathStyle.file_path_first) };
+    try tester.click("Changes Only");
     tester.frame(view);
     try tester.expectText(path);
     try t.expect(!tester.has("prefix") and !tester.has("gap") and !tester.has("suffix"));
@@ -182,4 +242,34 @@ test "Git file diff full-file preference keeps changes and hides unchanged gaps"
     try t.expect(!tester.has("gap"));
     try t.expect((try tester.find("before A")).x < (try tester.find("after A")).x);
     try tester.expectText("after B");
+
+    fixture.snapshot.ready.head_digest = @splat(1);
+    tester.frame(view);
+    var clicked = false;
+    for (tester.ctx.nodes.items) |node| {
+        if (node.interactive and std.mem.eql(u8, node.name orelse "", "Stage Hunk")) {
+            tester.clickAt(node.rect.center());
+            clicked = true;
+            break;
+        }
+    }
+    try t.expect(clicked);
+    const request = fixture.actions.request.?.hunk;
+    try t.expectEqual(Hunk.Kind.stage, request.kind);
+    try t.expectEqualStrings("before A\n", request.diff.before[request.span.old_range.start..request.span.old_range.end]);
+    try t.expectEqualStrings("after A\n", request.diff.after[request.span.new_range.start..request.span.new_range.end]);
+    fixture.prefs.global[@backingInt(E.Id.git_show_stage_restore_buttons)] = .{ .flag = false };
+    tester.frame(view);
+    for (tester.ctx.nodes.items) |node| {
+        const name = node.name orelse continue;
+        try t.expect(!std.mem.eql(u8, name, "Stage Hunk") and !std.mem.eql(u8, name, "Unstage Hunk"));
+    }
+    fixture.state.show(.{ .path = path, .action = .file_diff, .staged = false });
+    tester.frame(view);
+    try t.expect(tester.has("Full File") and !tester.has("gap"));
+    fixture.prefs.global[@backingInt(E.Id.git_show_stage_restore_buttons)] = .{ .flag = true };
+    fixture.snapshot.ready.comparison = .default_branch;
+    tester.frame(view);
+    try tester.expectText("Default Branch · Read-only");
+    try t.expect(!tester.has("Stage Hunk"));
 }

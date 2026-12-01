@@ -296,7 +296,7 @@ pub const Shell = struct {
         s.document_nav.draw(c, s.locale, &s.workspace);
         s.debugger.schedule(c);
         s.drawPathDialog(c);
-        s.git_diff.draw(c, s.locale, &s.workspace.editor_settings, if (s.git_panel) |*result| result else null);
+        s.git_diff.draw(c, s.locale, &s.workspace.editor_settings, if (s.git_panel) |*result| result else null, &s.git_actions, s.security.mode == .trusted or s.security.mode == .blanket);
         s.git_actions.drawReview(c, s.locale, &s.workspace.editor_settings, if (s.git_panel) |*result| result else null);
         if (s.security.mode != .trusted and s.security.mode != .blanket) s.git_history.open = false;
         s.git_history.draw(c, s.locale, &s.workspace.editor_settings, if (s.git_history_data) |*result| result else null, s.workspace.currentBlame(), null);

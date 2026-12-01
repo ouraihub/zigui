@@ -9,6 +9,8 @@ const tr = @import("settings_content.zig").localized;
 const Grid = @import("settings_editor.zig").Grid;
 
 pub fn draw(page: *Page, c: *ui.Context, locale: Locale, pane: ui.Div, entry: nav.Entry, width: f32) ui.Id {
+    const theme = c.theme;
+    defer c.theme = theme;
     const layout = rows.setup(c, pane, width);
     const header = rows.header(c, locale, tr(locale, "Reload settings from JSON", "从 JSON 重新加载设置"));
     if (header.edit) page.requested = .edit_appearance_json;
@@ -28,12 +30,21 @@ pub fn draw(page: *Page, c: *ui.Context, locale: Locale, pane: ui.Div, entry: na
             rows.detail(c, if (locale == .en) title.en else title.zh);
             box.end();
         }
-        inline for (E.version_control.ids) |key| {
-            const id = @field(E.Id, key);
-            if (E.version_control.groupIndex(E.field(id)) == index and
-                !(disabled and (id == .git_enable_status or id == .git_enable_diff)) and
-                !(id == .git_inline_blame_location and !blame)) grid.row(id);
+        for (field_ids) |id| {
+            if (E.version_control.groupIndex(E.field(id)) != index) continue;
+            const integration_child = id == .git_enable_status or id == .git_enable_diff;
+            const blame_child = id == .git_inline_blame_location;
+            if ((integration_child and disabled) or (blame_child and !blame)) continue;
+            var field = grid;
+            field.nested = integration_child or blame_child;
+            field.row(id);
         }
     }
     return header.id;
 }
+
+const field_ids = blk: {
+    var ids: [E.version_control.ids.len]E.Id = undefined;
+    for (E.version_control.ids, &ids) |name, *id| id.* = @field(E.Id, name);
+    break :blk ids;
+};

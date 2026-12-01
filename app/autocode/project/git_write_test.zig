@@ -257,3 +257,100 @@ test "Git batch keeps the index unchanged on a later failure or stale review" {
     defer a.free(raw);
     try t.expect(std.mem.endsWith(u8, git.payload(raw), "\n\nSave two files\n\nKeep the message body.\n"));
 }
+
+test "Git hunk writes preserve the other edit and refuse stale sources" {
+    var repo: Repo = .{ .tmp = t.tmpDir(.{}) };
+    defer repo.tmp.cleanup();
+    try repo.setup();
+    try repo.run(.{ .init = "main" });
+    const path = "two.txt";
+    const before = "one\nunchanged\nthree\n";
+    const after = "first\nunchanged\nlast\n";
+    const partial = "first\nunchanged\nthree\n";
+    try repo.file(path, before);
+    try repo.run(.{ .stage = path });
+    try repo.run(try repo.review(1));
+    try repo.file(path, after);
+    const review = (try repo.review(0)).commit;
+    var hunk: write.Hunk = .{
+        .path = path,
+        .kind = .stage,
+        .before = before,
+        .after = after,
+        .old_range = .{ .start = 0, .end = 4 },
+        .new_range = .{ .start = 0, .end = 6 },
+        .head_digest = review.head_digest,
+        .head_oid = review.head_oid,
+        .index_digest = review.index_digest,
+    };
+    try repo.run(.{ .hunk = hunk });
+    try repo.expectIndex(&.{path}, &.{partial});
+    try repo.expectFile(path, after);
+    try t.expectError(error.IndexChanged, repo.run(.{ .hunk = hunk }));
+
+    // With both edits staged, unstaging the first leaves the second staged.
+    try repo.run(.{ .stage = path });
+    hunk.kind = .unstage;
+    hunk.index_digest = (try repo.review(1)).commit.index_digest;
+    try repo.run(.{ .hunk = hunk });
+    const other = "one\nunchanged\nlast\n";
+    try repo.expectIndex(&.{path}, &.{other});
+    try repo.expectFile(path, after);
+
+    // Restore from the index, which differs from HEAD on the last line.
+    hunk.kind = .restore;
+    hunk.before = other;
+    const pending = "first\nunchanged\npending\n";
+    hunk.after = pending;
+    hunk.index_digest = (try repo.review(1)).commit.index_digest;
+    const stale = "first\nunchanged\nchanged again\n";
+    try repo.file(path, stale);
+    try t.expectError(error.WorkspaceChanged, repo.run(.{ .hunk = hunk }));
+    try repo.expectFile(path, stale);
+    try repo.file(path, pending);
+    try repo.run(.{ .hunk = hunk });
+    try repo.expectFile(path, "one\nunchanged\npending\n");
+    try repo.expectIndex(&.{path}, &.{other});
+}
+
+test "Git hunks distinguish an absent path from an empty file" {
+    var repo: Repo = .{ .tmp = t.tmpDir(.{}) };
+    defer repo.tmp.cleanup();
+    try repo.setup();
+    try repo.run(.{ .init = "main" });
+    try repo.file("base", "");
+    try repo.run(.{ .stage = "base" });
+    try repo.run(try repo.review(1));
+    const review = (try repo.review(0)).commit;
+    try repo.tmp.dir.deleteFile(io, "base");
+    var hunk: write.Hunk = .{
+        .path = "base",
+        .kind = .restore,
+        .before = "",
+        .after = "",
+        .old_range = .{ .start = 0, .end = 0 },
+        .new_range = .{ .start = 0, .end = 0 },
+        .head_digest = review.head_digest,
+        .head_oid = review.head_oid,
+        .index_digest = review.index_digest,
+        .work_exists = false,
+    };
+    try t.expectError(error.Unsupported, repo.run(.{ .hunk = hunk }));
+    try t.expectError(error.FileNotFound, repo.read("base"));
+    hunk.old_range.end = 1;
+    hunk.kind = .stage;
+    try t.expectError(error.InvalidHunk, repo.run(.{ .hunk = hunk }));
+    try repo.expectIndex(&.{"base"}, &.{""});
+    hunk.old_range.end = 0;
+    hunk.work_exists = true;
+    try t.expectError(error.WorkspaceChanged, repo.run(.{ .hunk = hunk }));
+    try repo.expectIndex(&.{"base"}, &.{""});
+    hunk.work_exists = false;
+    try repo.run(.{ .hunk = hunk });
+    try repo.expectIndex(&.{}, &.{});
+    hunk.kind = .unstage;
+    hunk.index_digest = (try repo.review(1)).commit.index_digest;
+    try repo.run(.{ .hunk = hunk });
+    try repo.expectIndex(&.{"base"}, &.{""});
+    try t.expectError(error.FileNotFound, repo.read("base"));
+}

@@ -46,6 +46,7 @@ pub const Grid = struct {
     l: Locale,
     width: f32,
     stacked: bool,
+    nested: bool = false,
 
     fn language(g: Grid) ?[]const u8 {
         return g.p.editor_language;
@@ -80,6 +81,7 @@ pub const Grid = struct {
         const available = E.available.contains(id);
         const box = rows.row(g.c, g.stacked);
         defer box.end();
+        if (g.nested) _ = box.px(16).bg(g.c.theme.surface.withAlpha(0.42));
         const label = rows.label(g.c, g.stacked);
         rows.name(g.c, g.text(f.title));
         rows.detail(g.c, g.text(f.detail));
@@ -138,7 +140,9 @@ pub const Grid = struct {
                         g.change(id, .{ .number = 0 });
                     if (automatic) fmt_value = @min(n.max, @max(n.min, g.c.theme.font_size * 1.25));
                 }
-                const next = if (n.integer)
+                const next = if (id == .git_inline_blame_delay_ms)
+                    stepper(g.p, g.c, g.l, @tagName(id), g.text(f.title), fmt_value, n.step, n.min, n.max, "{d:.0}ms")
+                else if (n.integer)
                     stepper(g.p, g.c, g.l, @tagName(id), g.text(f.title), fmt_value, n.step, n.min, n.max, "{d:.0}")
                 else
                     stepper(g.p, g.c, g.l, @tagName(id), g.text(f.title), fmt_value, n.step, n.min, n.max, "{d}");
