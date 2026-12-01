@@ -15,7 +15,7 @@ const theme_pack = @import("startup_theme_pack.zig");
 const runtime_dirs = @import("runtime_dirs.zig");
 const locations = @import("workspace_locations.zig");
 const routing = @import("platform/windows/window_routing.zig");
-const editor = @import("workspace_editor.zig");
+const editor_session = @import("workspace_editor_session.zig");
 
 const ProviderHost = @import("model_services_adapter.zig").Host;
 const ModelServices = @import("autocode_model_services").Service;
@@ -199,7 +199,7 @@ pub fn main(init: std.process.Init) !void {
     } else if (options.openPath() != null) {
         locations.invalid(&app);
     } else if (options.replay == null and options.theme_pack == null and options.open_behavior != .new_window) {
-        editor.restore(&app);
+        editor_session.restore(&app);
     }
     window.frame();
     log.info("app.workbench.started", .{});

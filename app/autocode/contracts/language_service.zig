@@ -51,7 +51,7 @@ pub const State = struct {
     };
 
     status: enum { hidden, idle, preparing, approval, starting, ready, denied, failed } = .hidden,
-    intent: ?enum { prepare, approve, decline, stop } = null,
+    intent: ?enum { approve, decline } = null,
     definition: ?Position = null,
     assist_request: ?AssistRequest = null,
     /// Borrowed until the next host hook; use only for the matching request and revision.

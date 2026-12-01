@@ -35,7 +35,7 @@ pub fn diagnostics(c: *ui.Context, prefs: *const E.Settings, items: []const @imp
     return markers[0..n];
 }
 
-pub fn project(arena: std.mem.Allocator, opts: *Options, prefs: ?settings.EditorAppearance, editor: *const E.Settings, lang: ?[]const u8) void {
+pub fn project(arena: std.mem.Allocator, opts: *Options, prefs: ?settings.EditorAppearance, editor: *const E.Settings, lang: ?[]const u8, line_numbers: bool) void {
     opts.indent = .{
         .tab_size = @intFromFloat(editor.number(.tab_size, lang)),
         .hard_tabs = editor.flag(.hard_tabs, lang),
@@ -50,7 +50,7 @@ pub fn project(arena: std.mem.Allocator, opts: *Options, prefs: ?settings.Editor
     opts.folds_label = if (editor.flag(.gutter_folds, null)) "Fold" else null;
     opts.always_treat_brackets_as_autoclosed = editor.flag(.always_treat_brackets_as_autoclosed, lang);
     opts.middle_click_paste = editor.flag(.middle_click_paste, lang);
-    opts.viewport.line_numbers = if (editor.flag(.gutter_line_numbers, null)) switch (editor.choice(E.RelativeLineNumbers, .relative_line_numbers, null)) {
+    opts.viewport.line_numbers = if (line_numbers) switch (editor.choice(E.RelativeLineNumbers, .relative_line_numbers, null)) {
         .disabled => .absolute,
         .enabled => .relative,
         .wrapped => .wrapped,

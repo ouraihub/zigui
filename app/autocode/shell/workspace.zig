@@ -18,10 +18,14 @@ pub const Workspace = struct {
     pub const Snapshot = struct {
         revision: usize,
         path: usize,
-        rows: usize,
-        count: usize,
+        content: union(enum) {
+            preview: struct { rows: usize, count: usize },
+            editor: struct { generation: usize, revision: u64 },
+        },
     };
     const Target = struct {
+        editor_range: ?ui.EditRange = null,
+        focus_editor: bool = false,
         snapshot: Snapshot,
         line: usize,
         start: usize,
@@ -35,7 +39,7 @@ pub const Workspace = struct {
     pub const definition_max_radius = @import("definition_results.zig").max_radius;
     pub const definition_max_line_bytes = @import("definition_results.zig").max_line_bytes;
 
-    pub const EditAction = enum { begin, save, discard };
+    pub const EditAction = enum { save, discard };
     pub const EditNote = enum { saved, discarded, conflict, failed, invalid_edit, private_draft, memory_only, recovered, restricted, limit };
 
     /// Borrowed only between host hooks. Masked buffers are never passed to textField.
@@ -50,7 +54,6 @@ pub const Workspace = struct {
     edit_generation: usize = 0,
     compare_draft: bool = false,
     git_markers: ?[]const struct { line: usize, kind: enum { added, modified, deleted } } = null,
-    edit_focus: bool = false,
     edit_field_id: ui.Id = 0,
     edit_composing: bool = false,
     autosave_wait: ?u32 = null,
@@ -279,19 +282,50 @@ pub const Workspace = struct {
         }
     }
 
-    /// Every searchable preview supplies logical lines, even without syntax highlighting.
-    pub fn documentLines(self: *const Workspace) ?[]const []const u8 {
-        if (self.masked or self.edit != null or self.selection == null or self.preview != .lines or self.preview.lines.len == 0) return null;
+    /// Borrowed rows over the host-bounded text; search needs no copies or line index.
+    pub const DocumentLines = union(enum) {
+        preview: []const []const u8,
+        editor: std.mem.SplitIterator(u8, .scalar),
+
+        pub fn next(rows: *DocumentLines) ?[]const u8 {
+            switch (rows.*) {
+                .preview => |*lines| {
+                    if (lines.len == 0) return null;
+                    const row = lines.*[0];
+                    lines.* = lines.*[1..];
+                    return row;
+                },
+                .editor => |*lines| {
+                    const row = lines.next() orelse return null;
+                    return if (lines.index != null and std.mem.endsWith(u8, row, "\r")) row[0 .. row.len - 1] else row;
+                },
+            }
+        }
+    };
+
+    fn previewLines(self: *const Workspace) ?[]const []const u8 {
+        if (self.preview != .lines or self.preview.lines.len == 0) return null;
         return self.preview.lines;
     }
 
+    pub fn documentLines(self: *const Workspace) ?DocumentLines {
+        if (self.masked or self.selection == null) return null;
+        if (self.edit) |edit| return .{ .editor = std.mem.splitScalar(u8, edit.text(), '\n') };
+        return .{ .preview = self.previewLines() orelse return null };
+    }
+
     pub fn documentSnapshot(self: *const Workspace) ?Snapshot {
-        const lines = self.documentLines() orelse return null;
+        if (self.masked) return null;
+        const path = self.selection orelse return null;
         return .{
             .revision = self.navigation_revision,
-            .path = @intFromPtr(self.selection.?.ptr),
-            .rows = @intFromPtr(lines.ptr),
-            .count = lines.len,
+            .path = @intFromPtr(path.ptr),
+            .content = if (self.edit) |edit|
+                .{ .editor = .{ .generation = self.edit_generation, .revision = edit.revision } }
+            else blk: {
+                const lines = self.previewLines() orelse return null;
+                break :blk .{ .preview = .{ .rows = @intFromPtr(lines.ptr), .count = lines.len } };
+            },
         };
     }
 
@@ -311,22 +345,36 @@ pub const Workspace = struct {
 
     /// Reveal a zero-based line / UTF-8 scalar column, clamped to the document.
     pub fn jumpTo(self: *Workspace, line: usize, column: usize) void {
-        const lines = self.documentLines() orelse return;
-        const index = @min(line, lines.len - 1);
-        const bytes = lines[index];
+        var rows = self.documentLines() orelse return;
+        var bytes = rows.next() orelse return;
+        var index: usize = 0;
+        while (index < line) : (index += 1) bytes = rows.next() orelse break;
         var start: usize = 0;
         var remaining = column;
         while (remaining != 0 and start < bytes.len) : (remaining -= 1) {
-            start += std.unicode.utf8ByteSequenceLength(bytes[start]) catch 1;
+            start += @min(bytes.len - start, std.unicode.utf8ByteSequenceLength(bytes[start]) catch 1);
         }
-        self.markSource(index, @min(start, bytes.len), @min(start, bytes.len));
+        self.setTarget(index, bytes, start, start, true);
     }
 
     /// Mark byte boundaries in a logical source row, independently of LSP state.
     pub fn markSource(self: *Workspace, line: usize, start: usize, end: usize) void {
-        const lines = self.documentLines() orelse return;
-        if (line >= lines.len or start > end or end > lines[line].len) return;
-        self.navigation = .{ .snapshot = self.documentSnapshot().?, .line = line, .start = start, .end = end };
+        var rows = self.documentLines() orelse return;
+        for (0..line) |_| _ = rows.next() orelse return;
+        self.setTarget(line, rows.next() orelse return, start, end, false);
+    }
+
+    fn setTarget(self: *Workspace, line: usize, bytes: []const u8, start: usize, end: usize, focus_editor: bool) void {
+        if (start > end or end > bytes.len or
+            (start < bytes.len and bytes[start] & 0xc0 == 0x80) or
+            (end < bytes.len and bytes[end] & 0xc0 == 0x80)) return;
+        const snapshot = self.documentSnapshot() orelse return;
+        self.navigation = .{ .snapshot = snapshot, .line = line, .start = start, .end = end, .focus_editor = focus_editor };
+        if (self.edit) |edit| {
+            const offset = @intFromPtr(bytes.ptr) - @intFromPtr(edit.text().ptr);
+            self.navigation.?.editor_range = .{ .start = offset + start, .end = offset + end };
+        }
+        self.compare_draft = false;
         self.show_source = true;
     }
 
@@ -344,27 +392,54 @@ pub const Workspace = struct {
             _ = self.draftBar(c, lang);
             return ui.text(c, lang.text(.select_file), opts);
         };
-        if (self.language_name) |name| {
-            ui.textf(c, .{ .truncate = true, .weight = .semibold }, "{s}  ·  {s}", .{
-                selection, name,
-            });
-        } else ui.textf(c, .{ .truncate = true, .weight = .semibold }, "{s}", .{selection});
+        if (self.edit != null and self.definition_jump != null) {
+            self.show_source = true;
+            self.compare_draft = false;
+        }
+        var markdown_height: f32 = 0;
+        if (!self.masked and self.markdown_doc != null) {
+            const m = c.theme.controls;
+            const bar_height = c.theme.font_size * 1.5 + 2 * m.button_pad_y;
+            const row = ui.div(c).row().wFull().h(bar_height).gap(m.inset).itemsCenter();
+            defer row.end();
+            markdown_height = bar_height + m.gap;
+            if (ui.tabButton(c, "formatted", lang.text(.markdown_preview), !self.show_source).clicked) {
+                self.show_source = false;
+                self.compare_draft = false;
+            }
+            if (ui.tabButton(c, "source", lang.text(.markdown_source), self.show_source).clicked) {
+                self.show_source = true;
+                self.compare_draft = false;
+            }
+        }
+        const draft_height = self.draftBar(c, lang);
         const prefs = &self.editor_settings;
-        const has_editor = self.edit != null and !self.masked and !(self.compare_draft and self.edit_dirty and self.preview == .lines);
+        const comparing = self.edit != null and self.compare_draft and self.edit_dirty and self.preview == .lines;
+        const formatted = self.markdown_doc != null and !self.show_source and !comparing;
+        const has_editor = self.edit != null and !self.masked and !formatted and !comparing;
         const toolbar_visible = prefs.flag(.toolbar_breadcrumbs, null) or prefs.flag(.toolbar_quick_actions, null) or
             (has_editor and !self.edit_read_only and prefs.flag(.toolbar_selections_menu, null));
         self.toolbar_result = if (toolbar_visible)
-            toolbar.draw(&self.toolbar_state, c, lang, selection, prefs, has_editor, self.edit_read_only, self.canRevealSelection(), true, self.documentLines() != null)
+            toolbar.draw(&self.toolbar_state, c, lang, selection, prefs, has_editor, self.edit_read_only, self.canRevealSelection(), self.documentSnapshot() != null)
         else
             .{};
-        const toolbar_height = if (toolbar_visible) 1.5 * c.theme.font_size + 2 * c.theme.controls.button_pad_y + c.theme.controls.gap else 0;
-        const reserved = self.draftBar(c, lang) + toolbar_height + if (has_editor and !self.edit_private) language_service.draw(&self.lsp, c, lang) else 0;
+        const toolbar_height = if (toolbar_visible) toolbar.height + c.theme.controls.gap else 0;
+        const reserved = markdown_height + draft_height + toolbar_height;
+        const line_numbers = self.toolbar_state.line_numbers orelse prefs.flag(.gutter_line_numbers, null);
         if (self.masked) return ui.text(c, translated(lang, "私有文件内容已隐藏。", "Private file content is hidden."), opts);
+        if (formatted) {
+            document_view.render(c, selection, self.markdown_doc.?, @max(0, height - reserved), .{
+                .prose = self.markdown_typeface,
+                .code = self.markdown_code_font,
+                .max_width = if (prefs.flag(.markdown_limit_width, null)) prefs.number(.markdown_max_width, null) else null,
+            });
+            return;
+        }
         const face = self.buffer_typeface orelse settings.Typeface{ .size = self.font_size };
         const style: ui.text_system.TextStyle = .{ .mono = true, .size = face.size, .font = face.font, .weight = face.weight };
         const row_h = @max(1, face.size * face.line_height);
         if (self.edit) |edit| {
-            if (self.compare_draft and self.edit_dirty and self.preview == .lines) {
+            if (comparing) {
                 @import("editor_diff.zig").draw(c, self.preview.lines, edit.text(), &self.editor_settings, self.language_name, height - reserved, face.size);
                 return;
             }
@@ -379,17 +454,20 @@ pub const Workspace = struct {
             const allowed = !self.edit_read_only and !self.edit_private;
             const outline_label = translated(lang, "文档大纲", "Document Outline");
             const outline_height = if (allowed) doc_lsp.outline(c, outline_label, field.id(), edit, prefs, self.language_name, &self.lsp) else 0;
-            const rows: u16 = @intFromFloat(std.math.clamp(@floor((height - reserved - outline_height - 2 * c.theme.controls.gap) / row_h), 2, 120));
+            const viewport_height = @max(0, height - reserved - outline_height);
             var field_options: ui.TextFieldOptions = .{
-                .rows = rows,
+                .viewport_height = viewport_height,
                 .mono = true,
                 .font = face.font,
                 .font_size = face.size,
                 .font_weight = face.weight,
                 .line_height = if (self.buffer_typeface) |projected| projected.line_height else null,
                 .read_only = self.edit_read_only,
+                .borderless = true,
+                .padding = 0,
+                .background = c.theme.content_background orelse c.theme.background,
             };
-            @import("editor_options.zig").project(c.alloc(), &field_options, self.editor_appearance, &self.editor_settings, self.language_name);
+            @import("editor_options.zig").project(c.alloc(), &field_options, self.editor_appearance, &self.editor_settings, self.language_name, line_numbers);
             if (field_options.bookmarks_label != null) field_options.bookmarks_label = translated(lang, "书签", "Bookmark");
             if (field_options.folds_label != null) field_options.folds_label = translated(lang, "折叠代码块", "Fold code block");
             if (field_options.viewport.scroll) |*scroll| {
@@ -422,6 +500,20 @@ pub const Workspace = struct {
                 field_options.jump_alignment = prefs.choice(ui.ListReveal.Alignment, .go_to_definition_scroll_strategy, null);
                 self.definition_jump = null;
             }
+            if (field_options.jump_to != null) field_options.jump_focus = c.modal_scope == std.math.maxInt(u32);
+            const input_composing = c.input.preedit != null or c.input.ime_commit != null;
+            if (self.navigation) |*target| if (target.editor_range) |range| {
+                field_options.navigation_highlight = range;
+                if (target.reveal and !input_composing) {
+                    if (field_options.jump_to != null) {
+                        c.changed = true;
+                    } else {
+                        field_options.jump_to = range.start;
+                        field_options.jump_focus = target.focus_editor;
+                        target.reveal = false;
+                    }
+                }
+            };
             const reply = ui.textField(c, translated(lang, "文档编辑器", "Document editor"), edit, field_options);
             if (allowed) {
                 doc_lsp.afterField(c, outline_label, field.id(), reply, edit, prefs, self.language_name, &self.lsp);
@@ -446,10 +538,6 @@ pub const Workspace = struct {
             if (reply.id == c.focus and !reply.composing and !self.edit_read_only) for (c.input.keys()) |event| {
                 if (event.key == .s and event.mods == (ui.input.Mods{ .ctrl = true }) and (self.edit_dirty or reply.changed)) self.edit_action = .save;
             };
-            if (self.edit_focus) {
-                c.setFocus(reply.id);
-                self.edit_focus = false;
-            }
             if (reply.failure != null and self.edit_note != .invalid_edit) {
                 self.edit_note = .invalid_edit;
                 c.changed = true;
@@ -485,29 +573,8 @@ pub const Workspace = struct {
             .failed => ui.text(c, lang.text(.read_failed), opts),
             .image => |preview| @import("image_viewer.zig").draw(c, lang, preview.image, preview.file_bytes, @max(0, height - reserved), self.editor_settings.choice(settings.editor.ImageUnit, .image_viewer_unit, null) == .decimal),
             .lines => |lines| {
-                if (lines.len == 0) {
-                    _ = language_service.draw(&self.lsp, c, lang);
-                    return ui.text(c, lang.text(.empty_file), opts);
-                }
-                var viewport = @max(0, height - reserved - language_service.draw(&self.lsp, c, lang));
-                if (self.markdown_doc) |doc| {
-                    const markdown_bar = ui.div(c).row().wFull().gap(c.theme.controls.inset);
-                    const prefix = c.theme.font_size * 1.5 + 2 * c.theme.controls.button_pad_y;
-                    _ = markdown_bar.h(prefix).itemsCenter();
-                    if (ui.tabButton(c, "formatted", lang.text(.markdown_preview), !self.show_source).clicked) self.show_source = false;
-                    if (ui.tabButton(c, "source", lang.text(.markdown_source), self.show_source).clicked) self.show_source = true;
-                    markdown_bar.end();
-                    viewport = @max(0, viewport - prefix - c.theme.controls.gap);
-                    if (!self.show_source) {
-                        const preview_prefs = &self.editor_settings;
-                        document_view.render(c, selection, doc, viewport, .{
-                            .prose = self.markdown_typeface,
-                            .code = self.markdown_code_font,
-                            .max_width = if (preview_prefs.flag(.markdown_limit_width, null)) preview_prefs.number(.markdown_max_width, null) else null,
-                        });
-                        return;
-                    }
-                }
+                if (lines.len == 0) return ui.text(c, lang.text(.empty_file), opts);
+                const viewport = @max(0, height - reserved);
                 c.key(selection);
                 const slot = ui.div(c).wFull();
                 defer slot.end();
@@ -531,12 +598,26 @@ pub const Workspace = struct {
                     highlights.resolveRanges(c.alloc(), lines, self.lsp.unnecessary)
                 else
                     &.{};
+                const number_width = if (line_numbers) blk: {
+                    var digits: usize = 1;
+                    var count = lines.len;
+                    while (count >= 10) : (count /= 10) digits += 1;
+                    const minimum: usize = @intFromFloat(prefs.number(.gutter_min_line_number_digits, null));
+                    break :blk c.text.width("0", style) * @as(f32, @floatFromInt(@max(digits, minimum) + 2));
+                } else 0;
                 for (list.first..list.stop) |index| {
                     c.keyInt(index);
-                    const row = ui.div(c).wFull().h(row_h).shrink(0).clip();
+                    const row = ui.div(c).row().wFull().h(row_h).shrink(0).clip();
                     defer row.end();
+                    if (number_width > 0) {
+                        const gutter = ui.div(c).w(number_width).hFull().row().itemsCenter().justifyEnd().px(c.theme.controls.gap).shrink(0).clip();
+                        ui.textf(c, .{ .mono = true, .size = style.size, .font = style.font, .weight = style.weight, .color = c.theme.muted }, "{d}", .{index + 1});
+                        gutter.end();
+                    }
+                    const source_row = ui.div(c).hFull().w(0).grow(1).clip();
+                    defer source_row.end();
                     const line = lines[index];
-                    language_service.sourceRow(&self.lsp, c, row, line, index, style);
+                    language_service.sourceRow(&self.lsp, c, source_row, line, index, style);
                     const faded = if (line.len <= highlights.max_line_bytes)
                         highlights.fadedRow(c.alloc(), line.len, index, ranges)
                     else
@@ -546,8 +627,8 @@ pub const Workspace = struct {
                         @intFromPtr(line.ptr) >= @intFromPtr(self.source.ptr);
                     const colored = highlights.draw(c, &self.syntax, line, offset, if (has_source) self.source_spans else &.{}, style, row_h, faded, fade, self.buffer_typeface == null);
                     if (colored) {
-                        c.node(row.index).name = line;
-                        c.node(row.index).semantic = .text;
+                        c.node(source_row.index).name = line;
+                        c.node(source_row.index).semantic = .text;
                     } else ui.text(c, line, .{ .mono = true, .size = style.size, .font = style.font, .weight = style.weight, .truncate = true });
                     if (self.navigation) |target| if (target.line == index) {
                         _ = row.bg(c.theme.tab_selected_background orelse c.theme.surface_pressed);
@@ -563,27 +644,26 @@ pub const Workspace = struct {
         const m = c.theme.controls;
         const row_height = c.theme.font_size * 1.5 + 2 * m.button_pad_y;
         var rows: f32 = 0;
-        if (self.edit != null or (self.edit_enabled and !self.masked and self.preview == .lines)) {
+        if (self.edit != null and self.edit_dirty) {
             const row = ui.div(c).row().wFull().h(row_height).gap(m.inset).itemsCenter();
             defer row.end();
             rows += 1;
-            if (self.edit != null) {
-                const save_label = if (self.masked) translated(lang, "保存隐藏的修改", "Save hidden changes") else translated(lang, "保存", "Save");
-                if (ui.button(c, save_label, .{ .key = "save-document", .disabled = !self.edit_dirty or self.edit_read_only }).clicked) self.edit_action = .save;
-                if (!self.masked and self.edit_dirty and self.preview == .lines and ui.button(c, if (self.compare_draft) translated(lang, "返回编辑", "Back to editor") else translated(lang, "与磁盘比较", "Compare with disk"), .{ .key = "compare-draft" }).clicked) self.compare_draft = !self.compare_draft;
-                if (ui.button(c, if (self.confirm_discard)
-                    translated(lang, "确认放弃修改", "Confirm discard changes")
-                else if (self.edit_dirty)
-                    translated(lang, "放弃修改…", "Discard changes…")
-                else
-                    translated(lang, "返回预览", "Back to preview"), .{ .key = "discard-document" }).clicked)
-                {
-                    if (self.edit_dirty and !self.confirm_discard) {
-                        self.confirm_discard = true;
-                        c.changed = true;
-                    } else self.edit_action = .discard;
-                }
-            } else if (ui.button(c, translated(lang, "编辑", "Edit"), .{ .key = "edit-document" }).clicked) self.edit_action = .begin;
+            const save_label = if (self.masked) translated(lang, "保存隐藏的修改", "Save hidden changes") else translated(lang, "保存", "Save");
+            if (ui.button(c, save_label, .{ .key = "save-document", .disabled = self.edit_read_only }).clicked) self.edit_action = .save;
+            if (!self.masked and self.preview == .lines and ui.button(c, if (self.compare_draft) translated(lang, "返回编辑", "Back to editor") else translated(lang, "与磁盘比较", "Compare with disk"), .{ .key = "compare-draft" }).clicked) {
+                self.compare_draft = !self.compare_draft;
+                self.show_source = true;
+            }
+            if (ui.button(c, if (self.confirm_discard)
+                translated(lang, "确认放弃修改", "Confirm discard changes")
+            else
+                translated(lang, "放弃修改…", "Discard changes…"), .{ .key = "discard-document" }).clicked)
+            {
+                if (!self.confirm_discard) {
+                    self.confirm_discard = true;
+                    c.changed = true;
+                } else self.edit_action = .discard;
+            }
         }
         if (self.drafts.len != 0) {
             const row = ui.div(c).row().wFull().h(row_height).gap(m.inset).itemsCenter().scrollX();
@@ -603,8 +683,7 @@ pub const Workspace = struct {
             null;
         if (note) |value| {
             const message = switch (value) {
-                .saved => translated(lang, "已保存。", "Saved."),
-                .discarded => translated(lang, "已放弃草稿。", "Draft discarded."),
+                .saved, .discarded => return rows * (row_height + m.gap),
                 .conflict => translated(lang, "磁盘文件已变更或不安全；草稿仍保留。", "File changed on disk or is unsafe; your draft was kept."),
                 .failed => translated(lang, "操作失败；未放弃草稿。", "Operation failed; your draft was not discarded."),
                 .invalid_edit => translated(lang, "编辑未应用。仅支持有限大小的 UTF-8 文本。", "Edit rejected. Only bounded UTF-8 text is supported."),
@@ -724,6 +803,7 @@ test "Workspace projects the source typeface and fades only reported ranges" {
         }
     }.draw);
     tester.frame(view);
+    try t.expect(tester.has("1"));
     const plain = (try tester.node(line)).content.text.style;
     try t.expectEqualDeep(font, plain.font);
     try t.expectEqual(face.size, plain.size);
@@ -755,9 +835,13 @@ test "Workspace projects the source typeface and fades only reported ranges" {
     space.edit_read_only = true;
     tester.frame(view);
     try t.expectEqualStrings(line, (try tester.node("Document editor")).semantic.textbox.value.?);
+    try t.expect((try tester.node("Document editor")).style.border == null);
     var editor_run = false;
+    var editor_number = false;
     for (tester.ctx.nodes.items) |node| if (node.content == .canvas) {
-        for (node.content.canvas.shapes.items) |shape| if (shape == .text and std.mem.eql(u8, shape.text.str, line)) {
+        for (node.content.canvas.shapes.items) |shape| if (shape == .text) {
+            if (std.mem.eql(u8, shape.text.str, "1")) editor_number = true;
+            if (!std.mem.eql(u8, shape.text.str, line)) continue;
             try t.expectEqualDeep(font, shape.text.style.font);
             try t.expectEqual(face.size, shape.text.style.size);
             try t.expectEqual(face.weight, shape.text.style.weight);
@@ -765,6 +849,7 @@ test "Workspace projects the source typeface and fades only reported ranges" {
         };
     };
     try t.expect(editor_run);
+    try t.expect(editor_number);
     try tester.click("Document editor");
     tester.typeText("ignored");
     try t.expectEqualStrings(line, edit.text());
@@ -776,9 +861,36 @@ test "Workspace projects the source typeface and fades only reported ranges" {
     space.edit_read_only = false;
     tester.frame(view);
     try tester.click("Document editor");
+    try t.expect((try tester.node("Document editor")).style.border == null);
     tester.key(.end, .{ .ctrl = true });
     tester.key(.tab, .{});
+    space.editor_settings.global[@backingInt(settings.editor.Id.gutter_line_numbers)] = .{ .flag = false };
+    space.edit = null;
+    tester.frame(view);
+    try t.expect(!tester.has("1"));
     try t.expectEqualStrings(line ++ "\t", edit.text());
     space.clearProject(t.allocator);
     try t.expectEqualDeep(face, space.buffer_typeface.?);
+}
+
+test "live source positions reject partial scalars and clamp through the final empty line" {
+    const t = std.testing;
+    var edit = ui.EditBuffer.init(t.allocator);
+    defer edit.deinit();
+    try edit.setText("é\r\n😀\n");
+    var space: Workspace = .{ .selection = "notes.md", .edit = &edit };
+    defer space.deinit(t.allocator);
+    space.markSource(0, 1, 2);
+    space.markSource(1, 0, 3);
+    space.markSource(1, 0, 5);
+    space.markSource(3, 0, 0);
+    try t.expect(space.navigation == null);
+    space.markSource(1, 0, 4);
+    try t.expectEqual(ui.EditRange{ .start = 4, .end = 8 }, space.navigation.?.editor_range.?);
+    space.jumpTo(99, 99);
+    try t.expectEqual(@as(usize, 2), space.navigation.?.line);
+    try t.expectEqual(ui.EditRange{ .start = 9, .end = 9 }, space.navigation.?.editor_range.?);
+    space.masked = true;
+    try t.expect(space.documentSnapshot() == null);
+    try t.expect(space.documentLines() == null);
 }

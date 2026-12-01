@@ -336,7 +336,7 @@ pub fn enabled(s: *const @import("root.zig").Shell) menu.Commands {
     }
     if (!s.canCloseActive()) commands.remove(.close_editor);
     if (s.active_tab != .workspace or s.workspace.edit == null or s.workspace.masked or s.workspace.edit_read_only) commands.remove(.save_as);
-    if (s.active_tab != .workspace or s.workspace.documentLines() == null) {
+    if (s.active_tab != .workspace or s.workspace.documentSnapshot() == null) {
         commands.remove(.find_document);
         commands.remove(.go_to_line);
     }

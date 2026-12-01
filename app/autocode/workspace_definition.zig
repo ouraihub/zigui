@@ -6,7 +6,7 @@ const Workbench = @import("workbench.zig").Workbench;
 const transport = @import("lsp/controller.zig");
 const Controller = transport.Controller;
 const points = @import("definition_position.zig");
-const editor = @import("workspace_editor.zig");
+const privacy = @import("workspace_private.zig");
 const trust = @import("workspace_trust.zig");
 const samePath = @import("workspace_recovery.zig").samePath;
 const protocol = @import("lsp/protocol.zig");
@@ -25,7 +25,7 @@ pub fn invalidate(app: *Workbench, ctx: Controller.Context) void {
         space.clearDefinitionResults();
         return;
     }
-    for (results.rows) |row| if (editor.private(app.config.general, row.path)) {
+    for (results.rows) |row| if (privacy.private(app.config.general, row.path)) {
         space.clearDefinitionResults();
         return;
     };
@@ -41,7 +41,7 @@ fn openRoot(app: *const Workbench, gpa: std.mem.Allocator) !project.Model {
 
 fn sourceMatchesDisk(app: *Workbench, model: *project.Model) bool {
     const path = app.selected orelse return false;
-    if (editor.private(app.config.general, path)) return false;
+    if (privacy.private(app.config.general, path)) return false;
     const expected = app.bytes orelse return false;
     const bytes = model.readPreview(path, project.editor_file.max_bytes) catch return false;
     defer app.allocator.free(bytes);
@@ -50,7 +50,7 @@ fn sourceMatchesDisk(app: *Workbench, model: *project.Model) bool {
 
 pub fn sourceCurrent(app: *Workbench, ctx: Controller.Context) bool {
     if (!ctx.allowed or ctx.text == null) return false;
-    if (ctx.revision != null) return app.selected != null and !editor.private(app.config.general, app.selected.?);
+    if (ctx.revision != null) return app.selected != null and !privacy.private(app.config.general, app.selected.?);
     var model = openRoot(app, app.allocator) catch return false;
     defer model.deinit();
     return sourceMatchesDisk(app, &model);
@@ -88,7 +88,7 @@ fn collectResults(app: *Workbench, generation: u64, navigation: transport.Naviga
     var hash: ?project.editor_file.Digest = null;
     defer if (disk) |bytes| app.allocator.free(bytes);
     for (navigation.targets) |target| {
-        if (editor.private(app.config.general, target.path)) continue;
+        if (privacy.private(app.config.general, target.path)) continue;
         if (!samePath(previous, target.path)) {
             if (disk) |bytes| app.allocator.free(bytes);
             disk = model.readPreview(target.path, project.editor_file.max_bytes) catch null;
@@ -145,7 +145,7 @@ pub fn pick(app: *Workbench, ctx: Controller.Context) void {
 
 fn jump(app: *Workbench, row: Workspace.DefinitionRow) void {
     const space = &app.shell.workspace;
-    if (editor.private(app.config.general, row.path) or !trust.executionAllowed(app)) {
+    if (privacy.private(app.config.general, row.path) or !trust.executionAllowed(app)) {
         space.lsp.notice = .outside;
         return;
     }
@@ -179,7 +179,7 @@ fn jump(app: *Workbench, row: Workspace.DefinitionRow) void {
 pub fn apply(app: *Workbench, target: Pending) void {
     const space = &app.shell.workspace;
     const path = app.selected orelse return;
-    if (space.edit_private or space.masked or editor.private(app.config.general, path) or
+    if (space.edit_private or space.masked or privacy.private(app.config.general, path) or
         !trust.executionAllowed(app))
     {
         space.lsp.notice = .outside;
@@ -188,7 +188,7 @@ pub fn apply(app: *Workbench, target: Pending) void {
     // A server only sees the currently selected draft. Don't jump to a disk
     // coordinate in another file's live draft unless its contents still match.
     const text = if (space.edit) |edit| edit.text() else withoutBom(app.bytes orelse return);
-    if ((target.draft and space.edit == null) or !std.mem.eql(u8, &project.editor_file.digest(text), &target.hash)) {
+    if (!matchesTarget(app, target, text)) {
         space.lsp.notice = .changed;
         return;
     }
@@ -208,6 +208,17 @@ pub fn apply(app: *Workbench, target: Pending) void {
         }
         space.lsp.reveal = target.point.line;
     }
+}
+
+fn matchesTarget(app: *Workbench, target: Pending, text: []const u8) bool {
+    if (target.draft) return app.shell.workspace.edit != null and
+        std.mem.eql(u8, &project.editor_file.digest(text), &target.hash);
+    const disk = app.bytes orelse return false;
+    if (!std.mem.eql(u8, &project.editor_file.digest(withoutBom(disk)), &target.hash)) return false;
+    if (app.shell.workspace.edit == null or std.mem.eql(u8, text, withoutBom(disk))) return true;
+    const normalized = @import("workspace_editor_buffer.zig").normalize(app.allocator, disk) catch return false;
+    defer app.allocator.free(normalized.text);
+    return std.mem.eql(u8, text, normalized.text);
 }
 
 fn copyExcerpt(a: std.mem.Allocator, text: []const u8, row: *Workspace.DefinitionRow) !void {

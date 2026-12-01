@@ -188,6 +188,10 @@ pub fn draw(app: *shell.Shell, c: *ui.Context, extent: ui.Size) ?ui.Id {
                     defer tab.box.end();
                     app.workspace.icons.file(c, label);
                     ui.text(c, label, .{ .truncate = true });
+                    if (app.workspace.edit_dirty) {
+                        const dot = ui.canvas(c, .{ .width = .{ .px = 8 }, .height = .{ .px = 8 } });
+                        dot.circle(.{ .x = 4, .y = 4 }, 2.5, th.muted);
+                    }
                     if (tab.response.clicked) app.active_tab = .workspace;
                 } else if (ui.tabButton(c, "workspace", locale.text(.workspace), app.active_tab == .workspace).clicked) {
                     app.active_tab = .workspace;
@@ -308,7 +312,7 @@ fn pane(app: *shell.Shell, c: *ui.Context, tab: Tab, across: bool, split: bool, 
     c.node(body.index).name = label;
     if (split and tab != .chat) {
         const it = body.interact(.{ .name = label, .cursor = .arrow });
-        if (it.focused) _ = body.border(th.focus, m.stroke);
+        if (it.focused and tab != .workspace) _ = body.border(th.focus, m.stroke);
     }
     c.node(body.index).semantic = .group;
     if (tab == .chat) {
@@ -324,13 +328,13 @@ fn pane(app: *shell.Shell, c: *ui.Context, tab: Tab, across: bool, split: bool, 
     } else if (tab == .extensions) {
         _ = app.extensions.draw(c, locale);
     } else {
-        const page = ui.div(c).wFull().h(0).grow(1).p(2 * m.gap).gap(m.gap).clip();
+        const page = ui.div(c).wFull().h(0).grow(1).gap(m.gap).clip();
+        if (tab != .workspace) _ = page.p(2 * m.gap);
         defer page.end();
         if (tab == .workspace) {
             const rect = c.rectOf(page.id());
             if (rect == null) c.changed = true;
-            const reserved = 5 * m.gap + 1.5 * th.font_size;
-            app.workspace.document(c, locale, @max(0, (if (rect) |r| r.h else 0) - reserved));
+            app.workspace.document(c, locale, if (rect) |r| r.h else height);
         } else {
             const column = ui.div(c).wFull().maxW(736).py(2 * m.gap).gap(m.gap);
             defer column.end();

@@ -5,7 +5,7 @@ const proc = @import("zigui_proc");
 const Workbench = @import("../../workbench.zig").Workbench;
 const View = @import("autocode_shell").Debugger;
 const trust = @import("../../workspace_trust.zig");
-const editor = @import("../../workspace_editor.zig");
+const privacy = @import("../../workspace_private.zig");
 const launch = @import("../../lsp/launch.zig");
 const uri = @import("../../lsp/uri.zig");
 const files = @import("autocode_project").editor_file;
@@ -33,8 +33,8 @@ pub const Host = struct {
         view.deadline = null;
         if (self.preparation) |p| {
             if (root == null or app.workspace_trust.inode != p.inode or !std.mem.eql(u8, root.?, p.root) or
-                !adapterAllowed(app, p.source) or editor.private(app.config.general, p.source) or
-                editor.private(app.config.general, p.target))
+                !adapterAllowed(app, p.source) or privacy.private(app.config.general, p.source) or
+                privacy.private(app.config.general, p.target))
             {
                 self.stop(app);
             } else if (self.session) |*session| {
@@ -91,7 +91,7 @@ pub const Host = struct {
                 const p = self.preparation orelse return;
                 const source = sourcePath(app) orelse return self.stop(app);
                 if (!std.mem.eql(u8, source, p.source) or !adapterAllowed(app, source) or
-                    editor.private(app.config.general, p.target)) return self.stop(app);
+                    privacy.private(app.config.general, p.target)) return self.stop(app);
                 const plan = p.result catch unreachable;
                 self.session = .{ .p = p, .plan = plan };
                 const s = &self.session.?;
@@ -147,7 +147,7 @@ pub const Host = struct {
         const line_text = if (view.line) |*field| field.text() else return error.InvalidInput;
         for (line_text) |ch| if (!std.ascii.isDigit(ch)) return error.InvalidInput;
         const line = std.fmt.parseInt(u31, line_text, 10) catch return error.InvalidInput;
-        if (line == 0 or !targetPath(target) or editor.private(app.config.general, target)) return error.InvalidInput;
+        if (line == 0 or !targetPath(target) or privacy.private(app.config.general, target)) return error.InvalidInput;
         const p = try app.allocator.create(Preparation);
         errdefer app.allocator.destroy(p);
         p.* = .{
@@ -174,7 +174,7 @@ pub const Host = struct {
 
 fn sourcePath(app: *const Workbench) ?[]const u8 {
     const path = app.selected orelse return null;
-    if (app.shell.workspace.preview != .lines or app.shell.workspace.edit_dirty or editor.private(app.config.general, path) or
+    if (app.shell.workspace.preview != .lines or app.shell.workspace.edit_dirty or privacy.private(app.config.general, path) or
         !files.validRelative(path) or app.config.matchLanguage(path) == null) return null;
     return path;
 }

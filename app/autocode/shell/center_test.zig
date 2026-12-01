@@ -117,3 +117,42 @@ test "directional splits, zoom and join preserve the live document and composer"
     try t.expectEqual(upper, try tester.find("Document pane"));
     try t.expectEqual(lower, try tester.find("Conversation pane"));
 }
+
+test "source fills the document pane while language service failures stay in the footer" {
+    var app: shell.Shell = .{ .locale = .en };
+    defer app.deinit(t.allocator);
+    var buffer = ui.EditBuffer.init(t.allocator);
+    defer buffer.deinit();
+    try buffer.setText("const answer = 42;\n");
+    app.workspace.status = .ready;
+    preview(&app, "src/main.zig", &.{"const answer = 42;"});
+    app.workspace.edit = &buffer;
+    app.workspace.language_name = "Zig";
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 960, .h = 660 } });
+    defer tester.deinit();
+    const view = ui.View.init(&app, shell.Shell.view);
+    tester.frame(view);
+    try tester.expectText("src/main.zig");
+    const pane = try tester.find("Document pane");
+    const editor = try tester.node("Document editor");
+    try t.expect(editor.style.border == null and !editor.semantic.textbox.read_only);
+    try t.expectApproxEqAbs(pane.y + pane.h, editor.rect.y + editor.rect.h, 1);
+    app.workspace.lsp = .{ .status = .failed, .notice = .failed };
+    tester.frame(view);
+    const failure = try tester.find("Language server operation failed.");
+    try t.expect(failure.y >= pane.y + pane.h);
+    try t.expectEqual(editor.rect, try tester.find("Document editor"));
+    try tester.click("Editor Controls");
+    try tester.click("Hide Line Numbers");
+    for (tester.ctx.nodes.items) |node| if (node.content == .canvas) {
+        for (node.content.canvas.shapes.items) |shape| if (shape == .text) {
+            try t.expect(!std.mem.eql(u8, shape.text.str, "1"));
+        };
+    };
+    try tester.click("Editor Controls");
+    try tester.click("Show Line Numbers");
+    for (tester.ctx.nodes.items) |node| if (node.content == .canvas) {
+        for (node.content.canvas.shapes.items) |shape| if (shape == .text and std.mem.eql(u8, shape.text.str, "1")) return;
+    };
+    return error.MissingLineNumber;
+}

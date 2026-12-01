@@ -1,42 +1,36 @@
-//! The read-only preview's language service controls. I/O and decisions live in the host.
+//! Show authorization and actionable notices; the controller starts servers automatically.
 const std = @import("std");
 const ui = @import("zigui_ui");
 const Locale = @import("autocode_i18n").Locale;
 
 const State = @import("autocode_language_contract").State;
 
-pub fn draw(self: *State, c: *ui.Context, locale: Locale) f32 {
-    if (self.status == .hidden) return 0;
-    const m = c.theme.controls;
-    const h = c.text.lineHeight(.{ .size = c.theme.font_size }) + 2 * m.button_pad_y;
-    {
-        const bar = ui.div(c).row().wFull().h(h).gap(m.gap).itemsCenter().clip();
-        defer bar.end();
-        switch (self.status) {
-            .idle, .failed => {
-                if (ui.button(c, locale.text(.lsp_start), .{}).clicked) self.intent = .prepare;
-            },
-            .approval => {
-                if (ui.button(c, locale.text(.lsp_allow), .{}).clicked) self.intent = .approve;
-                if (ui.button(c, locale.text(.lsp_deny), .{}).clicked) self.intent = .decline;
-            },
-            .starting, .ready => {
-                if (ui.button(c, locale.text(.lsp_stop), .{}).clicked) self.intent = .stop;
-                ui.text(c, locale.text(if (self.status == .ready) .lsp_ready else .lsp_starting), .{ .truncate = true });
-            },
-            .preparing => ui.text(c, locale.text(.lsp_preparing), .{ .truncate = true }),
-            .denied => ui.text(c, locale.text(.lsp_denied), .{ .truncate = true }),
-            .hidden => unreachable,
-        }
-    }
-    var used = h + m.gap;
+/// Server status and first-use approval belong in the workbench footer.
+pub fn drawStatus(self: *State, c: *ui.Context, locale: Locale) void {
+    if (self.status == .hidden) return;
     if (self.status == .approval) {
-        const height = h * 4;
-        const area = ui.scrollArea(c, "lsp-approval", height);
-        defer area.end();
-        ui.text(c, locale.text(.lsp_trust), .{ .wrap = true });
-        ui.text(c, self.details, .{ .wrap = true });
-        return used + height + m.gap;
+        const label = if (locale == .zh_cn) "授权语言服务器…" else "Authorize Language Server…";
+        const trigger = ui.iconButton(c, "lsp-approval", label, .server, .{ .size = 24 });
+        ui.tooltip(c, trigger.id, label);
+        const state = c.useState(struct { open: bool = false }, trigger.id);
+        const open = &state.open;
+        if (trigger.clicked) open.* = !open.*;
+        const height = @min(230, c.size.h * 0.65);
+        const gap = c.theme.controls.gap;
+        const popup = ui.menuAboveEnd(c, "lsp-approval-details", open, trigger.id, .{ .w = 420, .h = height }) orelse return;
+        defer popup.end();
+        {
+            const area = ui.scrollArea(c, "lsp-fingerprint", @max(0, height - 28 - 3 * gap));
+            defer area.end();
+            ui.text(c, locale.text(.lsp_trust), .{ .wrap = true });
+            ui.text(c, self.details, .{ .wrap = true });
+        }
+        const actions = ui.div(c).row().gap(gap).itemsCenter();
+        defer actions.end();
+        if (ui.button(c, locale.text(.lsp_allow), .{ .height = 28 }).clicked) self.intent = .approve;
+        if (ui.button(c, locale.text(.lsp_deny), .{ .height = 28 }).clicked) self.intent = .decline;
+        if (self.intent != null) popup.dismiss();
+        return;
     }
     const message = if (self.notice) |notice| locale.text(switch (notice) {
         .unavailable => .lsp_unavailable,
@@ -44,15 +38,8 @@ pub fn draw(self: *State, c: *ui.Context, locale: Locale) f32 {
         .outside => .lsp_outside,
         .failed => .lsp_failed,
         .changed => .lsp_changed,
-    }) else if (self.diagnostics.len != 0) self.diagnostics else if (self.status == .ready)
-        locale.text(.lsp_definition_hint)
-    else
-        "";
-    if (message.len != 0) {
-        ui.text(c, message, .{ .color = c.theme.muted, .truncate = true });
-        used += h + m.gap;
-    }
-    return used;
+    }) else if (self.status == .denied) locale.text(.lsp_denied) else self.diagnostics;
+    if (message.len != 0) ui.text(c, message, .{ .size = c.theme.font_size * 0.78, .color = c.theme.muted, .truncate = true });
 }
 
 pub fn sourceRow(self: *State, c: *ui.Context, row: ui.Div, line: []const u8, index: usize, style: ui.text_system.TextStyle) void {
@@ -82,4 +69,28 @@ pub fn sourceRow(self: *State, c: *ui.Context, row: ui.Div, line: []const u8, in
     };
     const column = std.unicode.calcUtf16LeLen(line[0..offset]) catch return;
     self.definition = .{ .line = @intCast(index), .character = @intCast(column) };
+}
+
+test "language server authorization in the footer requires a separate allow action" {
+    const t = std.testing;
+    const Scene = struct {
+        state: State = .{ .status = .ready },
+
+        fn view(self: *@This(), c: *ui.Context) void {
+            drawStatus(&self.state, c, .en);
+        }
+    };
+    var scene: Scene = .{};
+    var tester = try ui.Tester.init(t.allocator, .{});
+    defer tester.deinit();
+    const view = ui.View.init(&scene, Scene.view);
+    tester.frame(view);
+    try t.expect(!tester.has("Authorize Language Server…"));
+    scene.state = .{ .status = .approval, .details = "zls.exe — test fingerprint" };
+    tester.frame(view);
+    try t.expect(!tester.has("Trust and allow"));
+    try tester.click("Authorize Language Server…");
+    try tester.expectText("zls.exe — test fingerprint");
+    try tester.click("Trust and allow");
+    try t.expect(scene.state.intent == .approve);
 }

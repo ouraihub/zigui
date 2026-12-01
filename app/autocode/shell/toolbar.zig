@@ -1,16 +1,21 @@
 //! Editor toolbar: path context, shell actions, and text selection controls.
-const std = @import("std");
 const ui = @import("zigui_ui");
 const Locale = @import("autocode_i18n").Locale;
 const settings = @import("autocode_settings_contract");
 const menu = @import("menu_catalog.zig");
 
 pub const SelectionCommand = enum { all, line, clear };
-pub const State = struct { selections_open: bool = false };
+pub const State = struct {
+    selections_open: bool = false,
+    controls_open: bool = false,
+    line_numbers: ?bool = null,
+};
 pub const Result = struct {
     command: ?menu.Command = null,
     selection: ?SelectionCommand = null,
 };
+
+pub const height: f32 = 32;
 
 pub fn draw(
     state: *State,
@@ -21,66 +26,62 @@ pub fn draw(
     editing: bool,
     read_only: bool,
     can_reveal: bool,
-    can_copy: bool,
     can_navigate: bool,
 ) Result {
     const m = c.theme.controls;
     c.key("editor-toolbar");
-    const row = ui.div(c).row().wFull().h(1.5 * c.theme.font_size + 2 * m.button_pad_y)
-        .gap(m.inset).itemsCenter().clip();
+    const row = ui.div(c).row().wFull().h(height).px(m.gap).gap(m.gap).itemsCenter().clip();
     defer row.end();
     var result: Result = .{};
-    if (prefs.flag(.toolbar_breadcrumbs, null)) breadcrumbs(c, path);
-    if (prefs.flag(.toolbar_quick_actions, null)) {
-        ui.spacer(c);
-        if (quick(c, lang, "toolbar-find", .find_document, .search, !can_navigate)) result.command = .find_document;
-        if (quick(c, lang, "toolbar-line", .go_to_line, .key, !can_navigate)) result.command = .go_to_line;
-        if (quick(c, lang, "toolbar-reveal", .reveal_file, .file, !can_reveal)) result.command = .reveal_file;
-        if (quick(c, lang, "toolbar-copy", .copy_relative_path, .copy, !can_copy)) result.command = .copy_relative_path;
-    }
+    if (prefs.flag(.toolbar_breadcrumbs, null)) {
+        const path_box = ui.div(c).w(0).grow(1).clip();
+        ui.text(c, path, .{ .mono = true, .truncate = true, .color = c.theme.muted });
+        path_box.end();
+    } else ui.spacer(c);
+    const quick = prefs.flag(.toolbar_quick_actions, null);
+    if (quick and ui.iconButton(c, "toolbar-find", label(lang, "查找", "Find in document"), .search, .{ .size = 24, .disabled = !can_navigate }).clicked)
+        result.command = .find_document;
     if (editing and !read_only and prefs.flag(.toolbar_selections_menu, null)) {
-        const label = if (lang == .zh_cn) "选区" else "Selection";
-        c.key("toolbar-selections-anchor");
-        const anchor = ui.div(c).itemsCenter();
-        const trigger = ui.button(c, label, .{ .key = "toolbar-selections", .height = 26, .truncate = true });
-        anchor.end();
-        if (trigger.clicked) state.selections_open = true;
-        const popup = ui.menu(c, "toolbar-selections-menu", &state.selections_open, anchor.id(), .{ .w = 190, .h = 3 * 30 + 2 * m.gap }) orelse return result;
-        defer popup.end();
-        const entries = [_]struct { command: SelectionCommand, zh: []const u8, en: []const u8 }{
-            .{ .command = .all, .zh = "全选", .en = "Select All" },
-            .{ .command = .line, .zh = "选择当前行", .en = "Select Line" },
-            .{ .command = .clear, .zh = "清除选区", .en = "Clear Selection" },
-        };
-        for (entries) |entry| {
-            c.key(@tagName(entry.command));
-            if (ui.button(c, if (lang == .zh_cn) entry.zh else entry.en, .{ .variant = .ghost, .truncate = true }).clicked) {
-                result.selection = entry.command;
+        const trigger = ui.iconButton(c, "toolbar-selections", label(lang, "选区操作", "Selection Controls"), .ibeam, .{ .size = 24 });
+        if (trigger.clicked) state.selections_open = !state.selections_open;
+        if (ui.menuAboveEnd(c, "toolbar-selections-menu", &state.selections_open, trigger.id, .{ .w = 190, .h = 3 * 28 + 4 * m.gap })) |popup| {
+            defer popup.end();
+            const entries = [_]struct { command: SelectionCommand, zh: []const u8, en: []const u8 }{
+                .{ .command = .all, .zh = "全选", .en = "Select All" },
+                .{ .command = .line, .zh = "选择当前行", .en = "Select Line" },
+                .{ .command = .clear, .zh = "清除选区", .en = "Clear Selection" },
+            };
+            for (entries) |entry| {
+                if (item(c, @tagName(entry.command), label(lang, entry.zh, entry.en), false)) {
+                    result.selection = entry.command;
+                    popup.dismiss();
+                }
+            }
+        }
+    }
+    if (quick) {
+        const trigger = ui.iconButton(c, "toolbar-controls", label(lang, "编辑器控制", "Editor Controls"), .filter, .{ .size = 24 });
+        if (trigger.clicked) state.controls_open = !state.controls_open;
+        if (ui.menuAboveEnd(c, "editor-controls-menu", &state.controls_open, trigger.id, .{ .w = 220, .h = 4 * 28 + 5 * m.gap })) |popup| {
+            defer popup.end();
+            const numbers = state.line_numbers orelse prefs.flag(.gutter_line_numbers, null);
+            if (item(c, "line-numbers", if (numbers) label(lang, "隐藏行号", "Hide Line Numbers") else label(lang, "显示行号", "Show Line Numbers"), !can_navigate)) {
+                state.line_numbers = !numbers;
                 popup.dismiss();
             }
+            if (item(c, "go-to-line", label(lang, "转到行", "Go to line"), !can_navigate)) result.command = .go_to_line;
+            if (item(c, "reveal", label(lang, "在项目中定位", "Reveal in project"), !can_reveal)) result.command = .reveal_file;
+            if (item(c, "copy-path", label(lang, "复制相对路径", "Copy relative path"), false)) result.command = .copy_relative_path;
+            if (result.command != null) popup.dismiss();
         }
     }
     return result;
 }
 
-fn breadcrumbs(c: *ui.Context, path: []const u8) void {
-    var parts = std.mem.splitAny(u8, path, "/\\");
-    var first = true;
-    while (parts.next()) |part| {
-        if (part.len == 0) continue;
-        if (!first) ui.text(c, "›", .{ .color = c.theme.muted });
-        first = false;
-        ui.text(c, part, .{ .truncate = true, .color = c.theme.muted });
-    }
+fn item(c: *ui.Context, key: []const u8, text: []const u8, disabled: bool) bool {
+    return ui.button(c, text, .{ .key = key, .variant = .ghost, .height = 28, .disabled = disabled, .truncate = true }).clicked;
 }
 
-fn quick(c: *ui.Context, lang: Locale, key: []const u8, command: menu.Command, glyph: ui.Icon, disabled: bool) bool {
-    const label = switch (command) {
-        .find_document => if (lang == .zh_cn) "查找" else "Find in document",
-        .go_to_line => if (lang == .zh_cn) "转到行" else "Go to line",
-        .reveal_file => if (lang == .zh_cn) "在项目中定位" else "Reveal in project",
-        .copy_relative_path => if (lang == .zh_cn) "复制相对路径" else "Copy relative path",
-        else => unreachable,
-    };
-    return ui.iconButton(c, key, label, glyph, .{ .size = 24, .disabled = disabled }).clicked;
+fn label(lang: Locale, zh: []const u8, en: []const u8) []const u8 {
+    return if (lang == .zh_cn) zh else en;
 }

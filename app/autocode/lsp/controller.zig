@@ -114,11 +114,7 @@ pub const Controller = struct {
     pub fn revoke(self: *Controller, view: *View, gpa: Allocator, io: Io, source: []const u8) !void {
         const runtime = self.runtime orelse return error.NoConfiguration;
         try grants.revoke(gpa, io, runtime.config, source);
-        if (self.offered) |server| if (std.mem.eql(u8, server.source_id, source)) {
-            self.stop(view, gpa);
-            view.status = .idle;
-            view.notice = null;
-        };
+        if (self.offered) |server| if (std.mem.eql(u8, server.source_id, source)) self.reset(view, gpa);
     }
 
     fn stop(self: *Controller, view: *View, gpa: Allocator) void {
@@ -235,6 +231,12 @@ pub const Controller = struct {
     }
 
     pub fn deselect(self: *Controller, view: *View) void {
+        // Reopening a document retries a failed executable lookup or startup.
+        // Denials stay in force and an approved running server is reused.
+        if (view.status == .failed) {
+            self.offered = null;
+            view.status = .hidden;
+        }
         self.clearDiagnostics(view);
         self.clearEditorResults(view);
         view.definition = null;
@@ -392,12 +394,10 @@ pub const Controller = struct {
             defer ctx.waker.wake();
             view.notice = null;
             switch (intent) {
-                .prepare => {
-                    const server = ctx.server orelse return;
-                    self.begin(view, ctx, runtime, server) catch failed(view, .unavailable);
-                },
                 .approve, .decline => {
                     if (view.status != .approval) return;
+                    const server = ctx.server orelse return;
+                    if (self.offered != server.definition or ctx.text == null) return;
                     const plan = self.plan orelse return;
                     grants.save(ctx.gpa, ctx.io, runtime.config, plan.key, if (intent == .approve) .allow else .deny) catch {
                         self.stop(view, ctx.gpa);
@@ -405,7 +405,7 @@ pub const Controller = struct {
                         return;
                     };
                     if (intent == .approve) {
-                        self.start(view, ctx, ctx.server orelse return) catch {
+                        self.start(view, ctx, server) catch {
                             self.stop(view, ctx.gpa);
                             failed(view, .failed);
                         };
@@ -413,10 +413,6 @@ pub const Controller = struct {
                         self.stop(view, ctx.gpa);
                         view.status = .denied;
                     }
-                },
-                .stop => {
-                    self.stop(view, ctx.gpa);
-                    view.status = .idle;
                 },
             }
         }

@@ -254,6 +254,8 @@ pub const Workbench = struct {
                             }
                         }
                     };
+                    editor.openSelected(self);
+                    self.draft_syntax.update(self);
                     if (position) |point| space.jumpTo(point.line, point.column);
                 },
             }
@@ -292,7 +294,7 @@ pub const Workbench = struct {
         const space = &self.shell.workspace;
         if (space.open_request == null) {
             const ctx = self.languageContext();
-            if (space.lsp.definition != null or space.lsp.intent == .stop) space.clearDefinitionResults();
+            if (space.lsp.definition != null) space.clearDefinitionResults();
             const stale_definition = space.lsp.definition != null and !definitions.sourceCurrent(self, ctx);
             if (stale_definition) space.lsp.definition = null;
             definitions.pick(self, ctx);
@@ -395,6 +397,7 @@ pub const Workbench = struct {
         if (target == null and self.config.general.reveal_if_open and space.preview == .lines and
             self.selected != null and std.mem.eql(u8, self.selected.?, requested))
         {
+            if (space.lsp.status == .failed) self.language.reset(&space.lsp, self.allocator);
             self.shell.center.zoomed = false;
             self.shell.revealWorkspace();
             self.window.waker().wake();

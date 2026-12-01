@@ -47,9 +47,6 @@ test "restricted workspaces cannot prepare or approve a language server" {
     var storage: [32]u8 = undefined;
     try t.expect(controller.beforeFrame(&view, ctx, &storage) == null);
     try t.expect(controller.preparation == null and controller.session == null);
-    view.intent = .prepare;
-    controller.afterFrame(&view, ctx);
-    try t.expect(view.intent == null and controller.preparation == null and controller.session == null);
     view.intent = .approve;
     controller.afterFrame(&view, ctx);
     try t.expect(view.intent == null and controller.preparation == null and controller.session == null);
@@ -130,7 +127,6 @@ test "local zls honors authorization, resolves a definition, reports a diagnosti
                 try t.expect(view.status == .denied and controller.session == null);
                 try controller.revoke(&view, a, io, "zig");
                 ctx.generation = 2;
-                view.intent = .prepare;
             },
             .ready => {},
             else => unreachable,

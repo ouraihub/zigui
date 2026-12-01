@@ -92,7 +92,7 @@ pub fn handle(app: *Workbench) bool {
 }
 
 fn saveCopy(app: *Workbench, path_value: []const u8) bool {
-    editor.saveCopy(app, path_value) catch {
+    @import("workspace_editor_save.zig").saveCopy(app, path_value) catch {
         app.shell.path_notice = .save_as_failed;
         app.window.waker().wake();
         return false;

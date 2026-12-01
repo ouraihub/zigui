@@ -177,13 +177,14 @@ pub fn initialize(writer: *std.Io.Writer, scratch: []u8, root_uri: []const u8, o
             .general = .{ .positionEncodings = [_][]const u8{"utf-16"} },
             .workspace = .{ .configuration = true, .diagnostics = .{ .refreshSupport = true } },
             .textDocument = .{
-                .publishDiagnostics = .{ .versionSupport = true, .tagSupport = .{ .valueSet = [_]u8{1} } },
+                .publishDiagnostics = .{ .versionSupport = true, .tagSupport = .{ .valueSet = [_]u32{1} } },
                 .definition = .{ .linkSupport = true },
                 .hover = .{ .contentFormat = text_formats },
                 .signatureHelp = .{ .signatureInformation = .{ .documentationFormat = text_formats } },
                 .completion = .{ .completionItem = .{ .snippetSupport = false, .documentationFormat = text_formats } },
-                .documentHighlight = .{},
-                .linkedEditingRange = .{},
+                // Zig serializes an untyped .{} as an empty tuple (JSON []), not an object.
+                .documentHighlight = Value{ .object = .{} },
+                .linkedEditingRange = Value{ .object = .{} },
                 .foldingRange = .{ .lineFoldingOnly = true },
                 .documentSymbol = .{ .hierarchicalDocumentSymbolSupport = true },
                 .diagnostic = .{ .relatedDocumentSupport = false },
@@ -281,6 +282,27 @@ pub const Reply = struct {
         } });
     }
 };
+
+test "initialize sends object capabilities accepted by strict servers" {
+    const t = std.testing;
+    var bytes: [4096]u8 = undefined;
+    var scratch: [4096]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&bytes);
+    try initialize(&writer, &scratch, "file:///C:/project", null);
+    var reader: std.Io.Reader = .fixed(writer.buffered());
+    var frames = proc.StdioReader.init(&reader, &scratch);
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const message = try envelope((try frames.next()).?, arena.allocator());
+    const capabilities = get(get(message, "params").?, "capabilities").?;
+    const document = get(capabilities, "textDocument").?;
+    try t.expect(get(document, "documentHighlight").? == .object);
+    try t.expect(get(document, "linkedEditingRange").? == .object);
+    const tags = get(get(document, "publishDiagnostics").?, "tagSupport").?;
+    const values = get(tags, "valueSet").?;
+    try t.expect(values == .array);
+    try t.expectEqual(@as(?i64, 1), integer(values.array.items[0]));
+}
 
 test "diagnostic fade requires the numeric Unnecessary tag" {
     const t = std.testing;

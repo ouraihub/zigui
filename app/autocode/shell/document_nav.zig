@@ -1,4 +1,4 @@
-//! Literal search and position navigation through the read-only document preview.
+//! Literal search and position navigation through the current source document.
 const std = @import("std");
 const ui = @import("zigui_ui");
 const Locale = @import("autocode_i18n").Locale;
@@ -11,6 +11,7 @@ const Results = struct {
     count: usize = 0,
     index: usize = 0,
     hit: ?Match = null,
+    column: usize = 0,
 };
 
 pub const Panel = struct {
@@ -62,7 +63,6 @@ pub const Panel = struct {
 
         const changed_document = !std.meta.eql(self.snapshot, snapshot);
         self.snapshot = snapshot;
-        const lines = space.documentLines().?;
         const input = value.text();
         var step: ?Step = null;
         var submit = field.submitted;
@@ -90,7 +90,7 @@ pub const Panel = struct {
             if (changed_document or field.changed) step = .first;
             if (step) |direction| {
                 const previous = self.results;
-                self.results = search(lines, input, previous, direction);
+                self.results = search(space.documentLines().?, input, previous, direction);
                 if (self.results.hit) |hit| {
                     space.markSource(hit.line, hit.start, hit.start + input.len);
                     c.changed = true;
@@ -107,7 +107,7 @@ pub const Panel = struct {
                     self.results.index + 1,
                     self.results.count,
                     hit.line + 1,
-                    1 + (std.unicode.utf8CountCodepoints(lines[hit.line][0..hit.start]) catch 0),
+                    self.results.column + 1,
                 };
                 if (locale == .zh_cn) {
                     ui.textf(c, quiet, "第 {d}/{d} 个匹配 · 第 {d} 行，第 {d} 列", args);
@@ -132,21 +132,24 @@ fn local(locale: Locale, en: []const u8, zh: []const u8) []const u8 {
     return if (locale == .zh_cn) zh else en;
 }
 
-fn search(lines: []const []const u8, needle: []const u8, previous: Results, step: Step) Results {
+fn search(document: Workspace.DocumentLines, needle: []const u8, previous: Results, step: Step) Results {
     if (needle.len == 0) return .{};
-    // The count is stable when stepping within the same query and preview.
+    // The count is stable when stepping within the same query and snapshot.
     const index = if (previous.count == 0) 0 else switch (step) {
         .first => 0,
         .next => (previous.index + 1) % previous.count,
         .previous => if (previous.index == 0) previous.count - 1 else previous.index - 1,
     };
     var result: Results = .{ .index = index };
-    for (lines, 0..) |line, line_index| {
+    var rows = document;
+    var line_index: usize = 0;
+    while (rows.next()) |line| : (line_index += 1) {
         var offset: usize = 0;
         while (std.mem.indexOf(u8, line[offset..], needle)) |relative| {
             const start = offset + relative;
             if (result.count == index) {
                 result.hit = .{ .line = line_index, .start = start };
+                result.column = std.unicode.utf8CountCodepoints(line[0..start]) catch 0;
                 if (step != .first and previous.count != 0) {
                     result.count = previous.count;
                     return result;
@@ -179,7 +182,7 @@ fn positive(input: []const u8) ?usize {
 }
 
 test "literal search wraps in both directions and counts Unicode matches" {
-    const lines: []const []const u8 = &.{ "😀a.a.", "A. a." };
+    const lines: Workspace.DocumentLines = .{ .preview = &.{ "😀a.a.", "A. a." } };
     const first = search(lines, "a.", .{}, .first);
     try std.testing.expectEqual(@as(usize, 3), first.count);
     try std.testing.expectEqual(Match{ .line = 0, .start = 4 }, first.hit.?);
@@ -251,4 +254,94 @@ test "Markdown find reveals source, wraps, and clears results after an update" {
     const target = model.space.navigation.?;
     try t.expectEqual(@as(usize, 1), target.line);
     try t.expectEqual(@as(usize, 6), target.start);
+}
+
+test "live Markdown navigation uses unsaved text without taking focus from Find" {
+    const t = std.testing;
+    const Model = struct {
+        panel: Panel = .{},
+        space: Workspace = .{
+            .status = .ready,
+            .selection = "notes.md",
+            .preview = .{ .lines = &.{"disk text"} },
+        },
+
+        fn draw(model: *@This(), c: *ui.Context) void {
+            model.space.document(c, .en, 220);
+            model.panel.draw(c, .en, &model.space);
+        }
+    };
+    var edit = ui.EditBuffer.init(t.allocator);
+    defer edit.deinit();
+    const filler: [30][10]u8 = @splat("other row\n".*);
+    const flat: [300]u8 = @bitCast(filler);
+    try edit.setText("😀draft\r\n" ++ flat ++ "ésecond draft\n");
+    var markdown = @import("zigui_markdown").Document.init(t.allocator);
+    defer markdown.deinit();
+    try markdown.replace("disk text");
+    var model: Model = .{};
+    defer model.panel.deinit();
+    defer model.space.deinit(t.allocator);
+    model.space.edit = &edit;
+    model.space.markdown_doc = &markdown;
+
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 640, .h = 440 } });
+    defer tester.deinit();
+    const view = ui.View.init(&model, Model.draw);
+    tester.frame(view);
+    try t.expect(!tester.has("Document editor"));
+    try t.expect(!tester.has("Edit"));
+    try tester.click("Source");
+    try t.expect(tester.has("Document editor"));
+    try t.expect(!tester.has("Back to preview"));
+    try tester.click("Preview");
+    try t.expect(!tester.has("Document editor"));
+
+    model.panel.openFor(.find);
+    tester.frame(view);
+    tester.typeText("draft");
+    try tester.expectText("Match 1 of 2 · Line 1, column 2");
+    const input = try tester.node("Literal text (case-sensitive)");
+    try t.expectEqual(input.id, tester.ctx.focus);
+    try t.expectEqual(ui.EditRange{ .start = 4, .end = 9 }, model.space.navigation.?.editor_range.?);
+    tester.key(.enter, .{});
+    try tester.expectText("Match 2 of 2 · Line 32, column 9");
+    try t.expectEqual(input.id, tester.ctx.focus);
+    try t.expect(!model.space.navigation.?.reveal);
+    try t.expect(model.space.show_source);
+    var revealed = false;
+    for (tester.ctx.nodes.items) |node| if (node.content == .canvas) {
+        for (node.content.canvas.shapes.items) |shape| if (shape == .text and std.mem.eql(u8, shape.text.str, "ésecond draft")) {
+            revealed = true;
+        };
+    };
+    try t.expect(revealed);
+
+    try edit.setText("other\né😀tail\n");
+    tester.frame(view);
+    try tester.expectText("No matches");
+    try t.expect(model.space.navigation == null);
+    tester.key(.escape, .{});
+    model.panel.openFor(.line);
+    tester.frame(view);
+    tester.typeText("2:3");
+    tester.key(.enter, .{});
+    try t.expect(!model.panel.open);
+    try t.expectEqual(ui.EditRange{ .start = 12, .end = 12 }, model.space.navigation.?.editor_range.?);
+    try t.expectEqual((try tester.node("Document editor")).id, tester.ctx.focus);
+    tester.typeText("!");
+    try t.expectEqualStrings("other\né😀!tail\n", edit.text());
+
+    model.space.edit_dirty = true;
+    tester.frame(view);
+    try tester.click("Save");
+    try t.expectEqual(Workspace.EditAction.save, model.space.edit_action.?);
+    try tester.click("Compare with disk");
+    try t.expect(!tester.has("Document editor"));
+    try tester.click("Back to editor");
+    try t.expect(tester.has("Document editor"));
+    try tester.click("Discard changes…");
+    try t.expect(model.space.confirm_discard);
+    try tester.click("Confirm discard changes");
+    try t.expectEqual(Workspace.EditAction.discard, model.space.edit_action.?);
 }

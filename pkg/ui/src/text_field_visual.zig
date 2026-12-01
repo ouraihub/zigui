@@ -235,6 +235,7 @@ pub const Paint = struct {
     motion: *Motion,
     reset_blink: bool,
     manual_scroll: bool = false,
+    navigation_highlight: ?Range = null,
     ornaments: decorations.Options = .{},
 };
 
@@ -302,6 +303,8 @@ pub fn draw(c: *context.Context, m: Metrics, lines: Lines, d: Display, p: Paint,
             .logical_start = r.start == 0 or str[r.start - 1] == '\n',
         }, p.ornaments, active_indent);
     };
+    if (p.navigation_highlight) |range|
+        highlight(cv, m, lines, range, first, last, scroll.*, c.theme.accent.withAlpha(0.32), 0);
     if (p.focused and first < last) {
         const radius = if (a.rounded_selection) @min(c.theme.radius, h / 4) else 0;
         if (focus and a.selection_highlight and d.mark == null and d.selection.start != d.selection.end)

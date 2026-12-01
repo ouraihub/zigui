@@ -237,26 +237,32 @@ pub const Shell = struct {
             s.dispatchMenu(c, command);
         }
         ui.divider(c);
-        const status = ui.div(c).row().wFull().h(dock.status_height).shrink(0).px(m.gap)
+        const status = ui.div(c).row().wFull().h(dock.status_height).shrink(0).px(m.gap).gap(m.gap)
             .itemsCenter().bg(th.title_background orelse th.surface).clip();
         defer status.end();
-        const default_status: Message = if (s.conversation == null)
+        const document_active = s.active_tab == .workspace and s.workspace.selection != null;
+        const status_label: ?Message = if (s.path_notice) |notice| notice else if (s.open_failed)
+            .open_location_failed
+        else if (document_active and (s.workspace.edit == null or s.workspace.edit_read_only or s.workspace.masked))
             .status_read_only
+        else if (s.conversation != null)
+            .status_workspace
         else
-            .status_workspace;
-        const status_label = s.path_notice orelse if (s.open_failed)
-            Message.open_location_failed
-        else
-            default_status;
-        ui.text(c, s.locale.text(status_label), .{ .size = th.font_size * 0.78, .color = th.muted });
+            null;
+        if (status_label) |label| ui.text(c, s.locale.text(label), .{ .size = th.font_size * 0.78, .color = th.muted });
         s.security.status(c, s.locale);
+        if (document_active and !s.workspace.masked and !s.workspace.edit_private)
+            @import("language_service.zig").drawStatus(&s.workspace.lsp, c, s.locale);
         if (s.security.mode == .trusted or s.security.mode == .blanket)
             c.frame_after_ms = @min(c.frame_after_ms orelse 1000, 1000);
         if (s.workspace.autosave_wait) |delay| c.frame_after_ms = @min(c.frame_after_ms orelse delay, delay);
         if (s.workspace.syntax_wait) |delay| c.frame_after_ms = @min(c.frame_after_ms orelse delay, delay);
         if (s.workspace.lsp.wake_after_ms) |delay| c.frame_after_ms = @min(c.frame_after_ms orelse delay, delay);
+        ui.spacer(c);
+        if (document_active) if (s.workspace.language_name) |language| {
+            ui.text(c, language, .{ .size = th.font_size * 0.78, .color = th.muted });
+        };
         if (s.terminal != null) {
-            ui.spacer(c);
             if (ui.iconButton(c, "status-terminal", s.locale.text(.terminal), .terminal, .{
                 .size = dock.status_height - 2,
                 .selected = !s.center.zoomed and s.terminalOpen(),
@@ -494,6 +500,7 @@ test {
     _ = @import("editor_annotations.zig");
     _ = @import("editor_document_lsp.zig");
     _ = @import("definition_results.zig");
+    _ = @import("language_service.zig");
     _ = WorkspaceSecurity;
 }
 

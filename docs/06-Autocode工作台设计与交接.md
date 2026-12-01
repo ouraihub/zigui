@@ -101,6 +101,14 @@ Rust 证据：`workspace/src/dock.rs::panel_button_action` 对已打开入口返
 `project/`、`settings/`、`conversation.zig` 与公开 `zigui_ui` 控件。产品面板键和文案不进入 `pkg/ui`。
 新面板具备真实内容才能作为已接通入口发布；中间版本不添加假结果、空白路由或无动作按钮来凑齐图标。
 
+### 源码编辑器与定义跳转
+
+可信工作区的 UTF-8 源码打开即进入编辑器，无需点击「编辑」。标签下只保留一行路径与快捷操作；正文无输入框边框并填满窗格。行号默认显示，可从「编辑器控制」切换。受限项目仍只读，Markdown 可按设置默认打开预览并切到源码；保存不会退出编辑器，磁盘冲突不会覆盖文件或丢弃草稿。
+
+安装随包 Zig 扩展后，语言服务在匹配文档打开时自动准备。若需要授权，从底栏「授权语言服务器…」查看待执行程序并明确允许；没有常驻的启动按钮。将 [ZLS 0.17.0](https://github.com/zigtools/zls/releases/tag/0.17.0) 用于 Zig 0.17.1，可通过 `lsp.zls.binary.path` 指定 `zls.exe` 的绝对路径。将光标放在标识符上按 F12，打开工作区内的定义并定位到目标位置；私有文件不发给服务器，启动失败在底栏显示。
+
+Rust 参考：`editor/src/editor.rs::register_visible_buffers` 注册文档，`autocode/src/autocode.rs::initialize_pane` 组装文档工具栏，`editor/src/navigation.rs::go_to_definition` 负责跳转。
+
 ## 7. 相邻入口与验收顺序
 
 | 区域 | Rust 源码入口 | 产品动作与交付归属 |
