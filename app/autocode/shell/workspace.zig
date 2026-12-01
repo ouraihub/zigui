@@ -57,6 +57,9 @@ pub const Workspace = struct {
     edit_generation: usize = 0,
     compare_draft: bool = false,
     git_markers: ?[]const project.GitMark = null,
+    git_markers_due: u64 = 0,
+    git_blame: ?project.GitBlame = null,
+    git_inline: @import("git_history_inline.zig").Inline = .{},
     edit_field_id: ui.Id = 0,
     edit_composing: bool = false,
     view_state: ui.TextFieldViewState = .{},
@@ -123,8 +126,21 @@ pub const Workspace = struct {
     pub fn deinit(self: *Workspace, allocator: std.mem.Allocator) void {
         self.clearDefinitionResults();
         self.tree_state.deinit(allocator);
+        self.clearBlame();
         self.* = undefined;
     }
+    pub fn clearBlame(self: *Workspace) void {
+        if (self.git_blame) |*result| result.deinit();
+        self.git_blame = null;
+        self.git_inline.clear();
+    }
+
+    pub fn currentBlame(self: *const Workspace) ?*const project.GitBlame {
+        if (self.edit_dirty or self.edit_private or self.linked_preview or self.masked or self.edit_read_only) return null;
+        const result = if (self.git_blame) |*item| item else return null;
+        return if (std.mem.eql(u8, result.path, self.selection orelse return null)) result else null;
+    }
+
 
     /// Releases project-specific state while retaining display settings and icon provider.
     pub fn clearProject(self: *Workspace, allocator: std.mem.Allocator) void {
@@ -395,23 +411,15 @@ pub const Workspace = struct {
                 scroll.horizontal_name = translated(lang, "编辑器水平滚动条", "Horizontal scrollbar");
                 if (self.lsp.status == .ready)
                     scroll.markers = @import("editor_options.zig").diagnostics(c, &self.editor_settings, self.lsp.diagnostic_lines);
-                if (self.git_markers) |marks| {
-                    if (self.editor_settings.flag(.scrollbar_git_diff, null)) {
-                        const projected = c.alloc().alloc(ui.TextFieldOptions.Viewport.Marker, marks.len) catch @panic("git markers");
-                        for (projected, marks) |*marker, git_mark| marker.* = .{ .line = git_mark.line, .color = switch (git_mark.kind) {
-                            .added => c.theme.accent,
-                            .modified => c.theme.focus,
-                            .deleted => c.theme.accent_pressed,
-                        } };
-                        scroll.markers = projected;
-                    }
-                }
             }
+            if (!self.edit_dirty and !self.edit_private and !self.linked_preview) if (self.git_markers) |marks|
+                @import("editor_git_gutter.zig").project(c, &field_options.viewport, prefs, marks, self.git_markers_due, face.size);
             if (allowed) {
                 @import("editor_annotations.zig").options(c, field.id(), edit, prefs, self.language_name, &self.lsp, &field_options);
                 doc_lsp.options(c, field.id(), edit, prefs, self.language_name, &self.lsp, &field_options, self.draft_spans, &self.syntax);
                 linked_lsp.options(c, field.id(), edit, prefs.flag(.linked_edits, self.language_name), &self.lsp, &field_options);
             }
+            if (c.focusWithin(field.id())) self.git_inline.options(c, lang, prefs, edit, self.currentBlame(), &field_options);
             if (self.definition_jump) |target| {
                 field_options.jump_to = target;
                 field_options.jump_alignment = prefs.choice(ui.ListReveal.Alignment, .go_to_definition_scroll_strategy, null);
@@ -439,6 +447,9 @@ pub const Workspace = struct {
                 field_options.capture_view = &self.view_state;
             }
             const reply = ui.textField(c, translated(lang, "文档编辑器", "Document editor"), edit, field_options);
+            if (reply.id == c.focus and !reply.composing and self.currentBlame() != null) {
+                if (reply.selection) |selection_range| self.git_inline.observe(c, edit.revision, selection_range.end);
+            } else self.git_inline.clear();
             if (field_options.capture_view != null and !reply.composing) {
                 self.restore_view = null;
                 self.view_revision = edit.revision;

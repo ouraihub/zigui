@@ -34,6 +34,7 @@ pub const SearchResult = contract.SearchResult;
 pub const SearchSeed = contract.SearchSeed;
 pub const max_search_query = contract.max_search_query;
 pub const git = @import("git.zig");
+pub const git_history = @import("git_history.zig");
 pub const git_write = @import("git_write.zig");
 pub const editor_file = @import("editor_file.zig");
 pub const privatePath = @import("privacy.zig").private;
@@ -45,6 +46,10 @@ pub const ScanPolicy = struct {
     symlinks: enum { expanded, always } = .expanded,
     /// Null disables filtering; a non-null empty list still validates names.
     protected: ?[]const []const u8 = null,
+    git_enabled: bool = true,
+    git_diff: bool = true,
+    git_status: bool = true,
+    git_default_branch: bool = false,
 
     pub fn clone(self: ScanPolicy, allocator: Allocator) Allocator.Error!Owned {
         var arena: std.heap.ArenaAllocator = .init(allocator);
@@ -294,7 +299,7 @@ pub const Model = struct {
         return false;
     }
 
-    fn protected(self: *const Model, path: []const u8) bool {
+    pub fn protected(self: *const Model, path: []const u8) bool {
         const configured = self.scanPolicy().protected orelse return false;
         if (path.len == 0) return false;
         var end = path.len;
@@ -344,6 +349,7 @@ test {
     _ = text_search;
     _ = editor_file;
     _ = git_write;
+    _ = git_history;
     _ = @import("privacy.zig");
     _ = @import("scan_test.zig");
     if (builtin.os.tag == .windows) _ = @import("worker.zig");

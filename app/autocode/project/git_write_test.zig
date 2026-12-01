@@ -217,3 +217,43 @@ test "Git writes reject redirects, unsafe worktree paths, and unsupported index 
     try t.expectError(error.Unsupported, repo.run(.{ .unstage = "file" }));
     try repo.expectFile(".git/index", index);
 }
+
+test "Git batch keeps the index unchanged on a later failure or stale review" {
+    var repo: Repo = .{ .tmp = t.tmpDir(.{}) };
+    defer repo.tmp.cleanup();
+    try repo.setup();
+    try repo.run(.{ .init = "main" });
+    try repo.file("base", "baseline");
+    try repo.run(.{ .stage = "base" });
+    try repo.run(try repo.review(1));
+    try repo.file("a", "first");
+    try repo.file("b", "second");
+    const review = (try repo.review(0)).commit;
+    var batch: @import("autocode_project_contract").GitBatch = .{
+        .paths = &.{ "a", "missing" },
+        .head_digest = review.head_digest,
+        .head_oid = review.head_oid,
+        .index_digest = review.index_digest,
+    };
+    try t.expectError(error.FileNotFound, repo.run(.{ .stage_all = batch }));
+    try repo.expectIndex(&.{"base"}, &.{"baseline"});
+    batch.paths = &.{ "a", "b" };
+    try t.expectError(error.PrivatePath, repo.runPrivate(&.{"b"}, .{ .stage_all = batch }));
+    try repo.run(.{ .stage_all = batch });
+    try repo.expectIndex(&.{ "a", "b", "base" }, &.{ "first", "second", "baseline" });
+    try t.expectError(error.IndexChanged, repo.run(.{ .unstage_all = batch }));
+    batch.index_digest = (try repo.review(2)).commit.index_digest;
+    try repo.run(.{ .unstage_all = batch });
+    try repo.expectIndex(&.{"base"}, &.{"baseline"});
+    try repo.expectFile("b", "second");
+    batch.index_digest = (try repo.review(0)).commit.index_digest;
+    try repo.run(.{ .stage_all = batch });
+    var commit = (try repo.review(2)).commit;
+    commit.title = "Save two files\n\nKeep the message body.";
+    try repo.run(.{ .commit = commit });
+    const dir = try repo.tmp.dir.openDir(io, ".git", .{});
+    defer dir.close(io);
+    const raw = try git.looseObject(a, io, dir, (try git.readHead(a, io, dir, null)).?, 1024);
+    defer a.free(raw);
+    try t.expect(std.mem.endsWith(u8, git.payload(raw), "\n\nSave two files\n\nKeep the message body.\n"));
+}

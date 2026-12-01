@@ -29,6 +29,8 @@ pub const Options = struct {
     pub const Marker = @import("text_field_viewport.zig").Marker;
     line_numbers: ?enum { absolute, relative, wrapped } = null,
     min_digits: u8 = 3,
+    gutter_marks: []const Options.Marker = &.{},
+    gutter_mark_width: f32 = 3,
     scroll: ?Scroll = null,
     minimap: ?Minimap = null,
     sticky: Sticky = .{},
@@ -53,10 +55,10 @@ pub const Scroll = struct {
     horizontal_name: []const u8 = "Horizontal scrollbar",
 };
 
-pub const Marker = struct { line: usize, color: types.Color };
+pub const Marker = struct { line: usize, color: types.Color, hollow: bool = false };
 
 pub fn gutterWidth(m: visual.Metrics, text: []const u8, opts: Options, width: f32) f32 {
-    if (opts.line_numbers == null) return 0;
+    if (opts.line_numbers == null) return if (opts.gutter_marks.len == 0) 0 else @min(width / 2, opts.gutter_mark_width + 2);
     var count = 1 + std.mem.count(u8, text, "\n");
     var digits: usize = 1;
     while (count >= 10) : (count /= 10) digits += 1;
@@ -65,7 +67,7 @@ pub fn gutterWidth(m: visual.Metrics, text: []const u8, opts: Options, width: f3
 
 pub fn drawGutter(c: *Context, m: visual.Metrics, lines: visual.Lines, d: visual.Display, opts: Options, width: f32, height: f32, scroll: f32, focused: bool) void {
     if (width <= 0) return;
-    const mode = opts.line_numbers orelse return;
+    const mode = opts.line_numbers;
     const cv = canvas(c, .{ .width = .{ .px = width }, .height = .{ .px = height } });
     const h = m.lineHeight();
     const first = @min(lines.rows.len, @as(usize, @intFromFloat(@floor(scroll / h))));
@@ -74,16 +76,31 @@ pub fn drawGutter(c: *Context, m: visual.Metrics, lines: visual.Lines, d: visual
     const active_line = 1 + std.mem.count(u8, lines.text[0..lines.rows[active].start], "\n");
     var number = if (first < last) 1 + std.mem.count(u8, lines.text[0..lines.rows[first].start], "\n") else 1;
     var previous = if (first < last) lines.rows[first].start else 0;
+    var marker: usize = 0;
+    while (marker < opts.gutter_marks.len and opts.gutter_marks[marker].line + 1 < number) : (marker += 1) {}
     for (first..last) |row| {
         const at = lines.rows[row].start;
         if (row != first) {
             number += std.mem.count(u8, lines.text[previous..at], "\n");
             previous = at;
         }
+        while (marker < opts.gutter_marks.len and opts.gutter_marks[marker].line + 1 < number) : (marker += 1) {}
+        if (marker < opts.gutter_marks.len and opts.gutter_marks[marker].line + 1 == number) {
+            const item = opts.gutter_marks[marker];
+            const w = @min(width, opts.gutter_mark_width);
+            const y = f(row) * h - scroll;
+            if (item.hollow and w >= 3 and h >= 3) {
+                cv.rect(.{ .x = width - w, .y = y, .w = 1, .h = h }, item.color, 0);
+                cv.rect(.{ .x = width - 1, .y = y, .w = 1, .h = h }, item.color, 0);
+                cv.rect(.{ .x = width - w, .y = y, .w = w, .h = 1 }, item.color, 0);
+                cv.rect(.{ .x = width - w, .y = y + h - 1, .w = w, .h = 1 }, item.color, 0);
+            } else cv.rect(.{ .x = width - w, .y = y, .w = w, .h = h }, item.color, 0);
+        }
+        const numbering = mode orelse continue;
         const new_line = row == first or at == 0 or lines.text[at - 1] == '\n';
-        if (!new_line and mode != .wrapped) continue;
-        const current = if (mode == .wrapped) row == active else number == active_line;
-        const shown = if (!focused or mode == .absolute or current) number else switch (mode) {
+        if (!new_line and numbering != .wrapped) continue;
+        const current = if (numbering == .wrapped) row == active else number == active_line;
+        const shown = if (!focused or numbering == .absolute or current) number else switch (numbering) {
             .absolute => unreachable,
             .relative => @max(number, active_line) - @min(number, active_line),
             .wrapped => @max(row, active) - @min(row, active),
@@ -91,15 +108,6 @@ pub fn drawGutter(c: *Context, m: visual.Metrics, lines: visual.Lines, d: visual
         const label = c.alloc().print("{d}", .{shown}) catch @panic("out of memory");
         cv.text(.{ .x = @max(0, width - m.width(label, false) - c.theme.controls.inset), .y = f(row) * h - scroll + (h - m.text.lineHeight(m.style)) / 2 }, label, m.style, if (current and focused) c.theme.text else c.theme.muted);
     }
-    if (opts.scroll) |scroll_prefs| for (scroll_prefs.markers) |item| {
-        var row: usize = 0;
-        var line: usize = 0;
-        while (row < lines.rows.len and line < item.line) : (row += 1) {
-            const at = lines.rows[row].start;
-            if (at == 0 or lines.text[at - 1] == '\n') line += 1;
-        }
-        if (row >= first and row < last) cv.rect(.{ .x = @max(0, width - 2), .y = f(row) * h - scroll, .w = 2, .h = h }, item.color, 0);
-    };
 }
 
 pub fn visibleMinimap(prefs: ?Minimap, focused: bool, text: []const u8, rows: usize) ?Minimap {

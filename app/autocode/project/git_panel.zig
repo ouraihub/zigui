@@ -76,13 +76,7 @@ const Scan = struct {
 
     fn include(self: *Scan, path: []const u8) bool {
         if (!project.editor_file.validRelative(path) or self.model.excluded(path)) return false;
-        const private = self.model.scanPolicy().protected orelse &.{};
-        var end = path.len;
-        while (end != 0) {
-            if (project.privatePath(private, path[0..end])) return false;
-            end = std.mem.lastIndexOfScalar(u8, path[0..end], '/') orelse 0;
-        }
-        return true;
+        return !self.model.protected(path);
     }
 
     fn pair(self: *Scan, path: []const u8) Error!*Pair {
@@ -105,18 +99,8 @@ const Scan = struct {
 
     fn object(self: *Scan, id: Oid, kind: []const u8, limit: usize) Error![]u8 {
         if (self.object_bytes < 64) return error.TooLarge;
-        const allocator = self.model.allocator;
-        const bytes = git.looseObject(allocator, self.model.io, self.gitdir, id, @min(limit, self.object_bytes)) catch |err|
-            return if (err == error.ReadFailed) error.Unsupported else err;
-        errdefer allocator.free(bytes);
+        const bytes = try git.readTypedObject(self.model.allocator, self.model.io, self.gitdir, id, kind, @min(limit, self.object_bytes));
         self.object_bytes -= bytes.len;
-        const end = std.mem.indexOfScalar(u8, bytes, 0) orelse return error.Invalid;
-        if (end <= kind.len or !std.mem.startsWith(u8, bytes, kind) or bytes[kind.len] != ' ') return error.Invalid;
-        const size = std.fmt.parseInt(usize, bytes[kind.len + 1 .. end], 10) catch return error.Invalid;
-        if (size != bytes.len - end - 1) return error.Invalid;
-        var actual: Oid = undefined;
-        Sha.hash(bytes, &actual, .{});
-        if (!std.mem.eql(u8, &id, &actual)) return error.Invalid;
         return bytes;
     }
 
@@ -459,9 +443,7 @@ fn fill(model: *project.Model, gitdir: Dir, cancel: *const std.atomic.Value(bool
         snapshot.head_oid = id;
         const raw = try state.object(id, "commit", 256 * 1024);
         defer model.allocator.free(raw);
-        const line = git.payload(raw);
-        if (line.len < 46 or !std.mem.startsWith(u8, line, "tree ") or line[45] != '\n') return error.Unsupported;
-        try state.readTree(git.validHeadOid(line[5..45]) orelse return error.Unsupported, "", 0);
+        try state.readTree(try git.commitTree(git.payload(raw)), "", 0);
     }
     for (state.paths.keys(), state.paths.values()) |path, entry| try state.inspect(path, entry);
     const exclude_bytes = blk: {

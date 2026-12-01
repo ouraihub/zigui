@@ -19,6 +19,10 @@ pub fn draw(s: *Shell, c: *ui.Context) void {
     if (status) |label| labelText(c, s.locale.text(label));
     s.security.status(c, s.locale);
     if (doc and !s.workspace.masked and !s.workspace.edit_private) @import("language_service.zig").drawStatus(&s.workspace.lsp, c, s.locale);
+    if (doc and s.workspace.edit_field_id != 0 and c.focus == s.workspace.edit_field_id) if (s.workspace.edit) |edit| {
+        const blame = s.workspace.currentBlame();
+        if (s.workspace.git_inline.status(c, s.locale, prefs, edit, blame)) |label| labelText(c, label);
+    };
     if (s.security.mode == .trusted or s.security.mode == .blanket) schedule(c, 1000);
     if (s.workspace.autosave_wait) |delay| schedule(c, delay);
     if (s.workspace.syntax_wait) |delay| schedule(c, delay);
@@ -51,8 +55,8 @@ pub fn draw(s: *Shell, c: *ui.Context) void {
         if (button(c, "status-diagnostics", count)) s.workspace.jumpTo(s.workspace.lsp.diagnostic_lines[0].line, 0);
     }
     if (prefs.flag(.outline_panel_button, null)) panelButton(s, c, .outline_panel, "status-outline", .file, s.panelSelected(.outline), h);
-    if (prefs.flag(.git_panel_button, null)) {
-        panelButton(s, c, .git_panel, "status-git", .split_pane, s.panelSelected(.git), h);
+    if (!prefs.flag(.git_disable_git, null) and prefs.flag(.git_panel_button, null)) {
+        if (!prefs.flag(.activity_bar_show, null)) panelButton(s, c, .git_panel, "status-git", .git_branch, s.panelSelected(.git), h);
         if (@import("git_panel.zig").count(prefs, if (s.git_panel) |*result| result else null)) |count| {
             ui.textf(c, .{ .size = th.font_size * 0.78, .color = th.muted }, "{d}", .{count});
         }

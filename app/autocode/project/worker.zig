@@ -31,6 +31,7 @@ pub const Worker = struct {
     git_panel_canceled: std.atomic.Value(bool) = .init(false),
     git_panel_enabled: ?u64 = null,
     git_panel_requested: bool = false,
+    history: @import("worker_git_history.zig").State = .{},
     // Protects request slots and coalesced results; no I/O under this lock.
     mutex: std.Io.Mutex = .init,
     request: ?Request = null,
@@ -42,26 +43,7 @@ pub const Worker = struct {
     pending: Update = .{},
 
     const Request = struct { path: []u8, generation: u64 };
-    const ScanRequest = struct {
-        policy: ?project.ScanPolicy.Owned = null,
-        paths: std.StringHashMapUnmanaged(void) = .empty,
-        finder: ?u64 = null,
-
-        fn deinit(self: *ScanRequest, allocator: Allocator) void {
-            if (self.policy) |*policy| policy.deinit();
-            var keys = self.paths.keyIterator();
-            while (keys.next()) |key| allocator.free(key.*);
-            self.paths.deinit(allocator);
-        }
-
-        fn apply(self: *ScanRequest, model: *project.Model) Allocator.Error!bool {
-            const changed = self.policy != null or self.paths.count() != 0;
-            if (self.policy) |policy| model.adoptPolicy(policy);
-            self.policy = null;
-            try model.adoptExpansions(&self.paths);
-            return changed;
-        }
-    };
+    const ScanRequest = @import("worker_scan_request.zig").ScanRequest;
 
     /// The absolute workspace path is borrowed until shutdown; keep `self` pinned.
     pub fn start(
@@ -94,6 +76,8 @@ pub const Worker = struct {
             if (self.request_failure) |err| return err;
             if (self.scan_request.policy) |*old| old.deinit();
             self.scan_request.policy = policy;
+            self.history.canceled.store(true, .release);
+            self.pending.clearHistory();
             self.git_panel_canceled.store(true, .release);
             self.search_state.refresh(&self.pending);
             self.pending.clearGitPanel();
@@ -263,6 +247,7 @@ pub const Worker = struct {
         self.canceled.store(true, .release);
         self.cancelSearch();
         self.cancelGitPanel();
+        self.history.canceled.store(true, .release);
         _ = events.signal(self.request_event);
         self.thread.join();
         events.close(self.request_event);
@@ -340,6 +325,7 @@ pub const Worker = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         self.request_failure = err;
+        self.history.fail(self);
         if (self.git_panel_enabled) |generation| {
             self.pending.clearGitPanel();
             self.pending.git_panel = .unavailable;
@@ -377,7 +363,7 @@ pub const Worker = struct {
             self.publish(.{
                 .tree = if (applied) |_| model.scan(.{ .cancel = &self.canceled }) else |err| err,
                 .watch_failed = watcher == null,
-                .branch = git.branch(self.allocator, self.io, model.root),
+                .branch = if (model.scanPolicy().git_enabled) git.branch(self.allocator, self.io, model.root) else .{},
             });
             if (request.finder) |epoch| self.publishFinder(epoch, if (applied) |_| self.scanFinder(&model) else |err| err);
         }
@@ -397,7 +383,6 @@ pub const Worker = struct {
             var update: Update = .{};
             const watch_ready = which == 1 or (watcher != null and events.wait(&.{watcher.?.event()}, 0) != null);
             if (watch_ready) {
-                update.branch = git.branch(self.allocator, self.io, model.root);
                 const watch = &watcher.?;
                 rearm(watch) catch {
                     watch.deinit();
@@ -411,6 +396,8 @@ pub const Worker = struct {
             if (scan_request.apply(&model)) |rescan| {
                 if (rescan or watch_ready) update.tree = model.scan(.{ .cancel = &self.canceled });
             } else |err| update.tree = err;
+            const policy = model.scanPolicy();
+            if (watch_ready or configured) update.branch = if (policy.git_enabled) git.branch(self.allocator, self.io, model.root) else .{};
             var refresh_preview = watch_ready or configured;
             if (self.takeRequest()) |request| {
                 if (selected) |old| self.allocator.free(old.path);
@@ -426,13 +413,20 @@ pub const Worker = struct {
                 if (model.readCheckedPreview(item.path, if (image) max_image_bytes else 256 * 1024, !image)) |preview| {
                     update.preview = if (image) .{ .binary = preview.bytes } else .{ .bytes = preview.bytes };
                     update.preview_linked = preview.linked;
-                    if (!image and !preview.linked) update.git = git.marks(self.allocator, self.io, self.path, item.path, preview.bytes);
+                    if (policy.git_enabled and !image and !preview.linked) {
+                        const decorations = if (policy.git_diff) @import("git_markers.zig").read(&model, item.path, preview.bytes, &self.canceled) else error.Unsupported;
+                        update.git = decorations catch |err| switch (err) {
+                            error.OutOfMemory => error.OutOfMemory,
+                            else => if (policy.git_status and !policy.git_diff) git.marks(self.allocator, self.io, self.path, item.path, preview.bytes) else error.Unsupported,
+                        };
+                    }
                 } else |err| update.preview = .{ .failure = err };
             }
             if (update.tree != null or update.preview != null or update.git != null or update.branch != null or update.watch_failed) self.publish(update);
             if (scan_request.finder) |epoch| self.publishFinder(epoch, self.scanFinder(&model));
             self.refreshSearch(&model);
-            self.refreshGitPanel(&model, watch_ready);
+            if (policy.git_enabled and policy.git_status) self.refreshGitPanel(&model, watch_ready);
+            self.history.refresh(self, &model, if (selected) |item| item.path else null, refresh_preview);
         }
     }
 
@@ -454,6 +448,7 @@ pub const Worker = struct {
 test {
     _ = @import("worker_watch_test.zig");
     _ = @import("worker_search.zig");
+    _ = @import("git_markers.zig");
 }
 
 test "workspace worker scan requests own inputs and discard superseded finder results" {

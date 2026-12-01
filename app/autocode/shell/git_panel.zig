@@ -20,21 +20,25 @@ pub fn count(prefs: *const E.Settings, state: ?*const Result) ?usize {
 
 pub fn drawConfigured(c: *ui.Context, locale: Locale, prefs: *const E.Settings, height: f32, state: ?*const Result, icons: Icons, system_auto_hide: bool, actions: *@import("git_actions.zig").State, trusted: bool) ?Selection {
     const result = state orelse return message(c, local(locale, "Reading Git changes…", "正在读取 Git 更改…"));
-    const available_height = @max(0, height - actions.drawBar(c, locale, result, trusted));
     const snapshot = switch (result.*) {
         .not_repository => return message(c, local(locale, "No Git repository at the project root.", "项目根目录没有 Git 仓库。")),
         .unsupported => return message(c, local(locale, "Git status unavailable for this repository layout or size. This view needs a local .git directory, a Git index v2/v3, and loose HEAD commit and tree objects.", "此仓库布局或大小不支持读取 Git 状态。需要本地 .git 目录、Git v2/v3 索引，以及松散存储的 HEAD 提交和树对象。")),
         .unavailable => return message(c, local(locale, "Could not read Git status.", "无法读取 Git 状态。")),
         .ready => |s| s,
     };
-    if (snapshot.changes.len == 0 and !snapshot.limited) return message(c, local(locale, "No changes.", "没有更改。"));
+    if (snapshot.changes.len == 0 and !snapshot.limited) {
+        const empty = ui.div(c).wFull().h(height).shrink(0).center().clip();
+        defer empty.end();
+        return message(c, local(locale, "No changes to commit", "没有要提交的更改"));
+    }
     const tree = prefs.flag(.git_panel_tree_view, null);
+    const diff_enabled = !prefs.flag(.git_disable_git, null) and prefs.flag(.git_enable_diff, null);
     const group = prefs.choice(P.GitGroupBy, .git_panel_group_by, null);
     const sorting = prefs.choice(P.GitSortBy, .git_panel_sort_by, null);
     const file_icons = prefs.flag(.git_panel_file_icons, null);
     const status_style = prefs.choice(P.GitStatusStyle, .git_panel_status_style, null);
     const indicator = prefs.choice(P.FolderIndicator, .git_panel_folder_indicator, null);
-    const stats = prefs.flag(.git_panel_diff_stats, null);
+    const stats = diff_enabled and prefs.flag(.git_panel_diff_stats, null);
     const bar = if (prefs.get(.git_panel_scrollbar_show, null)) |v| @as(E.ShowScrollbar, @fromBackingInt(@intCast(v.choice))) else prefs.choice(E.ShowScrollbar, .scrollbar_show, null);
     const m = c.theme.controls;
     const row_h = @max(c.text.lineHeight(.{ .size = c.theme.font_size }), m.icon_size) + 2 * m.inset;
@@ -42,7 +46,7 @@ pub fn drawConfigured(c: *ui.Context, locale: Locale, prefs: *const E.Settings, 
     if (snapshot.limited) {
         ui.text(c, local(locale, "Partial Git status", "部分 Git 状态"), .{ .color = c.theme.muted, .truncate = true });
     }
-    const list = ui.virtualList(c, "git-changes", rows.len, row_h, @max(0, available_height - if (snapshot.limited) row_h else 0));
+    const list = ui.virtualList(c, "git-changes", rows.len, row_h, @max(0, height - if (snapshot.limited) row_h + m.inset else 0));
     const hover = c.window_active and if (c.rectOf(list.area.row.id())) |rect| rect.contains(c.input.pointer) else false;
     defer list.endWithScrollbar(switch (bar) {
         .always => true,
@@ -51,7 +55,8 @@ pub fn drawConfigured(c: *ui.Context, locale: Locale, prefs: *const E.Settings, 
         .auto => hover,
     });
     var open: ?Selection = null;
-    const click = prefs.choice(P.GitClickBehavior, .git_panel_entry_primary_click_action, null);
+    const click = if (diff_enabled) prefs.choice(P.GitClickBehavior, .git_panel_entry_primary_click_action, null) else .view_file;
+    const path_style = prefs.choice(E.version_control.PathStyle, .git_path_style, null);
     for (rows[list.first..list.stop]) |entry| {
         const key: []const u8 = switch (entry.payload) {
             .header => "",
@@ -91,7 +96,10 @@ pub fn drawConfigured(c: *ui.Context, locale: Locale, prefs: *const E.Settings, 
                 }
                 if (file_icons) icons.file(c, base(file.path));
                 const label = ui.div(c).grow(1).w(0).clip();
-                ui.text(c, if (tree) base(path) else path, .{ .truncate = true, .color = if (status_style == .label_color) color(c, selected) else c.theme.text });
+                ui.text(c, if (tree) base(path) else pathLabel(c.alloc(), path, path_style), .{
+                    .truncate = true,
+                    .color = if (status_style == .label_color) color(c, selected) else c.theme.text,
+                });
                 label.end();
                 if (status_style == .label_color) {
                     if (staged) |s| statusText(c, s, .staged);
@@ -102,7 +110,7 @@ pub fn drawConfigured(c: *ui.Context, locale: Locale, prefs: *const E.Settings, 
                     if (worktree != null) if (file.worktree_stats) |value| statText(c, value, if (staged == null or entry.group == .unstaged) "" else "W ");
                 }
                 contents.end();
-                if (trusted and file.staged != .conflict) actions.drawRow(c, locale, path, staged != null, worktree != null, row_h);
+                if (trusted and file.staged != .conflict) actions.drawRow(c, locale, file.path, staged != null, worktree != null, row_h);
             },
         }
     }
@@ -255,6 +263,13 @@ fn base(path: []const u8) []const u8 {
     return path[if (std.mem.lastIndexOfScalar(u8, path, '/')) |at| at + 1 else 0..];
 }
 
+/// Formats a frame-owned path for display only. Keep the original path for row IDs and actions.
+pub fn pathLabel(a: std.mem.Allocator, path: []const u8, style: E.version_control.PathStyle) []const u8 {
+    if (style == .file_path_first) return path;
+    const slash = std.mem.lastIndexOfScalar(u8, path, '/') orelse return path;
+    return a.print("{s} — {s}", .{ path[slash + 1 ..], path[0..slash] }) catch @panic("Git path label");
+}
+
 fn local(locale: Locale, en: []const u8, zh: []const u8) []const u8 {
     return if (locale == .zh_cn) zh else en;
 }
@@ -277,4 +292,45 @@ test "Git grouping duplicates dual-stage entries but badge counts paths once" {
     try t.expectEqual(@as(usize, 7), rows.len);
     try t.expectEqualStrings("src/old.zig", rows[2].payload.file.path);
     try t.expectEqual(Group.unstaged, rows[4].group);
+}
+
+test "Git panel path style leaves file intents unchanged and disabled diffs open files" {
+    const t = std.testing;
+    const Fixture = struct {
+        prefs: E.Settings = .{},
+        state: Result,
+        actions: @import("git_actions.zig").State = .{},
+        open: ?Selection = null,
+
+        fn draw(self: *@This(), c: *ui.Context) void {
+            if (drawConfigured(c, .en, &self.prefs, 200, &self.state, .{}, false, &self.actions, true)) |selection| self.open = selection;
+        }
+    };
+    var fixture: Fixture = .{ .state = .{ .ready = .{ .arena = .init(t.allocator), .changes = &.{
+        .{ .path = "src/main.zig", .worktree = .modified, .worktree_stats = .{ .added = 3, .deleted = 2 }, .openable = true },
+        .{ .path = "src/gone.zig", .worktree = .deleted },
+    } } } };
+    defer fixture.state.deinit();
+    fixture.prefs.global[@backingInt(E.Id.git_panel_tree_view)] = .{ .flag = false };
+    fixture.prefs.global[@backingInt(E.Id.git_panel_diff_stats)] = .{ .flag = true };
+    fixture.prefs.global[@backingInt(E.Id.git_panel_entry_primary_click_action)] = .{ .choice = @backingInt(P.GitClickBehavior.file_diff) };
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 460, .h = 240 } });
+    defer tester.deinit();
+    const view = ui.View.init(&fixture, Fixture.draw);
+    tester.frame(view);
+    try tester.expectText("main.zig — src");
+    try tester.expectText("+3 −2");
+    try tester.click("src/main.zig");
+    try t.expectEqual(P.GitClickBehavior.file_diff, fixture.open.?.action);
+
+    fixture.prefs.global[@backingInt(E.Id.git_path_style)] = .{ .choice = @backingInt(E.version_control.PathStyle.file_path_first) };
+    fixture.prefs.global[@backingInt(E.Id.git_enable_diff)] = .{ .flag = false };
+    tester.frame(view);
+    try t.expect(!tester.has("main.zig — src"));
+    try t.expect(!tester.has("+3 −2"));
+    try t.expect(!(try tester.node("src/gone.zig")).interactive);
+    try tester.expectText("Stage: src/main.zig");
+    try tester.click("src/main.zig");
+    try t.expectEqual(P.GitClickBehavior.view_file, fixture.open.?.action);
+    try t.expectEqualStrings("src/main.zig", fixture.open.?.path);
 }

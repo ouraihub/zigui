@@ -78,6 +78,7 @@ pub const Workbench = struct {
     git_branch: @import("autocode_project").git.Branch = .{},
     git_panel_generation: base.Generation = .{},
     git_panel_requested: bool = false,
+    git_history_request: @import("git_history_host.zig").State = .{},
     image: ?ui.Pixmap = null,
     markdown_doc: ?markdown.Document = null,
     highlights: ?[]settings.HighlightSpan = null,
@@ -173,6 +174,7 @@ pub const Workbench = struct {
         defer update.deinit(self.allocator);
         search_host.receive(self, &update.search, update.search_generation);
         file_scan.receive(self, &update.finder);
+        defer self.git_history_request.receive(self, &update.history);
         if (update.git_panel) |result| {
             if (self.git_panel_requested and self.git_panel_generation.isCurrent(update.git_panel_generation)) {
                 if (self.shell.git_panel) |*old| old.deinit();
@@ -182,7 +184,7 @@ pub const Workbench = struct {
         }
         if (update.branch) |branch| {
             self.git_branch = branch;
-            self.shell.git_branch = self.git_branch.name();
+            self.shell.git_branch = if (self.config.editor.flag(.git_disable_git, null)) null else self.git_branch.name();
         }
         if (update.tree) |tree| {
             if (tree) |snapshot| {
@@ -208,6 +210,7 @@ pub const Workbench = struct {
                 self.git_marks = markers catch null;
                 update.git = null;
                 space.git_markers = self.git_marks;
+                space.git_markers_due = self.window.ctx.time_ms +| @as(u64, @intFromFloat(self.config.editor.number(.git_gutter_debounce, null)));
                 self.shell.center.setGitStatus(space.selection, if (self.git_marks) |marks|
                     if (marks.len == 0) null else .modified
                 else
@@ -310,7 +313,7 @@ pub const Workbench = struct {
 
     pub fn afterFrame(ptr: *anyopaque) void {
         const self: *Workbench = @ptrCast(@alignCast(ptr));
-        defer self.shell.git_actions.request = null; // The frame owns paths and dialog input.
+        defer self.shell.git_actions.request = null; // Consume snapshot and editor borrows in this frame.
         defer {
             var title: [1024]u8 = undefined;
             self.window.setTitle(self.shell.windowTitle(&title));
@@ -344,10 +347,16 @@ pub const Workbench = struct {
         search_host.handle(self);
         file_scan.handle(self);
         @import("git_actions_host.zig").handle(self);
+        const refresh_git = self.shell.git_dock.refresh_requested;
+        self.shell.git_dock.refresh_requested = false;
+        if (refresh_git) self.git_history_request.invalidate(self);
+        if (self.shell.panelSelected(.git)) self.shell.git_dock.now = std.Io.Timestamp.now(self.io, .real).toSeconds();
+        self.git_history_request.refresh(self);
         if (self.worker) |worker| {
-            const visible = self.shell.panelSelected(.git) or (self.shell.panelSelected(.outline) and
-                self.shell.workspace.editor_settings.flag(.outline_panel_git_status, null));
-            if (visible != self.git_panel_requested) {
+            const prefs = &self.config.editor;
+            const visible = !prefs.flag(.git_disable_git, null) and prefs.flag(.git_enable_status, null) and
+                (self.shell.panelSelected(.git) or (self.shell.panelSelected(.outline) and prefs.flag(.outline_panel_git_status, null)));
+            if (visible != self.git_panel_requested or (visible and refresh_git)) {
                 self.git_panel_requested = visible;
                 const generation = self.git_panel_generation.next();
                 if (visible) worker.requestGitPanel(generation) else worker.cancelGitPanel();
@@ -606,6 +615,11 @@ pub const Workbench = struct {
         const linked = self.shell.workspace.linked_preview;
         old.* = next;
         if (!next.editor.flag(.restore_on_file_reopen, null)) self.file_views.clear(self.allocator);
+        if (next.editor.flag(.git_disable_git, null)) self.shell.git_branch = null;
+        if (self.git_marks) |marks| self.allocator.free(marks);
+        self.git_marks = null;
+        self.shell.workspace.git_markers = null;
+        for (self.shell.center.tabs.list.items) |*tab| tab.git = null;
         if (self.worker) |worker| {
             worker.cancelSearch();
             _ = self.search_generation.next();
@@ -617,6 +631,7 @@ pub const Workbench = struct {
             self.shell.git_panel = null;
             self.shell.git_diff.open = false;
             self.shell.git_actions.reset();
+            self.git_history_request.reset(self);
             file_scan.configure(self, worker);
             if (linked) if (self.selected) |path| editor.refreshPreview(self, path);
         }
@@ -662,6 +677,7 @@ pub const Workbench = struct {
         if (self.git_marks) |marks| self.allocator.free(marks);
         self.git_marks = null;
         self.shell.workspace.git_markers = null;
+        self.shell.workspace.clearBlame();
         self.shell.workspace.markdown_doc = null;
         if (self.markdown_doc) |*doc| doc.deinit();
         self.markdown_doc = null;

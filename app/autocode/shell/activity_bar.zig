@@ -33,6 +33,13 @@ pub fn draw(s: *Shell, c: *ui.Context, rail_width: f32) ui.Id {
         .size = side, .icon_size = icon_size, .selected = s.panelSelected(.search),
         .disabled = s.workspace.status != .ready,
     }).clicked) s.toggleSidebar(.search);
+    const prefs = &s.workspace.editor_settings;
+    if (!prefs.flag(.git_disable_git, null) and prefs.flag(.git_panel_button, null)) {
+        if (ui.iconButton(c, "git", s.locale.text(.git_panel), .git_branch, .{
+            .size = side, .icon_size = icon_size, .selected = s.panelSelected(.git),
+            .disabled = s.workspace.status != .ready,
+        }).clicked) s.toggleSidebar(.git);
+    }
     if (s.conversation != null) {
         sidebarButton(s, c, .conversations, side, icon_size);
     } else {

@@ -10,6 +10,17 @@ pub const Preview = union(enum) {
     failure: project.Error,
 };
 
+pub const History = struct {
+    generation: u64,
+    graph: ?contract.GitHistory = null,
+    blame: ?contract.GitBlame = null,
+
+    pub fn deinit(self: *History) void {
+        if (self.graph) |*graph| graph.deinit();
+        if (self.blame) |*blame| blame.deinit();
+    }
+};
+
 /// Results transfer ownership to the UI in `take`.
 pub const Update = struct {
     tree: ?project.Error!project.Snapshot = null,
@@ -22,6 +33,7 @@ pub const Update = struct {
     branch: ?git.Branch = null,
     git_panel: ?contract.GitPanelResult = null,
     git_panel_generation: u64 = 0,
+    history: ?History = null,
     search: ?project.Error!project.SearchResult = null,
     search_generation: u64 = 0,
     watch_failed: bool = false,
@@ -36,6 +48,7 @@ pub const Update = struct {
         if (self.git) |result| if (result) |marks| allocator.free(marks) else |_| {};
         self.clearSearch();
         self.clearGitPanel();
+        self.clearHistory();
         self.* = .{};
     }
 
@@ -50,6 +63,11 @@ pub const Update = struct {
         if (self.git_panel) |*result| result.deinit();
         self.git_panel = null;
         self.git_panel_generation = 0;
+    }
+
+    pub fn clearHistory(self: *Update) void {
+        if (self.history) |*result| result.deinit();
+        self.history = null;
     }
 
     pub fn clearSearch(self: *Update) void {

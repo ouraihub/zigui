@@ -247,6 +247,10 @@ fn sidePane(s: *Shell, c: *ui.Context, kind: Sidebar, dock: Dock, extent: f32, p
     c.node(b.index).name = s.locale.text(heading);
     c.node(b.index).focusable = true;
     if (c.focus == b.id()) _ = b.border(c.theme.focus, m.focus_width);
+    if (kind == .git) {
+        @import("git_dock.zig").draw(s, c, @max(0, pane_height - 2 * m.gap));
+        return b.id();
+    }
     const label = ui.div(c).row().wFull().h(c.theme.font_size * 1.5).itemsCenter().gap(m.gap).shrink(0);
     const heading_box = ui.div(c).w(0).grow(1).clip();
     ui.text(c, s.locale.text(heading), .{ .weight = .semibold, .truncate = true });
@@ -274,12 +278,7 @@ fn sidePane(s: *Shell, c: *ui.Context, kind: Sidebar, dock: Dock, extent: f32, p
             @import("outline_panel.zig").draw(c, s.locale, &s.workspace, height, if (s.git_panel) |*result| result else null)
         else
             ui.text(c, s.locale.text(.select_file), .{ .color = c.theme.muted, .wrap = true }),
-        .git => if (@import("git_panel.zig").drawConfigured(c, s.locale, &s.workspace.editor_settings,
-            height, if (s.git_panel) |*result| result else null, s.workspace.icons,
-            s.workspace.system_auto_hide_scrollbars, &s.git_actions, s.security.mode == .trusted or s.security.mode == .blanket)) |selection| switch (selection.action) {
-                .view_file => central.stageTab(s, selection.path, .direct),
-                .file_diff, .project_diff => s.git_diff.show(selection),
-            },
+        .git => unreachable,
         .debugger => s.debugger.drawDock(c, s.locale),
     }
     return b.id();

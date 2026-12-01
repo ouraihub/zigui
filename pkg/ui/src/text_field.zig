@@ -370,7 +370,9 @@ pub fn textField(c: *Context, label: []const u8, value: *editor.EditBuffer, opts
         const row = widgets.div(c).row().wFull().h(height).gap(0);
         defer row.end();
         if (opts.bookmarks_label) |name| s.bookmarks.draw(c, metrics, map, bookmark_width, height, s.scroll.y, name, !reply.composing);
-        viewport.drawGutter(c, metrics, map, display, display_opts, numbers, height, s.scroll.y, focused);
+        var gutter_options = display_opts;
+        if (reply.changed or reply.composing) gutter_options.gutter_marks = &.{};
+        viewport.drawGutter(c, metrics, map, display, gutter_options, numbers, height, s.scroll.y, focused);
         if (opts.folds_label) |name| {
             if (reply.composing) {
                 widgets.div(c).size(fold_width, height).end();

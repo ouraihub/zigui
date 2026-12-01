@@ -290,6 +290,7 @@ pub fn close(app: *Workbench) void {
         app.allocator.destroy(worker);
     }
     app.worker = null;
+    app.git_history_request.reset(app);
     @import("workspace_scan_host.zig").clearFinder(app);
     app.finder_requested = false;
     app.file_views.clear(app.allocator);

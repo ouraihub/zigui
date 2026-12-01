@@ -18,16 +18,18 @@ pub const Error = error{ Unsupported, Invalid, TooLarge, ReadFailed } || Allocat
 /// Computes the working-tree versus HEAD markers for one normalized relative path.
 /// Unsupported repository layouts fail closed as `error.Unsupported`.
 pub fn marks(allocator: Allocator, io: Io, root_path: []const u8, relative: []const u8, current: []const u8) Error![]Mark {
-    if (!validRelative(relative) or current.len > max_file_bytes) return error.Unsupported;
+    if (current.len > @import("editor_file.zig").max_bytes) return error.TooLarge;
     var root = Dir.cwd().openDir(io, root_path, .{ .iterate = false, .follow_symlinks = false }) catch return error.Unsupported;
     defer root.close(io);
-    var git = root.openDir(io, ".git", .{ .iterate = false, .follow_symlinks = false }) catch return error.Unsupported;
+    const git = @import("git_history.zig").openRepo(io, root) catch |err| switch (err) {
+        error.NotRepository => return error.Unsupported,
+        else => |failure| return failure,
+    };
     defer git.close(io);
     const head = try headOid(allocator, io, git);
-    const baseline = treeFile(allocator, io, git, head, relative) catch |err| switch (err) {
-        error.Unsupported, error.Invalid, error.ReadFailed => return empty(allocator),
-        error.OutOfMemory => return error.OutOfMemory,
-        error.TooLarge => return error.TooLarge,
+    const baseline = @import("git_history.zig").readCommitFile(allocator, io, git, head, relative, null) catch |err| switch (err) {
+        error.Canceled => unreachable,
+        else => |failure| return failure,
     };
     defer if (baseline) |bytes| allocator.free(bytes);
     return diff(allocator, if (baseline) |bytes| bytes else "", current);
@@ -37,20 +39,12 @@ fn empty(allocator: Allocator) Error![]Mark {
     return allocator.alloc(Mark, 0);
 }
 
-fn validRelative(path: []const u8) bool {
-    if (path.len == 0 or path.len > 4096 or !std.unicode.utf8ValidateSlice(path)) return false;
-    var it = std.mem.splitScalar(u8, path, '/');
-    while (it.next()) |part| if (part.len == 0 or std.mem.eql(u8, part, ".") or std.mem.eql(u8, part, "..") or
-        std.mem.indexOfAny(u8, part, "\\:") != null or std.mem.indexOfScalar(u8, part, 0) != null) return false;
-    return true;
-}
-
-fn validRef(path: []const u8) bool {
-    if (path.len < 6 or path.len > 256 or !std.mem.startsWith(u8, path, "refs/")) return false;
+pub fn validRef(path: []const u8) bool {
+    if (path.len < 6 or path.len > 256 or !std.mem.startsWith(u8, path, "refs/") or
+        std.mem.indexOf(u8, path, "..") != null or !@import("editor_file.zig").validRelative(path)) return false;
     var parts = std.mem.splitScalar(u8, path, '/');
     while (parts.next()) |part| {
-        if (part.len == 0 or std.mem.eql(u8, part, ".") or std.mem.eql(u8, part, "..") or
-            part[part.len - 1] == '.' or part[part.len - 1] == ' ' or std.mem.indexOf(u8, part, "@{") != null) return false;
+        if (part[0] == '.' or std.mem.endsWith(u8, part, ".lock") or std.mem.indexOf(u8, part, "@{") != null) return false;
         for (part) |ch| if (ch <= 0x20 or ch == 0x7f or std.mem.indexOfScalar(u8, "~^:?*[\\<>\"|", ch) != null) return false;
     }
     return true;
@@ -59,7 +53,8 @@ fn validRef(path: []const u8) bool {
 pub fn validHeadOid(bytes: []const u8) ?Oid {
     if (bytes.len != 40) return null;
     for (bytes) |ch| if (!std.ascii.isHex(ch)) return null;
-    return parseHexOid(bytes);
+    const oid = parseHexOid(bytes) orelse return null;
+    return if (std.mem.allEqual(u8, &oid, 0)) null else oid;
 }
 
 /// Display-only HEAD, including packed and unborn branches. Do not resolve the ref.
@@ -130,33 +125,42 @@ pub fn resolveHead(allocator: Allocator, io: Io, git: Dir, text: []const u8, can
     const line = std.mem.trim(u8, text, " \t\r\n");
     if (!std.mem.startsWith(u8, line, "ref: ")) return @as(?Oid, validHeadOid(line) orelse return error.Unsupported);
     const ref = line[5..];
-    if (!validRef(ref) or !std.mem.startsWith(u8, ref, "refs/heads/") or
-        !@import("editor_file.zig").validRelative(ref)) return error.Unsupported;
-    if (try readRef(allocator, io, git, ref)) |id| return id;
+    if (!std.mem.startsWith(u8, ref, "refs/heads/")) return error.Unsupported;
+    return resolveRef(allocator, io, git, ref, cancel);
+}
+
+/// Resolves one direct ref with loose-over-packed precedence. Never follows symrefs.
+pub fn resolveRef(allocator: Allocator, io: Io, git: Dir, ref: []const u8, cancel: ?*const std.atomic.Value(bool)) (Error || error{Canceled})!?Oid {
+    if (cancel) |flag| if (flag.load(.acquire)) return error.Canceled;
+    if (try readRefText(allocator, io, git, ref)) |text| {
+        defer allocator.free(text);
+        return @as(?Oid, validHeadOid(std.mem.trim(u8, text, " \t\r\n")) orelse return error.Unsupported);
+    }
     const packed_refs = try readOptional(allocator, io, git, "packed-refs", 2 * 1024 * 1024) orelse return null;
     defer allocator.free(packed_refs);
+    var oid: ?Oid = null;
     var lines = std.mem.splitScalar(u8, packed_refs, '\n');
     while (lines.next()) |raw| {
         if (cancel) |flag| if (flag.load(.acquire)) return error.Canceled;
-        if (raw.len <= 41 or raw[40] != ' ') continue;
-        if (std.mem.eql(u8, std.mem.trimEnd(u8, raw[41..], "\r"), ref))
-            return @as(?Oid, validHeadOid(raw[0..40]) orelse return error.Invalid);
+        if (raw.len == 0 or raw[0] == '#' or raw[0] == '^') continue;
+        const space = std.mem.indexOfScalar(u8, raw, ' ') orelse return error.Invalid;
+        if (std.mem.eql(u8, std.mem.trimEnd(u8, raw[space + 1 ..], "\r"), ref)) {
+            if (oid != null) return error.Invalid;
+            oid = validHeadOid(raw[0..space]) orelse return error.Invalid;
+        }
     }
-    return null;
+    return oid;
 }
 
-fn readRef(allocator: Allocator, io: Io, git: Dir, ref: []const u8) Error!?Oid {
+pub fn readRefText(allocator: Allocator, io: Io, git: Dir, ref: []const u8) Error!?[]u8 {
+    if (!validRef(ref)) return error.Unsupported;
     const Directory = @import("links.zig").Directory;
     var dir = git;
     var owned = false;
     defer if (owned) dir.close(io);
     var parts = std.mem.splitScalar(u8, ref, '/');
     while (parts.next()) |part| {
-        if (parts.peek() == null) {
-            const text = try readOptional(allocator, io, dir, part, 128) orelse return null;
-            defer allocator.free(text);
-            return @as(?Oid, validHeadOid(std.mem.trim(u8, text, " \t\r\n")) orelse return error.Unsupported);
-        }
+        if (parts.peek() == null) return readOptional(allocator, io, dir, part, 264);
         const next = (Directory.open(io, dir, part, false) catch |err|
             return if (err == error.FileNotFound) null else error.Unsupported).dir;
         if (owned) dir.close(io);
@@ -171,10 +175,6 @@ pub fn readOptional(allocator: Allocator, io: Io, dir: Dir, name: []const u8, li
         return if (err == error.FileNotFound) null else error.ReadFailed;
     if (stat.kind != .file) return error.Unsupported;
     return try readBounded(allocator, io, dir, name, limit);
-}
-
-fn object(allocator: Allocator, io: Io, git: Dir, oid: Oid) Error![]u8 {
-    return looseObject(allocator, io, git, oid, max_object_bytes);
 }
 
 pub fn looseObject(allocator: Allocator, io: Io, git: Dir, oid: Oid, limit: usize) Error![]u8 {
@@ -200,47 +200,26 @@ pub fn looseObject(allocator: Allocator, io: Io, git: Dir, oid: Oid, limit: usiz
     };
 }
 
-fn treeFile(allocator: Allocator, io: Io, git: Dir, commit: Oid, relative: []const u8) Error!?[]u8 {
-    const raw = try object(allocator, io, git, commit);
-    defer allocator.free(raw);
-    const header_end = std.mem.indexOfScalar(u8, raw, 0) orelse return error.Invalid;
-    if (!std.mem.startsWith(u8, raw, "commit ")) return error.Invalid;
-    const body = raw[header_end + 1 ..];
-    const tree_line = std.mem.indexOf(u8, body, "tree ") orelse return error.Invalid;
-    const tree = parseHexOid(body[tree_line + 5 ..]) orelse return error.Invalid;
-    return treeWalk(allocator, io, git, tree, relative);
+/// Checks the canonical loose object's type, declared size, and object identity.
+pub fn readTypedObject(allocator: Allocator, io: Io, git: Dir, oid: Oid, kind: []const u8, limit: usize) Error![]u8 {
+    const raw = looseObject(allocator, io, git, oid, limit) catch |err|
+        return if (err == error.ReadFailed) error.Unsupported else err;
+    errdefer allocator.free(raw);
+    const end = std.mem.indexOfScalar(u8, raw, 0) orelse return error.Invalid;
+    if (end <= kind.len + 1 or !std.mem.startsWith(u8, raw, kind) or raw[kind.len] != ' ') return error.Invalid;
+    const length = raw[kind.len + 1 .. end];
+    for (length) |ch| if (!std.ascii.isDigit(ch)) return error.Invalid;
+    const size = std.fmt.parseInt(usize, length, 10) catch return error.Invalid;
+    if (size != raw.len - end - 1) return error.Invalid;
+    var actual: Oid = undefined;
+    std.crypto.hash.Sha1.hash(raw, &actual, .{});
+    if (!std.mem.eql(u8, &actual, &oid)) return error.Invalid;
+    return raw;
 }
 
-fn treeWalk(allocator: Allocator, io: Io, git: Dir, oid: Oid, wanted: []const u8) Error!?[]u8 {
-    const raw = try object(allocator, io, git, oid);
-    defer allocator.free(raw);
-    const nul = std.mem.indexOfScalar(u8, raw, 0) orelse return error.Invalid;
-    var pos = nul + 1;
-    while (pos < raw.len) {
-        const mode_end = std.mem.indexOfScalarPos(u8, raw, pos, ' ') orelse return error.Invalid;
-        const name_end = std.mem.indexOfScalarPos(u8, raw, mode_end + 1, 0) orelse return error.Invalid;
-        if (name_end + 21 > raw.len) return error.Invalid;
-        const name = raw[mode_end + 1 .. name_end];
-        const oid_ptr = raw[name_end + 1 .. name_end + 21];
-        var child: Oid = undefined;
-        @memcpy(&child, oid_ptr);
-        const slash = std.mem.indexOfScalar(u8, wanted, '/');
-        const component = if (slash) |i| wanted[0..i] else wanted;
-        if (std.mem.eql(u8, component, name)) {
-            if (slash) |i| {
-                if (!std.mem.startsWith(u8, raw[pos..mode_end], "40000")) return error.Unsupported;
-                return treeWalk(allocator, io, git, child, wanted[i + 1 ..]);
-            }
-            if (std.mem.startsWith(u8, raw[pos..mode_end], "40000")) return error.Unsupported;
-            const blob = try object(allocator, io, git, child);
-            defer allocator.free(blob);
-            const blob_nul = std.mem.indexOfScalar(u8, blob, 0) orelse return error.Invalid;
-            if (!std.mem.startsWith(u8, blob, "blob ")) return error.Invalid;
-            return @as(?[]u8, try allocator.dupe(u8, blob[blob_nul + 1 ..]));
-        }
-        pos = name_end + 21;
-    }
-    return null;
+pub fn commitTree(body: []const u8) Error!Oid {
+    if (body.len < 46 or !std.mem.startsWith(u8, body, "tree ") or body[45] != '\n') return error.Invalid;
+    return validHeadOid(body[5..45]) orelse error.Invalid;
 }
 
 fn lineCount(bytes: []const u8) usize {
@@ -368,7 +347,7 @@ test "Git panel reads index, HEAD, untracked and filter policy without a Git pro
     try t.expectError(error.Canceled, panel.scan(&model, &cancel));
 }
 
-fn fixtureObject(dir: Dir, raw: []const u8) !Oid {
+pub fn fixtureObject(dir: Dir, raw: []const u8) !Oid {
     const t = std.testing;
     var id: Oid = undefined;
     std.crypto.hash.Sha1.hash(raw, &id, .{});

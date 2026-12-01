@@ -12,6 +12,10 @@ pub fn configure(app: *Workbench, worker: *project.Worker) void {
         .protected = if (app.config.general.redact_private_values) app.config.general.private_files else null,
         .depth = @intFromFloat(@min(prefs.number(.file_scan_depth, null), 256)),
         .symlinks = if (prefs.choice(E.search_files.ScanSymlinks, .scan_symlinks, null) == .always) .always else .expanded,
+        .git_enabled = !prefs.flag(.git_disable_git, null),
+        .git_diff = prefs.flag(.git_enable_diff, null),
+        .git_status = prefs.flag(.git_enable_status, null),
+        .git_default_branch = prefs.choice(enum { head, default_branch }, .git_diff_base, null) == .default_branch,
     }) catch app.log.warn("app.workspace.scan_settings_failed", .{});
     app.finder_requested = false;
     clearFinder(app);

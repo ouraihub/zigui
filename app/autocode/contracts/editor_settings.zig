@@ -7,16 +7,17 @@ pub const search_files = @import("search_files_data.zig");
 pub const window_layout = @import("window_layout_data.zig");
 pub const panels = @import("panels_data.zig");
 pub const debugger = @import("debugger_data.zig");
+pub const version_control = @import("version_control_data.zig");
 pub const WindowDecorations = window_layout.WindowDecorations;
 const base_ids = @typeInfo(data.Id).@"enum".field_names;
-const id_names = base_ids[0..base_ids.len].* ++ language_tools.ids ++ search_files.ids ++ window_layout.ids ++ panels.ids ++ debugger.ids;
+const id_names = base_ids[0..base_ids.len].* ++ language_tools.ids ++ search_files.ids ++ window_layout.ids ++ panels.ids ++ debugger.ids ++ version_control.ids;
 
 pub const Id = @Enum(u16, .exhaustive, &id_names, &std.simd.iota(u16, id_names.len));
 pub const groups = data.groups;
-pub const fields = data.fields ++ language_tools.fields ++ search_files.fields ++ window_layout.fields ++ panels.fields ++ debugger.fields;
+pub const fields = data.fields ++ language_tools.fields ++ search_files.fields ++ window_layout.fields ++ panels.fields ++ debugger.fields ++ version_control.fields;
 pub const count = fields.len;
 comptime {
-    if (base_ids.len != data.fields.len or language_tools.ids.len != language_tools.fields.len or search_files.ids.len != search_files.fields.len or window_layout.ids.len != window_layout.fields.len or panels.ids.len != panels.fields.len or debugger.ids.len != debugger.fields.len)
+    if (base_ids.len != data.fields.len or language_tools.ids.len != language_tools.fields.len or search_files.ids.len != search_files.fields.len or window_layout.ids.len != window_layout.fields.len or panels.ids.len != panels.fields.len or debugger.ids.len != debugger.fields.len or version_control.ids.len != version_control.fields.len)
         @compileError("editor settings IDs and fields must stay in sync");
 }
 
@@ -46,6 +47,12 @@ pub const ImageUnit = data.ImageUnit;
 pub const DoubleClick = data.DoubleClick;
 pub const LspInsertMode = language_tools.LspInsertMode;
 pub const DiagnosticSeverity = language_tools.DiagnosticSeverity;
+pub const GitGutter = version_control.GitGutter;
+pub const InlineBlameLocation = version_control.InlineBlameLocation;
+pub const GraphDateFormat = version_control.GraphDateFormat;
+pub const HunkStyle = version_control.HunkStyle;
+pub const DiffBase = version_control.DiffBase;
+pub const PathStyle = version_control.PathStyle;
 
 pub const Title = struct { en: []const u8, zh: []const u8 };
 pub const Choice = struct { json: []const u8, title: Title };
@@ -129,6 +136,10 @@ pub const available = blk: {
         .file_scan_depth,                       .scan_symlinks,                      .restore_on_file_reopen,              .close_on_file_delete,
         .debugger_stepping_granularity,         .debugger_save_breakpoints,          .debugger_timeout,                    .debugger_log_dap_communications,
         .debugger_format_dap_log_messages,
+        .git_disable_git, .git_enable_status, .git_enable_diff, .git_git_gutter, .git_gutter_debounce,
+        .git_inline_blame_enabled, .git_inline_blame_location, .git_inline_blame_delay_ms, .git_inline_blame_padding,
+        .git_inline_blame_min_column, .git_inline_blame_show_commit_summary, .git_branch_picker_show_author_name,
+        .git_graph_date_format, .git_file_diff_show_full_file, .git_hunk_style, .git_diff_base, .git_path_style,
     }).unionWith(std.EnumSet(Id).initMany(&layout_available)).unionWith(std.EnumSet(Id).initMany(&panels.available));
 };
 

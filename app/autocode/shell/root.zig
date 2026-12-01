@@ -84,6 +84,9 @@ pub const Shell = struct {
     git_panel: ?@import("autocode_project_contract").GitPanelResult = null,
     git_diff: @import("git_diff.zig").State = .{},
     git_actions: @import("git_actions.zig").State = .{},
+    git_dock: @import("git_dock.zig").State = .{},
+    git_history: @import("git_history.zig").State = .{},
+    git_history_data: ?@import("autocode_project_contract").GitHistory = null,
     document_nav: document_nav.Panel = .{},
     recent_projects: []const []const u8 = &.{},
     recent_request: ?[]const u8 = null,
@@ -189,6 +192,7 @@ pub const Shell = struct {
         s.navigation.deinit();
         s.panel_search.deinit();
         if (s.git_panel) |*result| result.deinit();
+        if (s.git_history_data) |*result| result.deinit();
         s.git_actions.reset();
         s.document_nav.deinit();
         s.debugger.deinit();
@@ -221,7 +225,7 @@ pub const Shell = struct {
     /// Applies startup visibility without stealing editor or composer focus.
     pub fn showStartupPanel(s: *Shell) void {
         const prefs = &s.workspace.editor_settings;
-        if (prefs.flag(.git_panel_starts_open, null)) {
+        if (!prefs.flag(.git_disable_git, null) and prefs.flag(.git_panel_starts_open, null)) {
             const focus = s.focus_request;
             panel_dock.show(s, .git);
             s.focus_request = focus;
@@ -236,7 +240,7 @@ pub const Shell = struct {
     pub fn settingsOpen(s: *const Shell) bool {
         return s.theme_picker.open or s.icon_picker.open or s.settings_menu.keymap_open or
             s.settings_menu.open or (s.preferences.open and !s.preferences.detached) or s.navigation.open or
-            s.document_nav.open or s.path_dialog_open or s.git_diff.open or s.git_actions.review or s.security.prompt.kind != null or
+            s.document_nav.open or s.path_dialog_open or s.git_diff.open or s.git_history.open or s.git_actions.review or s.security.prompt.kind != null or
             (if (s.workspace.definition_results) |result| result.open and result.mode == .picker else false);
     }
 
@@ -294,6 +298,8 @@ pub const Shell = struct {
         s.drawPathDialog(c);
         s.git_diff.draw(c, s.locale, &s.workspace.editor_settings, if (s.git_panel) |*result| result else null);
         s.git_actions.drawReview(c, s.locale, &s.workspace.editor_settings, if (s.git_panel) |*result| result else null);
+        if (s.security.mode != .trusted and s.security.mode != .blanket) s.git_history.open = false;
+        s.git_history.draw(c, s.locale, &s.workspace.editor_settings, if (s.git_history_data) |*result| result else null, s.workspace.currentBlame(), null);
         if (!s.preferences.detached or s.security.prompt.kind != .blanket)
             s.security.prompt.draw(c, s.locale);
         if ((menu_was_open or settings_were_open) and !s.menu.open and !s.settingsOpen() and
@@ -377,7 +383,9 @@ pub const Shell = struct {
             .sidebar => s.toggleSidebar(s.left.active),
             .debugger_panel => s.panels.focus_toggle = .debugger,
             .outline_panel => s.panels.focus_toggle = .outline,
-            .git_panel => s.panels.focus_toggle = .git,
+            .git_panel => if (!s.workspace.editor_settings.flag(.git_disable_git, null)) {
+                s.panels.focus_toggle = .git;
+            },
             .terminal => s.toggleTerminal(c),
             .minimize => c.request(.minimize),
             .maximize_restore => c.request(.toggle_maximize),
@@ -491,5 +499,8 @@ test {
     _ = @import("outline_panel.zig");
     _ = @import("git_panel.zig");
     _ = @import("git_actions.zig");
+    _ = @import("git_diff.zig");
+    _ = @import("git_history.zig");
+    _ = @import("editor_git_gutter.zig");
     _ = WorkspaceSecurity;
 }

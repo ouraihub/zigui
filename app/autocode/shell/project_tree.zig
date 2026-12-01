@@ -348,7 +348,7 @@ const Decoration = struct {
     fn forActive(space: *const Workspace, c: *ui.Context) Decoration {
         const prefs = &space.editor_settings;
         var out: Decoration = .{};
-        if (prefs.flag(.project_panel_git_status, null)) if (space.git_markers) |marks| {
+        if (prefs.flag(.project_panel_git_status, null) and prefs.flag(.git_enable_status, null) and !prefs.flag(.git_disable_git, null)) if (space.git_markers) |marks| {
             // This is a file-vs-HEAD line diff, not an index or worktree status snapshot.
             if (marks.len > 0) {
                 out.git = c.theme.accent;

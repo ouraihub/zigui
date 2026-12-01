@@ -29,6 +29,8 @@ pub const Annotation = struct {
     text: []const u8 = "",
     color: ?[4]f32 = null,
     diagnostic_color: ?types.Color = null,
+    /// A muted label placed after the logical line's text, inlays, and diagnostic.
+    trailing: ?struct { padding: f32, min_column: f32 } = null,
 };
 
 pub const StyledRun = struct { range: Range, color: types.Color };
@@ -217,7 +219,12 @@ pub fn paintAnnotations(cv: *Canvas, m: visual.Metrics, line: []const u8, row: R
     const stroke = cv.c.theme.controls.stroke;
     var label_x: ?f32 = null;
     var diagnostic: ?Annotation = null;
+    var trailing: ?Annotation = null;
     for (opts.annotations) |ann| {
+        if (ann.trailing != null) {
+            if (ann.range.start == row.range.end and ann.text.len != 0) trailing = ann;
+            continue;
+        }
         if (ann.diagnostic_color != null) {
             if (ann.range.start == row.range.end) diagnostic = ann;
             continue;
@@ -253,6 +260,55 @@ pub fn paintAnnotations(cv: *Canvas, m: visual.Metrics, line: []const u8, row: R
         const padded_end = line_end + opts.diagnostic_padding * m.width("m", false);
         const min_start = opts.diagnostic_min_column * m.width(" ", false) - row.x;
         const x = @max(label_x orelse line_end, padded_end, min_start);
-        if (x < row.width) cv.text(.{ .x = x, .y = row.y + (row.height - m.text.lineHeight(m.style)) / 2 }, ann.text, m.style, ann.diagnostic_color.?);
+        if (x < row.width) {
+            cv.text(.{ .x = x, .y = row.y + (row.height - m.text.lineHeight(m.style)) / 2 }, ann.text, m.style, ann.diagnostic_color.?);
+            label_x = x + m.width(ann.text, false) + 6;
+        }
     }
+    if (trailing) |ann| {
+        const placement = ann.trailing.?;
+        const line_end = m.width(line, false) - row.x;
+        const padded_end = line_end + placement.padding * m.width(" ", false);
+        const min_start = placement.min_column * m.width(" ", false) - row.x;
+        const x = @max(label_x orelse line_end, padded_end, min_start);
+        if (x < row.width) cv.text(.{ .x = x, .y = row.y + (row.height - m.text.lineHeight(m.style)) / 2 }, ann.text, m.style, cv.c.theme.muted);
+    }
+}
+
+test "trailing annotation follows inlays and diagnostics on its own row" {
+    const t = std.testing;
+    const canvas = @import("canvas.zig");
+    const tester = @import("tester.zig");
+    const context = @import("context.zig");
+    const Model = struct {
+        ordered: bool = false,
+
+        fn draw(self: *@This(), c: *context.Context) void {
+            const cv = canvas.canvas(c, .{});
+            const m: visual.Metrics = .{ .text = c.text, .style = c.theme.textStyle(.{ .mono = true }) };
+            const opts: Options = .{ .annotations = &.{
+                .{ .range = .{ .start = 4, .end = 4 }, .text = "trail", .trailing = .{ .padding = 2, .min_column = 30 } },
+                .{ .range = .{ .start = 2, .end = 2 }, .text = "inlay" },
+                .{ .range = .{ .start = 4, .end = 4 }, .text = "diagnostic", .diagnostic_color = c.theme.accent },
+            } };
+            const row: Row = .{ .x = 0, .y = 0, .width = 440, .height = 24, .range = .{ .start = 0, .end = 4 }, .logical_start = true };
+            var first = row;
+            first.range.end = 1;
+            paintAnnotations(cv, m, "c", first, opts);
+            if (cv.shapes.items.len != 0) return;
+            paintAnnotations(cv, m, "code", row, opts);
+            const shapes = cv.shapes.items;
+            if (shapes.len != 3) return;
+            const trail = shapes[2].text;
+            const diag = shapes[1].text;
+            self.ordered = std.mem.eql(u8, trail.str, "trail") and
+                std.mem.eql(u8, diag.str, "diagnostic") and
+                trail.at.x >= @max(diag.at.x + m.width(diag.str, false), 30 * m.width(" ", false));
+        }
+    };
+    var harness = try tester.Tester.init(t.allocator, .{ .size = .{ .w = 440, .h = 80 } });
+    defer harness.deinit();
+    var model: Model = .{};
+    harness.frame(context.View.init(&model, Model.draw));
+    try t.expect(model.ordered);
 }

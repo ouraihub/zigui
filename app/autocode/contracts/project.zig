@@ -7,6 +7,7 @@ pub const Kind = enum { directory, file };
 pub const GitMark = struct {
     line: usize,
     kind: GitMark.Kind,
+    staged: bool = false,
 
     pub const Kind = enum { added, modified, deleted };
 };
@@ -46,6 +47,65 @@ pub const GitPanelResult = union(enum) {
 
     pub fn deinit(self: *GitPanelResult) void {
         if (self.* == .ready) self.ready.arena.deinit();
+        self.* = undefined;
+    }
+};
+
+/// Review token for a bounded, explicit list of changes in one index transaction.
+pub const GitBatch = struct {
+    paths: []const []const u8,
+    index_digest: ?GitOid,
+    head_oid: ?GitOid,
+    head_digest: GitOid,
+};
+
+pub const GitOid = [20]u8;
+pub const GitReadStatus = enum { ready, partial, not_repository, unsupported, unavailable };
+
+/// Owned local SHA-1 refs and commit metadata. Move the snapshot and deinit once.
+pub const GitHistory = struct {
+    arena: std.heap.ArenaAllocator,
+    status: GitReadStatus = .ready,
+    head: ?GitOid = null,
+    /// Within this snapshot, every descendant precedes its parents.
+    commits: []const Commit = &.{},
+    branches: []const Branch = &.{},
+
+    pub const Commit = struct {
+        oid: GitOid,
+        parents: []const GitOid,
+        author: []const u8,
+        /// Author time in seconds since the Unix epoch.
+        timestamp: i64,
+        summary: []const u8,
+    };
+
+    pub const Branch = struct {
+        name: []const u8,
+        ref: []const u8,
+        oid: GitOid,
+        current: bool,
+    };
+
+    pub fn deinit(self: *GitHistory) void {
+        self.arena.deinit();
+        self.* = undefined;
+    }
+};
+
+/// Owned attribution for an exact captured buffer that matches the HEAD blob.
+pub const GitBlame = struct {
+    arena: std.heap.ArenaAllocator,
+    status: GitReadStatus = .ready,
+    path: []const u8 = "",
+    digest: [32]u8 = @splat(0),
+    head: ?GitOid = null,
+    /// Zero-based buffer line -> commit index; null means unresolved.
+    lines: []const ?usize = &.{},
+    commits: []const GitHistory.Commit = &.{},
+
+    pub fn deinit(self: *GitBlame) void {
+        self.arena.deinit();
         self.* = undefined;
     }
 };

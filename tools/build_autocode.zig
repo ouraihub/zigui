@@ -189,6 +189,10 @@ pub fn addWorkbench(
     panel_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = settings, .filters = &.{"Panels settings"} })).step);
     panel_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = project, .filters = &.{ "Git panel reads", "Git writes", "project tree operations" } })).step);
     panel_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shell, .filters = &.{ "project panel", "project tree sorts", "project auto-reveal", "current file diagnostics", "configured search and debugger", "project search dock", "debugger deadline", "outline jumps", "outline groups", "LSP references show read-only excerpts", "Git grouping", "Git write review", "terminal docking", "comparison aligns", "live Markdown navigation" } })).step);
+    const git_tests = b.step("test-autocode-version-control", "Check Git preferences, local history and diffs");
+    git_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = settings, .filters = &.{"Version Control settings"} })).step);
+    git_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = project, .filters = &.{ "Git ", "workspace worker" } })).step);
+    git_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shell, .filters = &.{ "Git ", "Version Control settings", "comparison aligns", "inline blame" } })).step);
     const debugger_tests = b.step("test-autocode-debugger", "Check Debugger settings and local DAP behavior");
     debugger_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = settings, .filters = &.{"Debugger settings"} })).step);
     debugger_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shell, .filters = &.{ "Debugger settings", "debugger step", "debugger trace", "debugger deadline" } })).step);

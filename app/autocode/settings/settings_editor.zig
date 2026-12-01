@@ -172,7 +172,7 @@ fn decode(arena: Allocator, comptime id: E.Id, raw: Value) Error!?E.Value {
                 return .{ .text = raw.string };
             }
             // Variants with payloads are objects keyed by the variant name.
-            if (id == .debugger_stepping_granularity and raw != .string) return error.InvalidSettings;
+            if ((id == .debugger_stepping_granularity or E.version_control.groupIndex(f) != null) and raw != .string) return error.InvalidSettings;
             const name = switch (raw) {
                 .string => |text| text,
                 .object => |object| if (object.count() == 1) object.keys()[0] else return error.InvalidSettings,
@@ -377,4 +377,25 @@ test "Debugger settings reject invalid granularity and out-of-range timeouts" {
         try t.expectError(error.InvalidSettings, decode(t.allocator, .debugger_timeout, .{ .integer = n }));
     try t.expectError(error.InvalidSettings, decode(t.allocator, .debugger_timeout, .{ .float = 0.5 }));
     try t.expectError(error.InvalidSettings, decode(t.allocator, .debugger_stepping_granularity, .{ .string = "word" }));
+}
+
+test "Version Control settings preserve nested keys and JSONC comments" {
+    const t = std.testing;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var source: []const u8 = "{\"git\": {\"inline_blame\": {\"delay_ms\": 250, // keep\n}, \"branch_picker\": {\"show_author_name\": false,},},}";
+    const changes = [_]E.Change{
+        .{ .id = .git_disable_git, .value = .{ .flag = true } },
+        .{ .id = .git_inline_blame_location, .value = .{ .choice = @backingInt(E.version_control.InlineBlameLocation.status_bar) } },
+        .{ .id = .git_file_diff_show_full_file, .value = .{ .flag = false } },
+    };
+    for (changes) |change| source = try @import("theme_save.zig").patchEditor(a, source, change);
+    try t.expect(std.mem.find(u8, source, "// keep") != null);
+    var merge: Merge = .{};
+    try merge.apply(a, try json.parse(a, a, source));
+    const settings = merge.finish();
+    for (changes) |change| try t.expectEqualDeep(change.value, settings.explicit(change.id, null));
+    try t.expectEqual(@as(f32, 250), settings.number(.git_inline_blame_delay_ms, null));
+    try t.expect(!settings.flag(.git_branch_picker_show_author_name, null));
 }

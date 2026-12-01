@@ -24,10 +24,14 @@ pub const Commit = struct {
     reviewed_files: usize,
 };
 
+const Batch = @import("autocode_project_contract").GitBatch;
+
 pub const Action = union(enum) {
     init: []const u8,
     stage: []const u8,
     unstage: []const u8,
+    stage_all: Batch,
+    unstage_all: Batch,
     commit: Commit,
 };
 
@@ -37,6 +41,10 @@ pub fn run(gpa: Allocator, io: Io, root_path: []const u8, inode: File.INode, pri
     switch (action) {
         .init => |branch| return init(io, root, root_path, branch),
         .stage, .unstage => |path| try fs.checkPrivate(private_patterns, path),
+        .stage_all, .unstage_all => |batch| {
+            if (batch.paths.len == 0 or batch.paths.len > 2048) return error.TooLarge;
+            for (batch.paths) |path| try fs.checkPrivate(private_patterns, path);
+        },
         .commit => |details| try validateCommit(details),
     }
     var arena = std.heap.ArenaAllocator.init(gpa);
@@ -71,6 +79,14 @@ pub fn run(gpa: Allocator, io: Io, root_path: []const u8, inode: File.INode, pri
     const ref_text = try git.readOptional(a, io, ref_dir.dir, ref_base, 128);
     const head_oid = if (ref_text) |raw| git.validHeadOid(stripEol(raw)) orelse return error.Unsupported else null;
     const raw_index = try git.readOptional(a, io, git_dir.dir, "index", max_index);
+    switch (action) {
+        .stage_all, .unstage_all => |batch| {
+            if (!std.meta.eql(head_oid, batch.head_oid) or !std.mem.eql(u8, &digest(head_text), &batch.head_digest)) return error.HeadChanged;
+            const current = if (raw_index) |raw| digest(raw) else null;
+            if (!std.meta.eql(current, batch.index_digest)) return error.IndexChanged;
+        },
+        else => {},
+    }
     if (action == .commit) {
         const reviewed = action.commit;
         if (!std.meta.eql(head_oid, reviewed.head_oid)) return error.HeadChanged;
@@ -83,38 +99,19 @@ pub fn run(gpa: Allocator, io: Io, root_path: []const u8, inode: File.INode, pri
     const head = try store.headEntries(head_oid);
     switch (action) {
         .init => unreachable,
-        .stage => |path| {
-            const old = objects.get(entries.items, path);
-            const baseline = objects.get(head, path);
-            if (builtin.os.tag == .windows) {
-                try refuseAliases(entries.items, path);
-                try refuseAliases(head, path);
-            }
-            const work = try fs.workFile(a, io, root.dir, path);
-            const next: ?Entry = if (work) |item| .{
-                .path = path,
-                .oid = git.blobOid(item.bytes),
-                .mode = if (builtin.os.tag != .windows) item.mode else if (old) |tracked| tracked.mode else if (baseline) |tracked| tracked.mode else item.mode,
-            } else if (old != null) null else return error.FileNotFound;
-            if (!try update(a, &entries, path, next)) {
-                const raw = try store.read("blob", next.?.oid);
-                a.free(raw);
-                return;
-            }
-            if (work) |item| _ = try store.put("blob", item.bytes, next.?.oid);
-            try index_lock.prepare(io, try encodeIndex(a, entries.items));
-        },
-        .unstage => |path| {
-            if (builtin.os.tag == .windows) {
-                try refuseAliases(entries.items, path);
-                try refuseAliases(head, path);
-            }
-            const baseline = objects.get(head, path);
-            if (!try update(a, &entries, path, baseline)) return;
-            if (baseline) |entry| {
-                const raw = try store.read("blob", entry.oid);
-                a.free(raw);
-            }
+        .stage, .unstage, .stage_all, .unstage_all => {
+            const staging = action == .stage or action == .stage_all;
+            const single = [1][]const u8{if (action == .stage) action.stage else if (action == .unstage) action.unstage else ""};
+            const paths = switch (action) {
+                .stage, .unstage => &single,
+                .stage_all, .unstage_all => |batch| batch.paths,
+                else => unreachable,
+            };
+            var changed = false;
+            var bytes_left: usize = 32 * 1024 * 1024;
+            for (paths) |path| changed = (try updatePath(&store, root.dir, &entries, head, path, staging, &bytes_left)) or changed;
+            if (!changed) return;
+            try objects.validate(entries.items);
             try index_lock.prepare(io, try encodeIndex(a, entries.items));
         },
         .commit => |details| {
@@ -145,9 +142,40 @@ pub fn run(gpa: Allocator, io: Io, root_path: []const u8, inode: File.INode, pri
     try ref_lock.check(io);
     switch (action) {
         .commit => try ref_lock.publish(io, ref_base, head_oid != null),
-        .stage, .unstage => try index_lock.publish(io, "index", raw_index != null),
+        .stage, .unstage, .stage_all, .unstage_all => try index_lock.publish(io, "index", raw_index != null),
         .init => unreachable,
     }
+}
+
+fn updatePath(store: *objects.Objects, root: Dir, entries: *std.ArrayList(Entry), head: []const Entry, path: []const u8, stage: bool, bytes_left: *usize) !bool {
+    if (builtin.os.tag == .windows) {
+        try refuseAliases(entries.items, path);
+        try refuseAliases(head, path);
+    }
+    const baseline = objects.get(head, path);
+    const work = if (stage) try fs.workFile(store.a, store.io, root, path) else null;
+    defer if (work) |item| store.a.free(item.bytes);
+    const old = objects.get(entries.items, path);
+    const next = if (!stage) baseline else if (work) |item| blk: {
+        if (item.bytes.len > bytes_left.*) return error.TooLarge;
+        bytes_left.* -= item.bytes.len;
+        break :blk Entry{
+            .path = path,
+            .oid = git.blobOid(item.bytes),
+            .mode = if (builtin.os.tag != .windows) item.mode else if (old orelse baseline) |tracked| tracked.mode else item.mode,
+        };
+    } else if (old != null) null else return error.FileNotFound;
+    const changed = try update(store.a, entries, path, next);
+    if (next) |entry| {
+        if (!stage and !changed) return false;
+        if (work != null and changed) {
+            _ = try store.put("blob", work.?.bytes, entry.oid);
+        } else {
+            const raw = try store.read("blob", entry.oid);
+            store.a.free(raw);
+        }
+    }
+    return changed;
 }
 
 fn checkUnchanged(a: Allocator, io: Io, dir: Dir, name: []const u8, limit: usize, expected: ?[]const u8, changed: anyerror) !void {
@@ -340,7 +368,6 @@ fn update(a: Allocator, entries: *std.ArrayList(Entry), path: []const u8, next: 
     } else if (exists) {
         _ = entries.orderedRemove(at);
     } else return false;
-    try objects.validate(entries.items);
     return true;
 }
 
@@ -417,8 +444,16 @@ fn verifyChanges(store: *objects.Objects, entries: []const Entry, head: []const 
 }
 
 fn validateCommit(details: Commit) !void {
-    if (!validText(details.title, 1024 * 1024) or !validText(details.name, 1024) or !validText(details.email, 1024) or
+    if (!validMessage(details.title) or !validText(details.name, 1024) or !validText(details.email, 1024) or
         std.mem.indexOfAny(u8, details.name, "<>") != null or std.mem.indexOfAny(u8, details.email, "<> ") != null) return error.InvalidCommit;
+}
+
+fn validMessage(text: []const u8) bool {
+    if (text.len > 4096 or !std.unicode.utf8ValidateSlice(text)) return false;
+    const title = text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse text.len];
+    if (!validText(title, 4096)) return false;
+    for (text) |ch| if ((ch < 32 and ch != '\n' and ch != '\t') or ch == 127) return false;
+    return true;
 }
 
 fn validText(text: []const u8, max: usize) bool {

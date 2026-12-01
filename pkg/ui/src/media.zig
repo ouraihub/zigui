@@ -40,6 +40,7 @@ pub const Icon = enum {
     undo,
     ibeam,
     pin,
+    git_branch,
 };
 
 /// Draws a vector icon at the theme size. Pass null for a decorative icon.
@@ -62,6 +63,19 @@ pub fn iconColorSized(c: *Context, kind: Icon, name: ?[]const u8, ink: types.Col
     const cv = drawing.canvas(c, .{ .width = .{ .px = size }, .height = .{ .px = size } });
     const stroke: drawing.Stroke = .{ .width = c.theme.controls.focus_width, .color = ink };
     switch (kind) {
+        .git_branch => {
+            const x = 0.31 * size;
+            const y1 = 0.22 * size;
+            const y2 = 0.78 * size;
+            const right = 0.73 * size;
+            const middle = 0.41 * size;
+            const r = 0.12 * size;
+            cv.line(.{ .x = x, .y = y1 + r }, .{ .x = x, .y = y2 - r }, stroke);
+            cv.polyline(&.{ .{ .x = x, .y = 0.64 * size }, .{ .x = right, .y = 0.59 * size }, .{ .x = right, .y = middle + r } }, stroke);
+            cv.ring(.{ .x = x, .y = y1 }, r, stroke.width, ink);
+            cv.ring(.{ .x = x, .y = y2 }, r, stroke.width, ink);
+            cv.ring(.{ .x = right, .y = middle }, r, stroke.width, ink);
+        },
         .pin => {
             cv.polyline(&.{
                 .{ .x = size * 0.30, .y = size * 0.2 },

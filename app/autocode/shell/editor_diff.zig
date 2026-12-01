@@ -48,6 +48,14 @@ fn rows(a: std.mem.Allocator, old: []const []const u8, new: []const []const u8) 
 }
 
 pub fn draw(c: *ui.Context, old: []const []const u8, text: []const u8, prefs: *const E.Settings, lang: ?[]const u8, height: f32, font_size: f32) void {
+    drawComparison(c, old, text, prefs, lang, height, font_size, false);
+}
+
+pub fn drawChanges(c: *ui.Context, old: []const []const u8, text: []const u8, prefs: *const E.Settings, height: f32, font_size: f32) void {
+    drawComparison(c, old, text, prefs, null, height, font_size, true);
+}
+
+fn drawComparison(c: *ui.Context, old: []const []const u8, text: []const u8, prefs: *const E.Settings, lang: ?[]const u8, height: f32, font_size: f32, changes_only: bool) void {
     c.key("draft-difference");
     const box = ui.div(c).wFull();
     defer box.end();
@@ -59,7 +67,8 @@ pub fn draw(c: *ui.Context, old: []const []const u8, text: []const u8, prefs: *c
     var iter = std.mem.splitScalar(u8, text, '\n');
     for (new) |*line| line.* = iter.next().?;
     const aligned = rows(a, old, new);
-    const inline_rows = if (split) aligned else unified(a, aligned);
+    const visible = if (changes_only) changedRows(aligned) else aligned;
+    const inline_rows = if (split) visible else unified(a, visible);
     const line_height = c.text.lineHeight(.{ .size = font_size, .mono = true }) + 4;
     const list = ui.virtualList(c, "draft-diff-list", inline_rows.len, line_height, @max(line_height, height));
     defer list.end();
@@ -71,6 +80,16 @@ pub fn draw(c: *ui.Context, old: []const []const u8, text: []const u8, prefs: *c
         if (split or pair.new == null or pair.removed) cell(c, pair.old, pair.new, pair.changed, true, words, font_size);
         if (split or (pair.new != null and !pair.removed)) cell(c, pair.new, pair.old, pair.changed, false, words, font_size);
     }
+}
+
+fn changedRows(aligned: []Pair) []Pair {
+    var count: usize = 0;
+    for (aligned) |pair| {
+        if (!pair.changed) continue;
+        aligned[count] = pair;
+        count += 1;
+    }
+    return aligned[0..count];
 }
 
 fn unified(a: std.mem.Allocator, aligned: []const Pair) []const Pair {
@@ -136,14 +155,17 @@ test "comparison aligns an insertion and highlights complete UTF-8 characters" {
             defer pane.end();
             const region = ui.div(c).w(0).grow(1);
             defer region.end();
-            const prefs: E.Settings = .{};
-            @import("editor_diff.zig").draw(c, &.{"old"}, "replacement", &prefs, null, 80, 14);
+            var prefs: E.Settings = .{};
+            prefs.global[@backingInt(E.Id.git_file_diff_show_full_file)] = .{ .flag = false };
+            prefs.global[@backingInt(E.Id.diff_view_style)] = .{ .choice = @backingInt(Style.unified) };
+            @import("editor_diff.zig").draw(c, &.{ "old", "unchanged draft line" }, "replacement\nunchanged draft line", &prefs, null, 80, 14);
         }
     };
     var fixture: Fixture = .{};
     var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 500, .h = 160 } });
     defer tester.deinit();
     tester.frame(ui.View.init(&fixture, Fixture.draw));
+    try tester.expectText("unchanged draft line");
     const line = try tester.node("replacement");
     try t.expect(line.rect.w >= tester.ctx.text.width("replacement", line.content.text.style));
 }

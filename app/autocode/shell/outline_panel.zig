@@ -70,7 +70,7 @@ const Style = struct {
             .guides = prefs.choice(P.ShowIndentGuides, .outline_panel_indent_guides_show, null) == .always,
             .file_icons = prefs.flag(.outline_panel_file_icons, null),
             .folder_indicator = prefs.choice(P.FolderIndicator, .outline_panel_folder_indicator, null),
-            .git = prefs.flag(.outline_panel_git_status, null),
+            .git = prefs.flag(.outline_panel_git_status, null) and prefs.flag(.git_enable_status, null) and !prefs.flag(.git_disable_git, null),
         };
     }
 

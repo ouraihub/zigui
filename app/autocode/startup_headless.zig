@@ -58,7 +58,7 @@ pub fn run(
                 !app.shell.settings_menu.keymap_open) return error.KeymapEditorMissing;
             return;
         },
-        .terminal_settings, .general_settings, .appearance_settings, .editor_settings, .languages_tools_settings, .search_files_settings, .window_layout_settings, .panels_settings, .debugger_settings => |page| {
+        .terminal_settings, .general_settings, .appearance_settings, .editor_settings, .languages_tools_settings, .search_files_settings, .window_layout_settings, .panels_settings, .debugger_settings, .version_control_settings => |page| {
             const terminal = page == .terminal_settings;
             const appearance = page == .appearance_settings;
             const editor = page == .editor_settings;
@@ -67,7 +67,8 @@ pub fn run(
             const window_layout = page == .window_layout_settings;
             const panels = page == .panels_settings;
             const debugger = page == .debugger_settings;
-            app.shell.preferences.show(if (terminal) .terminal else if (appearance) .appearance else if (editor) .editor else if (languages) .languages_tools else if (search_files) .search_files else if (window_layout) .window_layout else if (panels) .panels else if (debugger) .debugger else .general);
+            const version_control = page == .version_control_settings;
+            app.shell.preferences.show(if (terminal) .terminal else if (appearance) .appearance else if (editor) .editor else if (languages) .languages_tools else if (search_files) .search_files else if (window_layout) .window_layout else if (panels) .panels else if (debugger) .debugger else if (version_control) .version_control else .general);
             try settings_window.open(app, false, .{ .w = 900, .h = 743 });
             if ((terminal or appearance) and app.shell.preferences.terminal_families.len == 0)
                 return error.TerminalFontCatalogMissing;
@@ -75,7 +76,7 @@ pub fn run(
             // Windows can limit HWND height to the monitor; use the same native text
             // system and view in an offscreen viewport for the full scrolling page.
             var capture = try ui.Tester.initWith(app.allocator, settings.ctx.text, .{
-                .size = .{ .w = 900, .h = if (editor) 16000 else if (languages) 3950 else if (appearance) 3700 else if (terminal) 2580 else if (search_files) 1720 else if (window_layout) 4900 else if (panels) 7700 else if (debugger) 743 else 1620 },
+                .size = .{ .w = 900, .h = if (editor) 16000 else if (languages) 3950 else if (appearance) 3700 else if (terminal) 2580 else if (search_files) 1720 else if (window_layout) 4900 else if (panels) 7700 else if (debugger) 743 else if (version_control) 2700 else 1620 },
                 .theme = settings.ctx.theme,
             });
             defer capture.deinit();
@@ -100,6 +101,9 @@ pub fn run(
                 break :blk if (zh) title.zh else title.en;
             } else if (debugger) blk: {
                 const title = @import("autocode_settings_contract").editor.field(.debugger_format_dap_log_messages).title;
+                break :blk if (zh) title.zh else title.en;
+            } else if (version_control) blk: {
+                const title = @import("autocode_settings_contract").editor.field(.git_show_stage_restore_buttons).title;
                 break :blk if (zh) title.zh else title.en;
             } else (if (zh) "自动更新" else "Auto Update");
             const control = try capture.find(last);

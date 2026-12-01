@@ -149,7 +149,7 @@ fn drawItem(app: *Shell, c: *ui.Context, path: []const u8, item: ?*const docs.It
         if (prefs.flag(.tabs_file_icons, null)) app.workspace.icons.file(c, label);
         var color = if (item != null and item.?.preview) th.muted else th.text;
         if (item) |entry| {
-            if (prefs.flag(.tabs_git_status, null)) if (entry.git) |git| {
+            if (prefs.flag(.tabs_git_status, null) and prefs.flag(.git_enable_status, null) and !prefs.flag(.git_disable_git, null)) if (entry.git) |git| {
                 color = switch (git) {
                     .added => .hex(0x41a467),
                     .modified => th.accent,

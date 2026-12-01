@@ -36,16 +36,17 @@ pub fn drawItems(s: *Shell, c: *ui.Context, height: f32, blocked: bool) ?menu.Co
                 .disabled = blocked or s.workspace.status != .ready,
             }).clicked) return .go_to_file;
         };
-        if (prefs.flag(.title_bar_show_branch_name, null))
-            ui.text(c, branch, .{ .size = font, .truncate = true });
+        if (prefs.flag(.title_bar_show_branch_name, null)) {
+            if (ui.button(c, branch, .{ .key = "title-git-branches", .accessible_name = tr(s.locale, "Local Branches", "本地分支"), .height = height - 2, .variant = .ghost, .truncate = true, .disabled = blocked or (s.security.mode != .trusted and s.security.mode != .blanket) }).clicked) s.git_history.show(.branches);
+        }
         if (prefs.flag(.title_bar_show_branch_status_icon, null)) {
-            const marks = if (s.active_tab == .workspace and !s.workspace.masked and !s.workspace.edit_private)
+            const marks = if (prefs.flag(.git_enable_status, null) and s.active_tab == .workspace and !s.workspace.masked and !s.workspace.edit_private)
                 s.workspace.git_markers
             else
                 null;
             const changed = if (marks) |items| items.len != 0 else false;
             ui.icon(c, if (changed) .pencil else .split_pane, if (changed)
-                tr(s.locale, "Active file differs from Git HEAD", "当前文件与 Git HEAD 不同")
+                tr(s.locale, "Active file has Git changes", "当前文件有 Git 更改")
             else
                 tr(s.locale, "Git branch", "Git 分支"));
         }

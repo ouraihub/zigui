@@ -3,13 +3,16 @@ const std = @import("std");
 const ui = @import("zigui_ui");
 const Locale = @import("autocode_i18n").Locale;
 const E = @import("autocode_settings_contract").editor;
-const Result = @import("autocode_project_contract").GitPanelResult;
+const project = @import("autocode_project_contract");
+const Result = project.GitPanelResult;
 const tr = @import("settings_content.zig").localized;
 
 pub const Request = union(enum) {
     init: []const u8,
     stage: []const u8,
     unstage: []const u8,
+    stage_all,
+    unstage_all,
     commit: struct {
         title: []const u8,
         name: []const u8,
@@ -35,49 +38,62 @@ pub const State = struct {
 
     pub fn reset(self: *State) void {
         self.clearFields();
+        if (self.title) |*value| value.deinit();
         self.* = .{};
     }
 
     fn clearFields(self: *State) void {
-        if (self.title) |*buffer| buffer.deinit();
-        if (self.name) |*buffer| buffer.deinit();
-        if (self.email) |*buffer| buffer.deinit();
-        self.title = null;
+        if (self.name) |*value| value.deinit();
+        if (self.email) |*value| value.deinit();
         self.name = null;
         self.email = null;
     }
 
-    pub fn drawBar(self: *State, c: *ui.Context, locale: Locale, result: *const Result, trusted: bool) f32 {
-        const row_h = @max(c.text.lineHeight(.{ .size = c.theme.font_size }), c.theme.controls.icon_size) + 2 * c.theme.controls.inset;
-        var used: f32 = 0;
-        if (self.notice) |notice| {
-            const status = ui.div(c).h(row_h).wFull().justifyCenter().clip().shrink(0);
-            ui.text(c, noticeText(locale, notice), .{ .truncate = true });
-            status.end();
-            used += row_h + c.theme.controls.inset;
+    pub fn drawNotice(self: *const State, c: *ui.Context, locale: Locale, row_h: f32) f32 {
+        const notice = self.notice orelse return 0;
+        const status = ui.div(c).h(row_h).wFull().justifyCenter().clip().shrink(0);
+        defer status.end();
+        ui.text(c, noticeText(locale, notice), .{ .truncate = true });
+        return row_h + c.theme.controls.inset;
+    }
+
+    pub fn beginInit(self: *State) void {
+        self.commit_review = null;
+        self.review = true;
+    }
+
+    pub fn drawComposer(self: *State, c: *ui.Context, locale: Locale, prefs: *const E.Settings, snapshot: ?*const Result.Snapshot, trusted: bool, row_h: f32, editor_h: f32) void {
+        if (trusted and editor_h > 0) {
+            const message = tr(locale, "Enter commit message", "输入提交消息");
+            _ = ui.textField(c, message, buffer(c, &self.title, 4096), .{
+                .key = "git-commit-message",
+                .placeholder = message,
+                .viewport_height = editor_h,
+                .padding = c.theme.controls.button_pad_y,
+                .wrap = true,
+            });
         }
-        if (!trusted) return used;
-        switch (result.*) {
-            .not_repository => if (ui.button(c, tr(locale, "Initialize Repository…", "初始化仓库…"), .{ .height = row_h, .truncate = true }).clicked) {
-                self.commit_review = null;
-                self.review = true;
-            },
-            .ready => |snapshot| {
-                var staged: usize = 0;
-                var conflict = false;
-                for (snapshot.changes) |change| {
-                    if (change.staged != null) staged += 1;
-                    conflict = conflict or change.staged == .conflict;
-                }
-                const ready = staged != 0 and !conflict and !snapshot.limited and snapshot.index_digest != null and snapshot.head_digest != null;
-                if (ui.button(c, tr(locale, "Review Commit…", "审核提交…"), .{ .disabled = !ready, .height = row_h, .truncate = true }).clicked) {
-                    self.commit_review = .{ .digest = snapshot.index_digest.?, .head = snapshot.head_oid, .head_digest = snapshot.head_digest.?, .files = staged };
-                    self.review = true;
-                }
-            },
-            else => return used,
+        const footer = ui.div(c).row().wFull().h(row_h).itemsCenter().justifyEnd().shrink(0);
+        defer footer.end();
+        var staged: usize = 0;
+        var conflict = false;
+        if (snapshot) |current| for (current.changes) |change| {
+            if (change.staged != null) staged += 1;
+            conflict = conflict or change.staged == .conflict;
+        };
+        const ready = trusted and snapshot != null and staged != 0 and !conflict and !snapshot.?.limited and
+            snapshot.?.index_digest != null and snapshot.?.head_digest != null;
+        const title = if (self.title) |*value| subject(trimmed(value.text())) else "";
+        if (titleTooLong(title, @intFromFloat(prefs.number(.git_panel_commit_title_max_length, null)))) {
+            const warning = ui.div(c).w(0).grow(1).clip();
+            ui.text(c, tr(locale, "Title too long", "标题过长"), .{ .color = c.theme.accent, .truncate = true });
+            warning.end();
         }
-        return used + row_h + c.theme.controls.inset;
+        if (ui.button(c, tr(locale, "Review Commit…", "审核提交…"), .{ .disabled = !ready, .height = row_h, .truncate = true }).clicked) {
+            const current = snapshot.?;
+            self.commit_review = .{ .digest = current.index_digest.?, .head = current.head_oid, .head_digest = current.head_digest.?, .files = staged };
+            self.review = true;
+        }
     }
 
     pub fn drawRow(self: *State, c: *ui.Context, locale: Locale, path: []const u8, staged: bool, worktree: bool, height: f32) void {
@@ -134,7 +150,10 @@ pub const State = struct {
                     row.end();
                 }
                 list.end();
-                const title_value = field(c, &self.title, "git-title", tr(locale, "Commit Title", "提交标题"), 4096);
+                const label = tr(locale, "Commit Message", "提交消息");
+                const message = buffer(c, &self.title, 4096);
+                _ = ui.textField(c, label, message, .{ .key = "git-title", .placeholder = label, .rows = 3, .wrap = true });
+                const title_value = subject(trimmed(message.text()));
                 const limit: usize = @intFromFloat(prefs.number(.git_panel_commit_title_max_length, null));
                 if (titleTooLong(title_value, limit)) ui.text(c, tr(locale, "Commit title exceeds the configured length.", "提交标题超过设定的长度。"), .{ .wrap = true, .color = c.theme.accent });
                 const name = field(c, &self.name, "git-name", tr(locale, "Author Name", "作者姓名"), 256);
@@ -172,14 +191,23 @@ fn titleTooLong(title: []const u8, limit: usize) bool {
     return limit != 0 and (std.unicode.utf8CountCodepoints(title) catch title.len) > limit;
 }
 
-fn field(c: *ui.Context, slot: *?ui.EditBuffer, key: []const u8, label: []const u8, max: usize) []const u8 {
+fn subject(message: []const u8) []const u8 {
+    return message[0 .. std.mem.indexOfScalar(u8, message, '\n') orelse message.len];
+}
+
+fn buffer(c: *ui.Context, slot: *?ui.EditBuffer, max: usize) *ui.EditBuffer {
     if (slot.* == null) {
         slot.* = ui.EditBuffer.init(c.gpa);
         slot.*.?.max_bytes = max;
         slot.*.?.reject_nul = true;
     }
-    _ = ui.textField(c, label, &slot.*.?, .{ .key = key, .placeholder = label });
-    return trimmed(slot.*.?.text());
+    return &slot.*.?;
+}
+
+fn field(c: *ui.Context, slot: *?ui.EditBuffer, key: []const u8, label: []const u8, max: usize) []const u8 {
+    const value = buffer(c, slot, max);
+    _ = ui.textField(c, label, value, .{ .key = key, .placeholder = label });
+    return trimmed(value.text());
 }
 
 fn noticeText(locale: Locale, notice: Notice) []const u8 {
