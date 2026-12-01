@@ -16,6 +16,7 @@ pub const Icon = enum {
     chevron_right,
     chevron_down,
     arrow_up,
+    arrow_down,
     menu,
     chevron_left,
     split_pane,
@@ -277,6 +278,14 @@ pub fn iconColorSized(c: *Context, kind: Icon, name: ?[]const u8, ink: types.Col
                 .{ .x = size * 0.75, .y = size * 0.46 },
             }, stroke);
             cv.line(.{ .x = size * 0.5, .y = size * 0.25 }, .{ .x = size * 0.5, .y = size * 0.78 }, stroke);
+        },
+        .arrow_down => {
+            cv.polyline(&.{
+                .{ .x = size * 0.25, .y = size * 0.54 },
+                .{ .x = size * 0.5, .y = size * 0.77 },
+                .{ .x = size * 0.75, .y = size * 0.54 },
+            }, stroke);
+            cv.line(.{ .x = size * 0.5, .y = size * 0.22 }, .{ .x = size * 0.5, .y = size * 0.75 }, stroke);
         },
         .chevron_left => cv.polyline(&.{
             .{ .x = size * 0.62, .y = size * 0.25 },

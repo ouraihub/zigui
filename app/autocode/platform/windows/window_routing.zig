@@ -209,6 +209,9 @@ fn trusted(pid: u32) bool {
         std.mem.eql(u16, our_image[0..our_len], their_image[0..their_len]);
 }
 
+/// Same user, session, elevation, integrity and executable image as this process.
+pub const sameProcessImage = trusted;
+
 fn sameToken(ours: Handle, theirs: Handle) bool {
     // TokenUser and TokenIntegrityLevel contain a SID_AND_ATTRIBUTES followed by the SID.
     var a: SidBuffer = undefined;

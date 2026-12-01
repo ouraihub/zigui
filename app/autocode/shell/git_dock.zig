@@ -53,7 +53,7 @@ pub fn draw(s: *Shell, c: *ui.Context, height: f32) void {
     }
     const result = if (s.git_panel) |*value| value else null;
     const snapshot = if (result != null and result.?.* == .ready) &result.?.ready else null;
-    const notice_h = s.git_actions.drawNotice(c, locale, row_h);
+    const notice_h = s.git_actions.drawNotice(c, locale, row_h) + s.git_remote.drawNotice(c, locale, row_h);
     drawToolbar(s, c, snapshot, trusted, row_h);
     const tip = if (history) |data| history_view.headCommit(data) else null;
     const show_composer = trusted and snapshot != null and snapshot.?.comparison == .head and available - notice_h >= 3 * (row_h + m.inset);
@@ -84,6 +84,7 @@ pub fn draw(s: *Shell, c: *ui.Context, height: f32) void {
             if (ui.button(c, label, .{ .key = "git-local-branches", .accessible_name = tr(locale, "Local Branches", "本地分支"), .variant = .ghost, .disabled = !trusted, .truncate = true }).clicked) s.git_history.show(.branches);
         } else ui.text(c, tr(locale, "No branch", "无分支"), .{ .color = c.theme.muted, .truncate = true });
         name.end();
+        s.git_remote.drawButtons(c, locale, trusted, row_h);
         if (ui.iconButton(c, "git-refresh-local", tr(locale, "Refresh local Git data", "刷新本地 Git 数据"), .refresh, .{ .size = row_h }).clicked) s.git_dock.refresh_requested = true;
     }
     if (show_composer) {

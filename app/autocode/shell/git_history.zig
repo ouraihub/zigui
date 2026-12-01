@@ -309,6 +309,7 @@ test {
     _ = @import("git_history_inline.zig");
     _ = @import("git_history_list.zig");
     _ = @import("git_commit_diff.zig");
+    _ = @import("git_remote.zig");
 }
 
 test "Git branch picker reveals the graph without changing the current branch" {

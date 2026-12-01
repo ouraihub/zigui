@@ -35,6 +35,7 @@ pub const SearchSeed = contract.SearchSeed;
 pub const max_search_query = contract.max_search_query;
 pub const git = @import("git.zig");
 pub const git_history = @import("git_history.zig");
+pub const git_remote_config = @import("git_remote_config.zig");
 pub const git_write = @import("git_write.zig");
 pub const editor_file = @import("editor_file.zig");
 pub const privatePath = @import("privacy.zig").private;

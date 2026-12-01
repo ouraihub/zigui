@@ -23,6 +23,7 @@ pub const FileIconsProvider = @import("workspace.zig").FileIconsProvider;
 pub const Conversation = @import("conversation.zig").Conversation;
 pub const TerminalPane = @import("terminal_pane.zig").TerminalPane;
 pub const Debugger = @import("debugger_view.zig").State;
+pub const GitRemote = @import("git_remote.zig").State;
 /// A zero-based source position for a requested file preview.
 pub const PreviewPosition = document_nav.Position;
 pub const finderIncludesIgnored = nav.finderIncludesIgnored;
@@ -85,6 +86,7 @@ pub const Shell = struct {
     git_diff: @import("git_diff.zig").State = .{},
     git_actions: @import("git_actions.zig").State = .{},
     git_dock: @import("git_dock.zig").State = .{},
+    git_remote: @import("git_remote.zig").State = .{},
     git_history: @import("git_history.zig").State = .{},
     git_history_data: ?@import("autocode_project_contract").GitHistory = null,
     git_history_list: @import("git_history_list.zig").State = .{},
@@ -195,6 +197,7 @@ pub const Shell = struct {
         if (s.git_panel) |*result| result.deinit();
         if (s.git_history_data) |*result| result.deinit();
         s.git_history_list.deinit();
+        s.git_remote.deinit();
         s.git_actions.reset();
         s.document_nav.deinit();
         s.debugger.deinit();
@@ -305,6 +308,7 @@ pub const Shell = struct {
             s.git_history_list.open = null;
         }
         @import("git_commit_diff.zig").draw(&s.git_history_list, c, s.locale, &s.workspace.editor_settings);
+        s.git_remote.drawDialogs(c, s.locale, s.security.mode == .trusted or s.security.mode == .blanket);
         s.git_history.draw(c, s.locale, &s.workspace.editor_settings, if (s.git_history_data) |*result| result else null, s.workspace.currentBlame(), null);
         if (!s.preferences.detached or s.security.prompt.kind != .blanket)
             s.security.prompt.draw(c, s.locale);

@@ -1,6 +1,8 @@
 //! Project tree and search data shared by the backend and the shell.
 const std = @import("std");
 
+pub const git_remote = @import("git_remote.zig");
+
 pub const Kind = enum { directory, file };
 
 /// A line changed relative to the Git baseline.

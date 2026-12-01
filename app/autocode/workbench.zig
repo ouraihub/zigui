@@ -44,6 +44,7 @@ pub const Workbench = struct {
     workspace_trust: trust.State = .{},
     editor: editor.State = .{},
     debugger: @import("platform/windows/debugger.zig").Host = .{},
+    git_remote: @import("git_remote_host.zig").State = .{},
     window_routing: ?*@import("platform/windows/window_routing.zig").Listener = null,
     close_approved: bool = false,
     updates: ?update_check.Checker = null,
@@ -106,6 +107,7 @@ pub const Workbench = struct {
         self.agent.deinit();
         self.agent.closeCatalog();
         self.debugger.stop(self);
+        self.git_remote.deinit(self);
         locations.close(self);
         trust.deinit(self);
         editor.release(self);
@@ -349,6 +351,7 @@ pub const Workbench = struct {
         search_host.handle(self);
         file_scan.handle(self);
         @import("git_actions_host.zig").handle(self);
+        self.git_remote.handle(self);
         const refresh_git = self.shell.git_dock.refresh_requested;
         self.shell.git_dock.refresh_requested = false;
         if (refresh_git) self.git_history_request.invalidate(self);

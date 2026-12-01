@@ -37,6 +37,10 @@ test {
 
 pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
+    // git runs this executable as GIT_ASKPASS / SSH_ASKPASS; answer and exit before any startup work.
+    if (init.environ_map.get(@import("platform/windows/git_askpass.zig").env_name)) |pipe| {
+        if (args.len >= 2) std.process.exit(@import("platform/windows/git_askpass.zig").helper(pipe, args[1..]));
+    }
     const options = try Options.parse(args);
     const smoke = options.smoke or options.capture != null;
     const io = init.io;
