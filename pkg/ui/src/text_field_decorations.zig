@@ -14,12 +14,15 @@ pub const Options = struct {
     tab_size: u8 = 4,
     annotations: []const @This().Annotation = &.{},
     inlay_background: bool = false,
+    diagnostic_padding: f32 = 0,
+    diagnostic_min_column: f32 = 0,
     document_colors: enum { none, inlay, border, background } = .none,
 };
 pub const Annotation = struct {
     range: @import("edit_buffer.zig").Range,
     text: []const u8 = "",
     color: ?[4]f32 = null,
+    diagnostic_color: ?types.Color = null,
 };
 
 pub const Indent = struct {
@@ -166,7 +169,12 @@ pub fn paintAnnotations(cv: *Canvas, m: visual.Metrics, line: []const u8, row: R
     if (opts.annotations.len == 0) return;
     const stroke = cv.c.theme.controls.stroke;
     var label_x: ?f32 = null;
+    var diagnostic: ?Annotation = null;
     for (opts.annotations) |ann| {
+        if (ann.diagnostic_color != null) {
+            if (ann.range.start == row.range.end) diagnostic = ann;
+            continue;
+        }
         if (ann.color) |value| {
             if (ann.range.end <= row.range.start or ann.range.start >= row.range.end) continue;
             const color = annotationColor(value);
@@ -192,5 +200,12 @@ pub fn paintAnnotations(cv: *Canvas, m: visual.Metrics, line: []const u8, row: R
         if (opts.inlay_background) cv.rect(.{ .x = x, .y = row.y + 1, .w = width, .h = @max(0, row.height - 2) }, cv.c.theme.surface_pressed, 2);
         cv.text(.{ .x = x + 2, .y = row.y }, ann.text, m.style, cv.c.theme.muted);
         label_x = x + width + 4;
+    }
+    if (diagnostic) |ann| {
+        const line_end = m.width(line, false) - row.x;
+        const padded_end = line_end + opts.diagnostic_padding * m.width("m", false);
+        const min_start = opts.diagnostic_min_column * m.width(" ", false) - row.x;
+        const x = @max(label_x orelse line_end, padded_end, min_start);
+        if (x < row.width) cv.text(.{ .x = x, .y = row.y + (row.height - m.text.lineHeight(m.style)) / 2 }, ann.text, m.style, ann.diagnostic_color.?);
     }
 }

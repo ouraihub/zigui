@@ -2,11 +2,18 @@
 //! Language-scoped fields read a per-language override, then the global value, then the default.
 const std = @import("std");
 const data = @import("editor_settings_data.zig");
+pub const language_tools = @import("language_tools_data.zig");
+const base_ids = @typeInfo(data.Id).@"enum".field_names;
+const id_names = base_ids[0..base_ids.len].* ++ language_tools.ids;
 
-pub const Id = data.Id;
+pub const Id = @Enum(u8, .exhaustive, &id_names, &std.simd.iota(u8, id_names.len));
 pub const groups = data.groups;
-pub const fields = data.fields;
+pub const fields = data.fields ++ language_tools.fields;
 pub const count = fields.len;
+comptime {
+    if (base_ids.len != data.fields.len or language_tools.ids.len != language_tools.fields.len)
+        @compileError("editor settings IDs and fields must stay in sync");
+}
 
 pub const Autosave = data.Autosave;
 pub const ScrollBeyondLastLine = data.ScrollBeyondLastLine;
@@ -32,13 +39,24 @@ pub const CodeLens = data.CodeLens;
 pub const DocumentColors = data.DocumentColors;
 pub const ImageUnit = data.ImageUnit;
 pub const DoubleClick = data.DoubleClick;
+pub const LspInsertMode = language_tools.LspInsertMode;
+pub const DiagnosticSeverity = language_tools.DiagnosticSeverity;
 
 pub const Title = struct { en: []const u8, zh: []const u8 };
 pub const Choice = struct { json: []const u8, title: Title };
 pub const Number = struct { min: f32, max: f32, step: f32, integer: bool };
 /// `json` fields are edited in settings.json only, as in the reference.
 pub const Kind = union(enum) { toggle, choice: []const Choice, number: Number, json };
-pub const Value = union(enum) { flag: bool, choice: u8, number: f32, glyph: []const u8, columns: []const u16 };
+pub const Association = struct { language: []const u8, patterns: []const []const u8 };
+pub const Value = union(enum) {
+    flag: bool,
+    choice: u8,
+    number: f32,
+    glyph: []const u8,
+    columns: []const u16,
+    names: []const []const u8,
+    associations: []const Association,
+};
 pub const Scope = enum { global, language };
 /// Shown only while the parent choice field has this value (variant payloads).
 pub const When = struct { id: Id, choice: u8 };
@@ -64,29 +82,32 @@ pub fn field(id: Id) *const Field {
 /// Settings with a native runtime in this build. The page shows the others as not yet
 /// supported (still editable in settings.json) instead of implying they take effect.
 pub const available: std.EnumSet(Id) = .initMany(&.{
-    .tab_size,                         .hard_tabs,                          .auto_indent,                         .auto_indent_on_paste,
-    .soft_wrap,                        .preferred_line_length,              .show_wrap_guides,                    .autosave,
-    .autosave_delay,                   .remove_trailing_whitespace_on_save, .ensure_final_newline_on_save,        .line_ending,
-    .use_autoclose,                    .use_auto_surround,                  .always_treat_brackets_as_autoclosed, .extend_comment_on_newline,
-    .middle_click_paste,               .gutter_line_numbers,                .relative_line_numbers,               .gutter_min_line_number_digits,
-    .scrollbar_show,                   .scrollbar_axes_horizontal,          .scrollbar_axes_vertical,             .scrollbar_cursors,
-    .scrollbar_selected_text,          .scrollbar_diagnostics,              .scroll_beyond_last_line,             .vertical_scroll_margin,
-    .horizontal_scroll_margin,         .scroll_sensitivity,                 .fast_scroll_sensitivity,             .autoscroll_on_clicks,
-    .mouse_wheel_zoom,                 .indent_guides_enabled,              .indent_guides_line_width,            .indent_guides_active_line_width,
-    .indent_guides_coloring,           .indent_guides_background_coloring,  .show_whitespaces,                    .colorize_brackets,
-    .markdown_limit_width,             .markdown_max_width,                 .hover_popover_enabled,               .hover_popover_delay,
-    .hover_popover_sticky,             .hover_popover_hiding_delay,         .auto_signature_help,                 .show_signature_help_after_edits,
-    .show_completions_on_input,        .completions_words,                  .completions_words_min_length,        .show_completion_documentation,
-    .format_on_save,                   .toolbar_code_actions,               .inlay_hints_enabled,                 .inlay_hints_show_type_hints,
-    .inlay_hints_show_parameter_hints, .inlay_hints_show_other_hints,       .inlay_hints_show_background,         .inlay_hints_edit_debounce_ms,
-    .inlay_hints_scroll_debounce_ms,   .lsp_document_colors,                .code_lens,                           .drag_and_drop_selection_enabled,
-    .drag_and_drop_selection_delay,    .gutter_bookmarks,                   .gutter_folds,                        .sticky_scroll_enabled,
-    .minimap_show,                     .minimap_display_in,                 .minimap_thumb,                       .minimap_thumb_border,
-    .minimap_current_line_highlight,   .minimap_max_width_columns,          .toolbar_breadcrumbs,                 .toolbar_quick_actions,
-    .toolbar_selections_menu,          .diff_view_style,                    .minimum_split_diff_width,            .word_diff_enabled,
-    .image_viewer_unit,                .open_markdown_in_preview,           .excerpt_context_lines,               .expand_excerpt_lines,
-    .completion_menu_scrollbar,        .completion_detail_alignment,        .completion_menu_item_kind,           .wrap_guides,
-    .whitespace_map_space,             .whitespace_map_tab,                 .double_click_in_multibuffer,
+    .tab_size,                              .hard_tabs,                          .auto_indent,                         .auto_indent_on_paste,
+    .soft_wrap,                             .preferred_line_length,              .show_wrap_guides,                    .autosave,
+    .autosave_delay,                        .remove_trailing_whitespace_on_save, .ensure_final_newline_on_save,        .line_ending,
+    .use_autoclose,                         .use_auto_surround,                  .always_treat_brackets_as_autoclosed, .extend_comment_on_newline,
+    .middle_click_paste,                    .gutter_line_numbers,                .relative_line_numbers,               .gutter_min_line_number_digits,
+    .scrollbar_show,                        .scrollbar_axes_horizontal,          .scrollbar_axes_vertical,             .scrollbar_cursors,
+    .scrollbar_selected_text,               .scrollbar_diagnostics,              .scroll_beyond_last_line,             .vertical_scroll_margin,
+    .horizontal_scroll_margin,              .scroll_sensitivity,                 .fast_scroll_sensitivity,             .autoscroll_on_clicks,
+    .mouse_wheel_zoom,                      .indent_guides_enabled,              .indent_guides_line_width,            .indent_guides_active_line_width,
+    .indent_guides_coloring,                .indent_guides_background_coloring,  .show_whitespaces,                    .colorize_brackets,
+    .markdown_limit_width,                  .markdown_max_width,                 .hover_popover_enabled,               .hover_popover_delay,
+    .hover_popover_sticky,                  .hover_popover_hiding_delay,         .auto_signature_help,                 .show_signature_help_after_edits,
+    .show_completions_on_input,             .completions_words,                  .completions_words_min_length,        .show_completion_documentation,
+    .format_on_save,                        .toolbar_code_actions,               .inlay_hints_enabled,                 .inlay_hints_show_type_hints,
+    .inlay_hints_show_parameter_hints,      .inlay_hints_show_other_hints,       .inlay_hints_show_background,         .inlay_hints_edit_debounce_ms,
+    .inlay_hints_scroll_debounce_ms,        .lsp_document_colors,                .code_lens,                           .drag_and_drop_selection_enabled,
+    .drag_and_drop_selection_delay,         .gutter_bookmarks,                   .gutter_folds,                        .sticky_scroll_enabled,
+    .minimap_show,                          .minimap_display_in,                 .minimap_thumb,                       .minimap_thumb_border,
+    .minimap_current_line_highlight,        .minimap_max_width_columns,          .toolbar_breadcrumbs,                 .toolbar_quick_actions,
+    .toolbar_selections_menu,               .diff_view_style,                    .minimum_split_diff_width,            .word_diff_enabled,
+    .image_viewer_unit,                     .open_markdown_in_preview,           .excerpt_context_lines,               .expand_excerpt_lines,
+    .completion_menu_scrollbar,             .completion_detail_alignment,        .completion_menu_item_kind,           .wrap_guides,
+    .whitespace_map_space,                  .whitespace_map_tab,                 .double_click_in_multibuffer,         .enable_language_server,
+    .language_servers,                      .file_type_associations,             .completions_lsp,                     .completions_lsp_fetch_timeout_ms,
+    .completions_lsp_insert_mode,           .diagnostics_max_severity,           .diagnostics_include_warnings,        .diagnostics_inline_enabled,
+    .diagnostics_inline_update_debounce_ms, .diagnostics_inline_padding,         .diagnostics_inline_min_column,
 });
 
 /// A null value clears the setting at its scope so it inherits again.

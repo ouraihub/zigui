@@ -316,8 +316,8 @@ pub const Workbench = struct {
 
     fn languageContext(self: *Workbench) lsp.Controller.Context {
         const space = &self.shell.workspace;
-        const private = if (self.selected) |path| editor.protected(self, path) else false;
-        const draft = if (!private and !space.edit_private and !space.edit_read_only) space.edit else null;
+        const private = space.edit_private;
+        const draft = if (!private and !space.edit_read_only) space.edit else null;
         const stamp: @TypeOf(self.language_edit) = if (draft) |edit|
             .{ .generation = space.edit_generation, .revision = edit.revision }
         else
@@ -341,6 +341,8 @@ pub const Workbench = struct {
                 null,
             .generation = self.document_generation.value,
             .revision = if (draft) |edit| edit.revision else null,
+            .diagnostics_max_severity = self.config.editor.choice(settings.editor.DiagnosticSeverity, .diagnostics_max_severity, null),
+            .diagnostics_include_warnings = self.config.editor.flag(.diagnostics_include_warnings, null),
         };
     }
 
@@ -520,7 +522,7 @@ pub const Workbench = struct {
         const bytes = withoutBom(self.bytes orelse return);
         const path = self.selected orelse return;
         if (editor.protected(self, path)) return;
-        const entry = self.config.languages.match(path) orelse return;
+        const entry = self.config.matchLanguage(path) orelse return;
         space.language_name = entry.definition.name;
         const query = entry.query orelse return;
         const spans = query.highlight(self.allocator, self.io, bytes) catch {

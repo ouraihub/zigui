@@ -139,6 +139,9 @@ test "startup prefers the lexicographically first package for shadowed server de
     const middle = try extensions.package.read(a, io, source.dir);
     const registry = try settings.server_registry.Registry.collect(a, gpa, &.{ zulu, middle, alpha }, false);
     try t.expectEqual(@as(usize, 2), registry.entries.len);
-    try t.expectEqualStrings("middle", registry.match("Zig").?.source_id);
+    try t.expectEqualStrings("middle", registry.resolve(.{}, "Zig", &.{"..."}).?.definition.source_id);
+    try t.expectEqualStrings("alpha", registry.resolve(.{}, "Zig", &.{ "...", "!other" }).?.definition.source_id);
+    try t.expectEqualStrings("alpha", registry.resolve(.{}, "Zig", &.{ "zls", "..." }).?.definition.source_id);
+    try t.expect(registry.resolve(.{}, "Zig", &.{"not-declared"}) == null);
     try t.expectEqualStrings("alpha", registry.entries[1].source_id);
 }

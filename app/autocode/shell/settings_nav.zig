@@ -58,6 +58,7 @@ pub const Content = enum {
     base_keymap,
     /// The whole editor page; a topic index selects one generated group.
     editor,
+    languages_tools,
     agent_chat,
     partners,
     services,
@@ -110,18 +111,7 @@ const categories = std.EnumArray(Section, Category).init(.{
         .{ .title = title("Base Keymap", "基础键位映射"), .content = .base_keymap },
     } },
     .editor = .{ .title = title("Editor", "编辑器"), .content = .editor, .topics = &editor_topics },
-    .languages_tools = .{ .title = title("Languages & Tools", "语言和工具"), .topics = &.{
-        topic("LSP", "LSP"),
-        topic("LSP Completions", "LSP 补全"),
-        topic("Debuggers", "调试器"),
-        topic("Prettier", "Prettier"),
-        topic("File Types", "文件类型"),
-        topic("Diagnostics", "诊断"),
-        topic("Inline Diagnostics", "行内诊断"),
-        topic("LSP Pull Diagnostics", "LSP 拉取诊断"),
-        topic("LSP Highlights", "LSP 高亮"),
-        topic("Languages", "语言"),
-    } },
+    .languages_tools = .{ .title = title("Languages & Tools", "语言和工具"), .content = .languages_tools, .topics = &language_tools_topics },
     .search_files = .{ .title = title("Search & Files", "搜索和文件"), .topics = &.{
         topic("Search", "搜索"),
         topic("File Finder", "文件查找器"),
@@ -203,6 +193,13 @@ const editor_topics = blk: {
     break :blk items;
 };
 
+const E = @import("autocode_settings_contract").editor;
+const language_tools_topics = blk: {
+    var items: [E.language_tools.groups.len]Topic = undefined;
+    for (E.language_tools.groups, &items) |group, *item| item.* = .{ .title = title(group.en, group.zh), .content = .languages_tools };
+    break :blk items;
+};
+
 fn title(en: []const u8, zh: []const u8) Title {
     return .{ .en = en, .zh = zh };
 }
@@ -236,11 +233,21 @@ pub const Entry = struct {
         while (words.next()) |word| {
             if (category.title.matches(word) or category.terms.matches(word)) continue;
             if (child) |item| if (item.title.matches(word) or item.terms.matches(word)) continue;
+            if (self.section == .languages_tools and languageToolFieldMatches(self.topic_index, word)) continue;
             return false;
         }
         return true;
     }
 };
+
+fn languageToolFieldMatches(group: ?usize, word: []const u8) bool {
+    for (E.fields, 0..) |f, i| {
+        if (f.group < E.groups.len and i != @backingInt(E.Id.debuggers)) continue;
+        if (group) |g| if (!E.language_tools.inGroup(@fromBackingInt(@intCast(i)), g)) continue;
+        if (title(f.title.en, f.title.zh).matches(word) or title(f.path, "").matches(word)) return true;
+    }
+    return false;
+}
 
 const entry_count = blk: {
     var count: usize = 0;

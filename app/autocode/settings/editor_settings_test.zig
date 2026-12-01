@@ -53,3 +53,36 @@ test "language overrides inherit the global value and then the reference default
     try t.expectEqual(E.Autosave.off, s.choice(E.Autosave, .autosave, null));
     for (E.fields) |entry| if (entry.when) |when| try t.expect(E.field(when.id).kind == .choice);
 }
+
+test "language tools settings survive JSONC writes and change server and file type resolution" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "settings.json", .data =
+        \\// Retain these manually maintained settings on GUI writes.
+        \\{"file_type_associations":{"Zig":["*.zig.inc","Buildfile"]},
+        \\ "language_servers":["missing","..."], "languages":{"Zig":{"completions":{"lsp":false}}},}
+    });
+    var installed = try settings.Config.changeExtensions(t.allocator, t.io, tmp.dir, .{ .install = .{ .path = "examples/extensions/zig" } });
+    defer installed.deinit();
+    try t.expectEqualStrings("Zig", installed.matchLanguage("sub/hello.ZIG.INC").?.definition.name);
+    try t.expectEqualStrings("Zig", installed.matchLanguage("sub/Buildfile").?.definition.name);
+    try t.expect(installed.matchLanguage("sub/notzig.inc") == null);
+    try t.expectEqualStrings("zls", installed.languageServer("Zig").?.definition.id);
+    try t.expect(!installed.editor.flag(.completions_lsp, "Zig"));
+    try t.expect(installed.editor.flag(.completions_lsp, "Rust"));
+
+    var disabled = try save(&tmp, .{ .id = .enable_language_server, .language = "Zig", .value = .{ .flag = false } });
+    defer disabled.deinit();
+    try t.expect(disabled.languageServer("Zig") == null);
+    var reset = try save(&tmp, .{ .id = .enable_language_server, .language = "Zig", .value = null });
+    defer reset.deinit();
+    try t.expectEqualStrings("zls", reset.languageServer("Zig").?.definition.id);
+
+    const text = try tmp.dir.readFileAlloc(t.io, "settings.json", t.allocator, .limited(4096));
+    defer t.allocator.free(text);
+    try t.expect(std.mem.indexOf(u8, text, "// Retain these manually maintained settings") != null);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "settings.json", .data = "{\"language_servers\":[\"...\",\"!zls\"]}" });
+    var excluded = try settings.Config.load(t.allocator, t.io, tmp.dir);
+    defer excluded.deinit();
+    try t.expect(excluded.languageServer("Zig") == null);
+}

@@ -4,6 +4,7 @@ const base = @import("zigui_base");
 const settings = @import("autocode_settings");
 const View = @import("autocode_language_contract").State;
 const launch = @import("launch.zig");
+const protocol = @import("protocol.zig");
 const grants = @import("grants.zig");
 const uri = @import("uri.zig");
 const lsp = @import("session.zig");
@@ -90,8 +91,10 @@ pub const Controller = struct {
     diagnostics: ?lsp.Update.Diagnostics = null,
     assistance: ?lsp.Update.Assistance = null,
     background: [4]?lsp.Update.Assistance = @splat(null),
-    unnecessary: [@import("protocol.zig").max_diagnostics]View.Range = undefined,
-    diagnostic_lines: [@import("protocol.zig").max_diagnostics]View.Diagnostic = undefined,
+    unnecessary: [protocol.max_diagnostics]View.Range = undefined,
+    diagnostic_lines: [protocol.max_diagnostics]View.Diagnostic = undefined,
+    diagnostic_serial: u64 = 0,
+    diagnostic_policy: DiagnosticPolicy = .{},
     offered: ?*const settings.server_registry.Definition = null,
     synced: ?u64 = null,
 
@@ -135,8 +138,65 @@ pub const Controller = struct {
         view.diagnostics = "";
         view.unnecessary = &.{};
         view.diagnostic_lines = &.{};
+        view.diagnostic_publication = null;
         if (self.diagnostics) |*d| d.arena.deinit();
         self.diagnostics = null;
+    }
+
+    const DiagnosticPolicy = struct {
+        max_severity: settings.editor.DiagnosticSeverity = .all,
+        include_warnings: bool = true,
+
+        fn allows(self: DiagnosticPolicy, severity: @FieldType(View.Diagnostic, "severity")) bool {
+            if (severity == .warning and !self.include_warnings) return false;
+            const minimum: @FieldType(View.Diagnostic, "severity") = switch (self.max_severity) {
+                .off => return false,
+                .@"error" => .@"error",
+                .warning => .warning,
+                .info => .information,
+                .hint => .hint,
+                .all => .unknown,
+            };
+            return @backingInt(severity) >= @backingInt(minimum);
+        }
+    };
+
+    fn projectDiagnostics(self: *Controller, view: *View, items: []const protocol.Diagnostic) void {
+        var count: usize = 0;
+        var unnecessary_count: usize = 0;
+        view.diagnostics = "";
+        for (items) |item| {
+            const severity: @FieldType(View.Diagnostic, "severity") = switch (item.severity) {
+                .@"error" => .@"error",
+                .warning => .warning,
+                .information => .information,
+                .hint => .hint,
+                .unknown => .unknown,
+            };
+            if (!self.diagnostic_policy.allows(severity)) continue;
+            if (view.diagnostics.len == 0) view.diagnostics = item.message;
+            const first_line = item.message[0 .. std.mem.indexOfAny(u8, item.message, "\r\n") orelse item.message.len];
+            self.diagnostic_lines[count] = .{
+                .line = item.range.start.line,
+                .severity = severity,
+                .message = protocol.textPrefix(first_line, 192),
+            };
+            count += 1;
+            if (!item.unnecessary) continue;
+            self.unnecessary[unnecessary_count] = .{
+                .start = .{ .line = item.range.start.line, .character = item.range.start.character },
+                .end = .{ .line = item.range.end.line, .character = item.range.end.character },
+            };
+            unnecessary_count += 1;
+        }
+        const lines = self.diagnostic_lines[0..count];
+        std.mem.sort(View.Diagnostic, lines, {}, struct {
+            fn less(_: void, a: View.Diagnostic, b: View.Diagnostic) bool {
+                return a.line < b.line or (a.line == b.line and @backingInt(a.severity) > @backingInt(b.severity));
+            }
+        }.less);
+        view.diagnostic_lines = lines;
+        view.unnecessary = self.unnecessary[0..unnecessary_count];
     }
 
     fn clearEditorResults(self: *Controller, view: *View) void {
@@ -181,6 +241,8 @@ pub const Controller = struct {
         text: ?[]const u8,
         generation: u64,
         revision: ?u64 = null,
+        diagnostics_max_severity: settings.editor.DiagnosticSeverity = .all,
+        diagnostics_include_warnings: bool = true,
     };
 
     pub fn beforeFrame(self: *Controller, view: *View, ctx: Context, storage: []u8) ?Navigation {
@@ -230,33 +292,20 @@ pub const Controller = struct {
             return null;
         }
         view.status = if (update.status == .ready) .ready else .starting;
-        if (update.diagnostics) |event| if (event.generation == self.synced) {
+        const policy: DiagnosticPolicy = .{ .max_severity = ctx.diagnostics_max_severity, .include_warnings = ctx.diagnostics_include_warnings };
+        const policy_changed = !std.meta.eql(self.diagnostic_policy, policy);
+        self.diagnostic_policy = policy;
+        if (update.diagnostics != null and update.diagnostics.?.generation == self.synced) {
+            const event = update.diagnostics.?;
             self.clearDiagnostics(view);
             self.diagnostics = event;
             update.diagnostics = null;
-            if (event.items.len != 0) view.diagnostics = event.items[0].message;
-            var count: usize = 0;
-            for (event.items, 0..) |item, i| {
-                self.diagnostic_lines[i] = .{
-                    .line = item.range.start.line,
-                    .severity = switch (item.severity) {
-                        .@"error" => .@"error",
-                        .warning => .warning,
-                        .information => .information,
-                        .hint => .hint,
-                        .unknown => .unknown,
-                    },
-                };
-                if (!item.unnecessary) continue;
-                self.unnecessary[count] = .{
-                    .start = .{ .line = item.range.start.line, .character = item.range.start.character },
-                    .end = .{ .line = item.range.end.line, .character = item.range.end.character },
-                };
-                count += 1;
-            }
-            view.unnecessary = self.unnecessary[0..count];
-            view.diagnostic_lines = self.diagnostic_lines[0..event.items.len];
-        };
+            self.diagnostic_serial +%= 1;
+            view.diagnostic_publication = .{ .serial = self.diagnostic_serial, .revision = ctx.revision };
+            self.projectDiagnostics(view, event.items);
+        } else if (policy_changed) {
+            if (self.diagnostics) |event| self.projectDiagnostics(view, event.items);
+        }
         if (update.assistance) |event| if (event.generation == self.synced and
             event.result.request.revision == ctx.revision)
         {
@@ -446,3 +495,26 @@ pub const Controller = struct {
         view.notice = notice;
     }
 };
+
+test "diagnostic presentation filters severity, warnings and unnecessary ranges" {
+    var controller: Controller = .{};
+    var view: View = .{};
+    const point: protocol.Position = .{ .line = 1, .character = 0 };
+    const items = [_]protocol.Diagnostic{
+        .{ .range = .{ .start = point, .end = point }, .severity = .warning, .message = "warning", .unnecessary = true },
+        .{ .range = .{ .start = point, .end = point }, .severity = .@"error", .message = "error\r\nmore details" },
+        .{ .range = .{ .start = point, .end = point }, .severity = .information, .message = "info" },
+    };
+    controller.projectDiagnostics(&view, &items);
+    try std.testing.expectEqualStrings("warning", view.diagnostics);
+    try std.testing.expectEqualStrings("error", view.diagnostic_lines[0].message);
+    try std.testing.expectEqual(@as(usize, 1), view.unnecessary.len);
+    controller.diagnostic_policy = .{ .max_severity = .warning, .include_warnings = false };
+    controller.projectDiagnostics(&view, &items);
+    try std.testing.expectEqualStrings("error\r\nmore details", view.diagnostics);
+    try std.testing.expectEqual(@as(usize, 1), view.diagnostic_lines.len);
+    try std.testing.expectEqual(@as(usize, 0), view.unnecessary.len);
+    controller.diagnostic_policy.max_severity = .off;
+    controller.projectDiagnostics(&view, &items);
+    try std.testing.expectEqual(@as(usize, 0), view.diagnostic_lines.len);
+}

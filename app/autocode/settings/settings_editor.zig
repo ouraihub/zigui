@@ -87,6 +87,16 @@ fn decode(arena: Allocator, comptime id: E.Id, raw: Value) Error!?E.Value {
                     (std.unicode.utf8CountCodepoints(raw.string) catch 0) != 1) return error.InvalidSettings;
                 return .{ .glyph = raw.string };
             },
+            .language_servers => return .{ .names = try decodeNames(arena, raw) },
+            .file_type_associations => {
+                if (raw != .object or raw.object.count() > 256) return error.InvalidSettings;
+                const associations = try arena.alloc(E.Association, raw.object.count());
+                for (associations, raw.object.keys(), raw.object.values()) |*item, language, patterns| {
+                    if (!validName(language)) return error.InvalidSettings;
+                    item.* = .{ .language = language, .patterns = try decodeNames(arena, patterns) };
+                }
+                return .{ .associations = associations };
+            },
             else => return null,
         },
         .toggle => return if (raw == .bool) .{ .flag = raw.bool } else error.InvalidSettings,
@@ -112,6 +122,22 @@ fn decode(arena: Allocator, comptime id: E.Id, raw: Value) Error!?E.Value {
             return error.InvalidSettings;
         },
     }
+}
+
+fn validName(name: []const u8) bool {
+    if (name.len == 0 or name.len > 256 or !std.unicode.utf8ValidateSlice(name)) return false;
+    for (name) |byte| if (byte < 0x20 or byte == 0x7f) return false;
+    return true;
+}
+
+fn decodeNames(arena: Allocator, raw: Value) Error![]const []const u8 {
+    if (raw != .array or raw.array.items.len > 128) return error.InvalidSettings;
+    const out = try arena.alloc([]const u8, raw.array.items.len);
+    for (out, raw.array.items) |*name, cell| {
+        if (cell != .string or !validName(cell.string)) return error.InvalidSettings;
+        name.* = cell.string;
+    }
+    return out;
 }
 
 /// Registry languages plus names that appear only in overrides, sorted for the picker.

@@ -3,6 +3,7 @@ const std = @import("std");
 const extensions = @import("autocode_extensions");
 const language = extensions.language;
 const syntax = language.syntax;
+const Association = @import("autocode_settings_contract").editor.Association;
 const Allocator = std.mem.Allocator;
 
 pub const Error = language.Error || syntax.Error;
@@ -46,6 +47,28 @@ pub const Registry = struct {
         };
     }
 
+    /// User associations win over built-in suffixes. Longest suffix wins among
+    /// associations; the order in settings.json breaks ties.
+    pub fn associate(self: Registry, path: []const u8, associations: []const Association) ?*const Entry {
+        const basename = std.Io.Dir.path.basename(path);
+        var best: ?*const Entry = null;
+        var longest: usize = 0;
+        for (associations) |item| {
+            const entry = for (self.entries) |*candidate| {
+                if (std.mem.eql(u8, item.language, candidate.definition.name)) break candidate;
+            } else continue;
+            for (item.patterns) |pattern| {
+                // ponytail: basename/suffix rules only; no path, brace or class globs.
+                if (pattern.len == 0) continue;
+                const suffix = if (std.mem.startsWith(u8, pattern, "*.")) pattern[2..] else if (pattern[0] == '.') pattern[1..] else pattern;
+                if (suffix.len <= longest or !matchesSuffix(basename, suffix)) continue;
+                best = entry;
+                longest = suffix.len;
+            }
+        }
+        return best;
+    }
+
     /// Matches the longest ASCII-case-insensitive basename suffix at a dot boundary.
     /// Equal-length matches retain inventory order; a legacy entry can have no query.
     pub fn match(self: Registry, path: []const u8) ?*const Entry {
@@ -53,13 +76,16 @@ pub const Registry = struct {
         var best: ?*const Entry = null;
         var longest: usize = 0;
         for (self.entries) |*entry| for (entry.definition.suffixes) |suffix| {
-            if (suffix.len <= longest or suffix.len > basename.len) continue;
-            const start = basename.len - suffix.len;
-            if (start != 0 and basename[start - 1] != '.') continue;
-            if (!std.ascii.eqlIgnoreCase(basename[start..], suffix)) continue;
+            if (suffix.len <= longest or !matchesSuffix(basename, suffix)) continue;
             best = entry;
             longest = suffix.len;
         };
         return best;
     }
 };
+
+fn matchesSuffix(basename: []const u8, suffix: []const u8) bool {
+    if (suffix.len > basename.len) return false;
+    const start = basename.len - suffix.len;
+    return (start == 0 or basename[start - 1] == '.') and std.ascii.eqlIgnoreCase(basename[start..], suffix);
+}

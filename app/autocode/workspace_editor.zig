@@ -246,7 +246,7 @@ fn projectView(app: *Workbench) void {
     };
     space.masked = protected(app, path);
     space.edit_private = private(app.config.general, path);
-    space.language_name = if (app.config.languages.match(path)) |entry| entry.definition.name else null;
+    space.language_name = if (app.config.matchLanguage(path)) |entry| entry.definition.name else null;
     space.edit_enabled = trust.executionAllowed(app) and files.validRelative(path) and app.workspace_path != null;
     space.edit_read_only = !trust.executionAllowed(app);
     if (state.find(path)) |i| {
@@ -333,7 +333,7 @@ pub fn afterFrame(app: *Workbench) void {
 
 fn beginFormatSave(app: *Workbench, buffer: *Buffer, is_autosave: bool) bool {
     if (!recovery.samePath(buffer.path, app.selected orelse "") or private(app.config.general, buffer.path)) return false;
-    const lang = if (app.config.languages.match(buffer.path)) |entry| entry.definition.name else null;
+    const lang = if (app.config.matchLanguage(buffer.path)) |entry| entry.definition.name else null;
     const mode = app.config.editor.choice(settings.editor.FormatOnSave, .format_on_save, lang);
     switch (mode) {
         .off, .modifications => return false,
@@ -491,7 +491,7 @@ fn saveError(space: *Workspace, err: anyerror) void {
 
 fn saveBuffer(app: *Workbench, root: []const u8, buffer: *Buffer, keep_open: bool, formatted: ?[]const u8) !void {
     const gpa = app.allocator;
-    const lang = if (app.config.languages.match(buffer.path)) |entry| entry.definition.name else null;
+    const lang = if (app.config.matchLanguage(buffer.path)) |entry| entry.definition.name else null;
     const bytes = try save_format.encode(gpa, formatted orelse buffer.value.text(), buffer.bom, buffer.crlf, buffer.existing_eol, &app.config.editor, lang);
     defer gpa.free(bytes);
     const version = try files.save(gpa, app.io, root, buffer.path, buffer.base, buffer.identity, bytes);
@@ -566,7 +566,7 @@ pub fn saveCopy(app: *Workbench, destination: []const u8) !void {
         ch.* = '/';
     };
     const buffer = &app.editor.buffers.items[index];
-    const lang = if (app.config.languages.match(source)) |entry| entry.definition.name else null;
+    const lang = if (app.config.matchLanguage(source)) |entry| entry.definition.name else null;
     const bytes = try save_format.encode(app.allocator, buffer.value.text(), buffer.bom, buffer.crlf, buffer.existing_eol, &app.config.editor, lang);
     defer app.allocator.free(bytes);
     try files.saveCopy(app.io, app.workspace_path.?, relative, bytes);

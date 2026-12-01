@@ -33,6 +33,7 @@ pub fn projectAppearance(self: *Workbench, buffer_size: f32) void {
     page.appearance_themes = self.config.themeCatalog();
     page.editor_settings = self.config.editor;
     page.editor_languages = self.config.editor_languages;
+    page.editor_language_servers = self.config.editor_language_servers;
     if (page.editor_language) |name| {
         page.editor_language = for (page.editor_languages) |item| {
             if (std.mem.eql(u8, item, name)) break item;
@@ -369,7 +370,12 @@ fn saveEditor(self: *Workbench, edit: settings.editor.Change) void {
 
 fn applyAppearanceJson(self: *Workbench, reload: bool) void {
     defer wakeSettings(self);
-    self.shell.preferences.appearance_save_failed = if (applyTerminalSettingsChecked(self, if (reload) .reload_terminal_json else .edit_settings_json)) false else |_| true;
+    const page = &self.shell.preferences;
+    const failed = if (applyTerminalSettingsChecked(self, if (reload) .reload_terminal_json else .edit_settings_json)) false else |_| true;
+    switch (page.section) {
+        .editor, .languages_tools => page.editor_save_failed = failed,
+        else => page.appearance_save_failed = failed,
+    }
 }
 
 fn applyProfile(self: *Workbench, name: ?[]const u8) void {

@@ -50,14 +50,28 @@ pub const Registry = struct {
         return .{ .entries = entries };
     }
 
-    /// First declaration for the exact language display name, in inventory order.
-    pub fn match(self: Registry, language_name: []const u8) ?*const Definition {
-        for (self.entries) |server| if (server.languageId(language_name).len != 0) return server;
+    /// Explicit IDs are tried in order; `...` inserts the remaining defaults.
+    pub fn resolve(self: Registry, settings: server_settings.Settings, language_name: []const u8, names: []const []const u8) ?Resolved {
+        const server = self.select(language_name, names) orelse return null;
+        return project(settings, server, language_name);
+    }
+
+    fn select(self: Registry, language_name: []const u8, names: []const []const u8) ?*const Definition {
+        for (names) |name| {
+            if (name.len == 0 or name[0] == '!') continue;
+            const defaults = std.mem.eql(u8, name, "...");
+            for (self.entries) |server| {
+                if (server.languageId(language_name).len == 0) continue;
+                for (names) |entry| {
+                    if (entry.len > 1 and entry[0] == '!' and std.mem.eql(u8, entry[1..], server.id)) break;
+                    if (defaults and std.mem.eql(u8, entry, server.id)) break;
+                } else if (defaults or std.mem.eql(u8, name, server.id)) return server;
+            }
+        }
         return null;
     }
 
-    pub fn resolve(self: Registry, settings: server_settings.Settings, language_name: []const u8) ?Resolved {
-        const server = self.match(language_name) orelse return null;
+    fn project(settings: server_settings.Settings, server: *const Definition, language_name: []const u8) Resolved {
         const user = settings.get(server.settings_key);
         return .{
             .definition = server,

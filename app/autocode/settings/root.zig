@@ -88,6 +88,7 @@ pub const Config = struct {
     editor: contract.editor.Settings = .{},
     /// Languages offered by the editor page: registered ones plus override-only names.
     editor_languages: []const []const u8 = &.{},
+    editor_language_servers: []const ?[]const u8 = &.{},
     /// Root font preferences used when the corresponding terminal override is null.
     buffer_font_family: ?[]const u8 = null,
     buffer_font_fallbacks: []const []const u8 = &.{},
@@ -405,6 +406,11 @@ pub const Config = struct {
         const registered = try arena.alloc([]const u8, self.languages.entries.len);
         for (registered, self.languages.entries) |*item, entry| item.* = entry.definition.name;
         self.editor_languages = try editor_settings.languageNames(arena, registered, self.editor);
+        const selected = try arena.alloc(?[]const u8, self.editor_languages.len);
+        for (selected, self.editor_languages) |*item, language_name| {
+            item.* = if (self.languageServer(language_name)) |server| server.definition.id else null;
+        }
+        self.editor_language_servers = selected;
         self.catalog = try self.theme_model.catalog(arena);
     }
 
@@ -489,7 +495,12 @@ pub const Config = struct {
     /// Projects an inert candidate for the exact language name. No executable lookup,
     /// authorization or launch takes place here; the returned fields borrow this snapshot.
     pub fn languageServer(self: *const Config, language_name: []const u8) ?server_registry.Resolved {
-        return self.language_servers.resolve(self.lsp_settings, language_name);
+        if (!self.editor.flag(.enable_language_server, language_name)) return null;
+        return self.language_servers.resolve(self.lsp_settings, language_name, self.editor.get(.language_servers, language_name).?.names);
+    }
+
+    pub fn matchLanguage(self: *const Config, path: []const u8) ?*const language_registry.Entry {
+        return self.languages.associate(path, self.editor.get(.file_type_associations, null).?.associations) orelse self.languages.match(path);
     }
 
     /// Borrows effective bindings in last-definition order, until `deinit`.

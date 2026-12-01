@@ -77,3 +77,29 @@ test "every editor group renders all of its fields" {
         };
     }
 }
+
+test "languages and tools topics support search and scoped changes through Configure" {
+    var page: Page = .{ .editor_languages = &.{"Zig"} };
+    defer page.deinit();
+    page.show(.languages_tools);
+    page.topic_index = @backingInt(E.language_tools.Group.languages);
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 900, .h = 840 } });
+    defer tester.deinit();
+    const view = ui.View.init(&page, View.draw);
+    tester.frame(view);
+    try tester.click("Configure: Zig");
+    try t.expectEqualStrings("Zig", page.editor_language.?);
+    tester.frame(view);
+    try tester.click("Enable Language Server");
+    const edit = page.requested.?.editor;
+    try t.expectEqual(E.Id.enable_language_server, edit.id);
+    try t.expectEqualStrings("Zig", edit.language.?);
+    try t.expect(!edit.value.?.flag);
+
+    tester.key(.f, .{ .ctrl = true });
+    tester.typeText("获取超时");
+    try t.expect(tester.has("LSP Completions"));
+    try tester.click("LSP Completions");
+    try t.expect(tester.has("Insert Mode"));
+    try t.expect(!tester.has("Enable Language Server"));
+}

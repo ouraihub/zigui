@@ -5,7 +5,14 @@ const settings = @import("autocode_settings_contract");
 const E = settings.editor;
 const Language = @import("autocode_language_contract").State;
 
-const State = struct { revision: ?u64 = null, changed_at: u64 = 0, scrolled_at: u64 = 0, sent: [3]?u64 = @splat(null) };
+const State = struct {
+    revision: ?u64 = null,
+    changed_at: u64 = 0,
+    scrolled_at: u64 = 0,
+    sent: [3]?u64 = @splat(null),
+    diagnostic_serial: ?u64 = null,
+    diagnostics_at: u64 = 0,
+};
 
 pub fn options(c: *ui.Context, field_parent_id: ui.Id, buffer: *const ui.EditBuffer, prefs: *const E.Settings, lang: ?[]const u8, lsp: *Language, opts: *ui.TextFieldOptions) void {
     const state = c.useState(State, field_parent_id);
@@ -48,7 +55,26 @@ pub fn options(c: *ui.Context, field_parent_id: ui.Id, buffer: *const ui.EditBuf
         state.sent[index] = c.frame_no;
     }
     var storage: [256]ui.TextFieldOptions.Decorations.Annotation = undefined;
+    const inline_diagnostics = prefs.flag(.diagnostics_inline_enabled, lang);
     var count: usize = 0;
+    const publication = lsp.diagnostic_publication;
+    const serial = if (publication) |published| published.serial else null;
+    if (serial != state.diagnostic_serial) {
+        state.diagnostic_serial = serial;
+        state.diagnostics_at = c.time_ms;
+    }
+    if (inline_diagnostics and publication != null and publication.?.revision == revision and lsp.diagnostic_lines.len != 0) {
+        const debounce: u32 = @intFromFloat(prefs.number(.diagnostics_inline_update_debounce_ms, lang));
+        const due = state.diagnostics_at +| debounce;
+        if (c.time_ms < due) {
+            const delay: u32 = @intCast(due - c.time_ms);
+            c.frame_after_ms = @min(c.frame_after_ms orelse delay, delay);
+        } else {
+            opts.decorations.diagnostic_padding = prefs.number(.diagnostics_inline_padding, lang);
+            opts.decorations.diagnostic_min_column = prefs.number(.diagnostics_inline_min_column, lang);
+            count = diagnosticLabels(c, buffer.text(), lsp.diagnostic_lines, &storage);
+        }
+    }
     for (kinds, enabled, 0..) |kind, on, index| {
         if (!on or (kind == .lenses and lenses == .menu)) continue;
         const result = lsp.document_results[index] orelse continue;
@@ -72,6 +98,36 @@ pub fn options(c: *ui.Context, field_parent_id: ui.Id, buffer: *const ui.EditBuf
         .border => .border,
         .background => .background,
     };
+}
+
+fn diagnosticLabels(c: *ui.Context, text: []const u8, diagnostics: []const Language.Diagnostic, storage: []ui.TextFieldOptions.Decorations.Annotation) usize {
+    var count: usize = 0;
+    var line: u32 = 0;
+    var end = std.mem.indexOfScalar(u8, text, '\n') orelse text.len;
+    var labeled: ?u32 = null;
+    // The controller orders by source line, then most severe first.
+    for (diagnostics) |item| {
+        if (count == storage.len) break;
+        if (item.line == labeled or item.message.len == 0) continue;
+        while (line < item.line) : (line += 1) {
+            if (end == text.len) return count;
+            end = std.mem.indexOfScalarPos(u8, text, end + 1, '\n') orelse text.len;
+        }
+        const at = if (end < text.len and end > 0 and text[end - 1] == '\r') end - 1 else end;
+        const label = c.alloc().dupe(u8, item.message) catch @panic("out of memory");
+        storage[count] = .{
+            .range = .{ .start = at, .end = at },
+            .text = label,
+            .diagnostic_color = switch (item.severity) {
+                .@"error" => c.theme.accent_pressed,
+                .warning => c.theme.accent,
+                else => c.theme.muted,
+            },
+        };
+        count += 1;
+        labeled = item.line;
+    }
+    return count;
 }
 
 pub fn lensMenu(c: *ui.Context, label: []const u8, field_parent_id: ui.Id, revision: u64, lsp: *const Language) void {
@@ -122,4 +178,55 @@ fn offset(text: []const u8, p: Language.Position) ?usize {
 
 test "annotation offset handles UTF16 columns" {
     try std.testing.expectEqual(@as(?usize, 5), offset("😀 x", .{ .line = 0, .character = 3 }));
+}
+
+test "inline diagnostic labels wait for publication debounce and match the buffer revision" {
+    const t = std.testing;
+    const Model = struct {
+        buffer: ui.EditBuffer,
+        prefs: E.Settings = .{},
+        lsp: Language = .{ .status = .ready },
+        opts: ui.TextFieldOptions = .{},
+
+        fn draw(self: *@This(), c: *ui.Context) void {
+            const parent = ui.div(c);
+            defer parent.end();
+            self.opts = .{};
+            options(c, parent.id(), &self.buffer, &self.prefs, null, &self.lsp, &self.opts);
+        }
+    };
+    var model: Model = .{ .buffer = ui.EditBuffer.init(t.allocator) };
+    defer model.buffer.deinit();
+    try model.buffer.setText("abc\r\nsecond line");
+    model.prefs.global[@backingInt(E.Id.diagnostics_inline_enabled)] = .{ .flag = true };
+    model.prefs.global[@backingInt(E.Id.diagnostics_inline_update_debounce_ms)] = .{ .number = 100 };
+    model.prefs.global[@backingInt(E.Id.diagnostics_inline_padding)] = .{ .number = 3 };
+    model.prefs.global[@backingInt(E.Id.diagnostics_inline_min_column)] = .{ .number = 12 };
+    model.lsp.diagnostic_publication = .{ .serial = 1, .revision = model.buffer.revision };
+    model.lsp.diagnostic_lines = &.{
+        .{ .line = 0, .severity = .@"error", .message = "error" },
+        .{ .line = 0, .severity = .warning, .message = "warning" },
+    };
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 400, .h = 200 } });
+    defer tester.deinit();
+    const view = ui.View.init(&model, Model.draw);
+    tester.ctx.time_ms = 1000;
+    tester.frame(view);
+    try t.expectEqual(@as(usize, 0), model.opts.decorations.annotations.len);
+    tester.ctx.time_ms = 1050;
+    model.lsp.diagnostic_publication.?.serial += 1;
+    tester.frame(view);
+    tester.ctx.time_ms = 1100;
+    tester.frame(view);
+    try t.expectEqual(@as(usize, 0), model.opts.decorations.annotations.len);
+    tester.ctx.time_ms = 1150;
+    tester.frame(view);
+    try t.expectEqual(@as(usize, 1), model.opts.decorations.annotations.len);
+    try t.expectEqual(@as(usize, 3), model.opts.decorations.annotations[0].range.start);
+    try t.expectEqualStrings("error", model.opts.decorations.annotations[0].text);
+    try t.expectEqual(@as(f32, 3), model.opts.decorations.diagnostic_padding);
+    try t.expectEqual(@as(f32, 12), model.opts.decorations.diagnostic_min_column);
+    try model.buffer.setText("new revision");
+    tester.frame(view);
+    try t.expectEqual(@as(usize, 0), model.opts.decorations.annotations.len);
 }

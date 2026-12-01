@@ -4,7 +4,12 @@ pub const State = struct {
     pub const Position = struct { line: u32 = 0, character: u32 = 0 };
     pub const Range = struct { start: Position, end: Position };
     pub const Notice = enum { unavailable, no_definition, outside, failed, changed };
-    pub const Diagnostic = struct { line: u32, severity: enum { unknown, hint, information, warning, @"error" } };
+    pub const Diagnostic = struct {
+        line: u32,
+        severity: enum { unknown, hint, information, warning, @"error" },
+        message: []const u8 = "",
+    };
+    pub const DiagnosticPublication = struct { serial: u64, revision: ?u64 };
     pub const AssistKind = enum { hover, signature, completion, hints, lenses, colors, format, actions };
     pub const AssistRequest = struct {
         kind: AssistKind,
@@ -53,9 +58,11 @@ pub const State = struct {
     notice: ?Notice = null,
     details: []const u8 = "",
     diagnostics: []const u8 = "",
-    /// Borrowed from the controller for the current read-only document generation.
+    /// Borrowed from the controller for the current document generation.
     unnecessary: []const Range = &.{},
     diagnostic_lines: []const Diagnostic = &.{},
+    /// Changes on each accepted publication; labels must match the editable buffer revision.
+    diagnostic_publication: ?DiagnosticPublication = null,
     target: ?Position = null,
     reveal: ?usize = null,
 

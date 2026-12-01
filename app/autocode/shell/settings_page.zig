@@ -9,6 +9,7 @@ const general_view = @import("settings_general.zig");
 const keymap_view = @import("settings_keymap.zig");
 const appearance_view = @import("settings_appearance.zig");
 const editor_view = @import("settings_editor.zig");
+const languages_tools_view = @import("settings_language_tools.zig");
 const ThemeChoice = settings.ThemeChoice;
 pub const ModelServices = @import("zigui_model_services_view").Page;
 pub const CodingPartners = @import("coding_partners.zig").Page;
@@ -76,6 +77,7 @@ pub const Page = struct {
     editor_settings: settings.editor.Settings = .{},
     /// Languages offered for overrides; null selects the global defaults.
     editor_languages: []const []const u8 = &.{},
+    editor_language_servers: []const ?[]const u8 = &.{},
     editor_language: ?[]const u8 = null,
     editor_save_failed: bool = false,
     /// Confirmed user preferences and the size inherited when no override is set.
@@ -103,6 +105,11 @@ pub const Page = struct {
 
     pub fn show(self: *Page, section: Section) void {
         self.navigate(.{ .section = section }, true);
+    }
+
+    pub fn configureLanguage(self: *Page, name: []const u8) void {
+        self.editor_language = name;
+        self.navigate(.{ .section = .languages_tools, .topic_index = @backingInt(settings.editor.language_tools.Group.lsp) }, true);
     }
 
     /// A section switch must not discard a pending inline endpoint write. The host calls this
@@ -246,6 +253,7 @@ pub const Page = struct {
             .services => if (self.services) |*services| services.draw(c, if (locale == .zh_cn) .zh_cn else .en, if (tree_size) |size| @max(0, size.w - nav_width - m.stroke) else @max(0, controls_width)) else drawUnavailable(c, locale, page, entry),
             .keymap, .keybindings, .base_keymap => keymap_view.draw(self, c, locale, page, entry, pane_width),
             .editor => editor_view.draw(self, c, locale, page, entry, pane_width),
+            .languages_tools => languages_tools_view.draw(self, c, locale, page, entry, pane_width),
             .terminal, .terminal_environment, .terminal_font, .terminal_display, .terminal_behavior, .terminal_layout, .terminal_advanced, .terminal_toolbar, .terminal_scrollbar => terminal_view.drawTerminal(self, c, locale, page, entry, pane_width),
             .agent_chat => self.drawAgentSettings(c, locale, page, entry),
             .unavailable => drawUnavailable(c, locale, page, entry),

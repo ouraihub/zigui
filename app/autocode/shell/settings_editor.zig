@@ -40,7 +40,7 @@ pub fn draw(page: *Page, c: *ui.Context, locale: Locale, pane: ui.Div, entry: na
     return first;
 }
 
-const Grid = struct {
+pub const Grid = struct {
     p: *Page,
     c: *ui.Context,
     l: Locale,
@@ -55,7 +55,7 @@ const Grid = struct {
         return if (g.l == .en) title.en else title.zh;
     }
 
-    fn languagePicker(g: Grid) ui.Id {
+    pub fn languagePicker(g: Grid) ui.Id {
         const box = rows.row(g.c, g.stacked);
         defer box.end();
         const label = rows.label(g.c, g.stacked);
@@ -75,7 +75,7 @@ const Grid = struct {
         return pick.id;
     }
 
-    fn row(g: Grid, id: E.Id) void {
+    pub fn row(g: Grid, id: E.Id) void {
         const f = E.field(id);
         const available = E.available.contains(id);
         const box = rows.row(g.c, g.stacked);
@@ -83,7 +83,18 @@ const Grid = struct {
         const label = rows.label(g.c, g.stacked);
         rows.name(g.c, g.text(f.title));
         rows.detail(g.c, g.text(f.detail));
-        if (!available and f.kind != .json) rows.detail(g.c, tr(g.l, "Not yet supported in this build; saved for later use.", "暂不支持：当前版本仅保存该值，尚未生效。"));
+        if (id == .language_servers and g.language() != null) {
+            for (g.p.editor_languages, 0..) |name, i| {
+                if (i >= g.p.editor_language_servers.len or !std.mem.eql(u8, name, g.language().?)) continue;
+                rows.detail(g.c, if (g.p.editor_language_servers[i]) |selected|
+                    g.c.alloc().print("{s}{s}", .{ tr(g.l, "Selected server: ", "选用的服务器："), selected }) catch @panic("editor settings: out of memory")
+                else
+                    tr(g.l, "No language server selected", "未选用语言服务器"));
+                break;
+            }
+        }
+        if (!available and (f.kind != .json or id == .debuggers or f.group >= E.groups.len))
+            rows.detail(g.c, tr(g.l, "Not yet supported in this build; settings only.", "当前版本尚不支持，仅保留设置值。"));
         label.end();
         const scope = if (f.scope == .language) g.language() else null;
         const overridden = scope != null and g.p.editor_settings.explicit(id, scope) != null;
