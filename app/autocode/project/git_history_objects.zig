@@ -1,4 +1,4 @@
-//! Budgeted, typed loose-object reads for history and historical files.
+//! Budgeted, typed object reads for history and historical files.
 const std = @import("std");
 const git = @import("git.zig");
 const editor = @import("editor_file.zig");
@@ -23,13 +23,18 @@ pub const Store = struct {
     cancel: Cancel,
     bytes_left: usize = 32 * mib,
     reads_left: usize = 1024,
+    packs: git.PackCache = .{},
+
+    pub fn deinit(self: *Store) void {
+        self.packs.deinit(self.a, self.io);
+    }
 
     pub fn read(self: *Store, id: Oid, kind: []const u8, limit: usize) Error![]u8 {
         try check(self.cancel);
         if (self.reads_left == 0 or self.bytes_left < 64) return error.TooLarge;
         self.reads_left -= 1;
         const cap = @min(limit, self.bytes_left);
-        const raw = git.readTypedObject(self.a, self.io, self.dir, id, kind, cap) catch |err| {
+        const raw = git.readTypedObjectCached(self.a, self.io, self.dir, id, kind, cap, &self.packs, self.cancel) catch |err| {
             // A failed inflate can consume the whole limit without yielding a buffer.
             if (err == error.TooLarge or err == error.Invalid) self.bytes_left -= cap;
             return err;
@@ -195,6 +200,7 @@ fn displayText(arena: Allocator, text: []const u8, limit: usize) Error![]const u
 pub fn readCommitFile(a: Allocator, io: Io, gitdir: Dir, id: Oid, relative: []const u8, cancel: Cancel) Error!?[]u8 {
     if (!editor.validRelative(relative)) return error.Unsupported;
     var store: Store = .{ .a = a, .io = io, .dir = gitdir, .cancel = cancel };
+    defer store.deinit();
     const tree = blk: {
         const raw = try store.read(id, "commit", 256 * 1024);
         defer a.free(raw);

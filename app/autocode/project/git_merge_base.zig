@@ -1,4 +1,4 @@
-//! Exact merge bases for bounded, unmodified local loose-commit graphs.
+//! Exact merge bases for bounded, unmodified local commit graphs.
 const std = @import("std");
 const git = @import("git.zig");
 const objects = @import("git_history_objects.zig");
@@ -27,7 +27,7 @@ pub fn find(store: *objects.Store, head: Oid, tip: Oid) Error!?Oid {
     graph.values()[left].sides |= 1;
     graph.values()[right].sides |= 2;
 
-    // ponytail: require complete reachable history within the loose-object budget.
+    // ponytail: require complete reachable history within the object budget.
     // A missing edge might hide a better base or another incomparable candidate.
     var i: usize = 0;
     while (i < graph.count()) : (i += 1) {

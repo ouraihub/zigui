@@ -22,7 +22,7 @@ pub fn drawConfigured(c: *ui.Context, locale: Locale, prefs: *const E.Settings, 
     const result = state orelse return message(c, local(locale, "Reading Git changes…", "正在读取 Git 更改…"));
     const snapshot = switch (result.*) {
         .not_repository => return message(c, local(locale, "No Git repository at the project root.", "项目根目录没有 Git 仓库。")),
-        .unsupported => return message(c, local(locale, "Git status unavailable for this repository layout or size. This view needs a local .git directory, a Git index v2/v3, and loose HEAD commit and tree objects.", "此仓库布局或大小不支持读取 Git 状态。需要本地 .git 目录、Git v2/v3 索引，以及松散存储的 HEAD 提交和树对象。")),
+        .unsupported => return message(c, local(locale, "Git status unavailable: unsupported repository layout, object format, or size. This view needs a local .git directory and a Git index v2/v3.", "无法读取 Git 状态：仓库布局、对象格式或大小不受支持。需要本地 .git 目录和 Git v2/v3 索引。")),
         .unavailable => return message(c, local(locale, "Could not read Git status.", "无法读取 Git 状态。")),
         .ready => |s| s,
     };

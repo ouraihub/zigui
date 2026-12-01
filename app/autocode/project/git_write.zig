@@ -14,6 +14,7 @@ const File = Io.File;
 const Allocator = std.mem.Allocator;
 const Sha = std.crypto.hash.Sha1;
 const max_index = 16 * 1024 * 1024;
+const max_packed_refs = 2 * 1024 * 1024;
 
 pub const Commit = struct {
     title: []const u8,
@@ -62,26 +63,28 @@ pub fn run(gpa: Allocator, io: Io, root_path: []const u8, inode: File.INode, pri
     const dirs = try validateLayout(a, io, git_dir.dir);
     defer dirs.close(io);
 
-    // Hold conventional lock files while resolving HEAD/index; lock packed refs
-    // as well so a concurrent pack cannot turn a born branch into a missing ref.
+    // Keep all ref/index lock paths held through the final consistency check.
     var index_lock = try fs.Lock.acquire(io, git_dir.dir, "index.lock");
     defer index_lock.release(io);
     const packed_lock = try fs.Lock.acquire(io, git_dir.dir, "packed-refs.lock");
     defer packed_lock.release(io);
-    try fs.requireAbsent(io, git_dir.dir, &.{"packed-refs"});
     var head_lock = try fs.Lock.acquire(io, git_dir.dir, "HEAD.lock");
     defer head_lock.release(io);
     const head_text = try git.readOptional(a, io, git_dir.dir, "HEAD", 256) orelse return error.Unsupported;
     if (action == .commit and !std.mem.eql(u8, &digest(head_text), &action.commit.head_digest)) return error.HeadChanged;
-    const ref = try refName(head_text);
-    const ref_dir = try openRefParent(io, dirs.heads.dir, ref);
+    const full_ref = try refName(head_text);
+    const ref = full_ref["refs/heads/".len..];
+    const packed_refs = try git.readOptional(a, io, git_dir.dir, "packed-refs", max_packed_refs);
+    // Packing can prune the parent directories of a nested branch.
+    const ref_dir = try openRefParent(io, dirs.heads, ref, packed_refs != null);
     defer if (ref_dir.dir.handle != dirs.heads.dir.handle) ref_dir.dir.close(io);
     const ref_base = basename(ref);
     const ref_lock_name = try std.mem.concat(a, u8, &.{ ref_base, ".lock" });
     var ref_lock = try fs.Lock.acquire(io, ref_dir.dir, ref_lock_name);
     defer ref_lock.release(io);
     const ref_text = try git.readOptional(a, io, ref_dir.dir, ref_base, 128);
-    const head_oid = if (ref_text) |raw| git.validHeadOid(stripEol(raw)) orelse return error.Unsupported else null;
+    const packed_oid = try packedRefOid(packed_refs, full_ref);
+    const head_oid = if (ref_text) |raw| git.validHeadOid(stripEol(raw)) orelse return error.Unsupported else packed_oid;
     const raw_index = try git.readOptional(a, io, git_dir.dir, "index", max_index);
     const guards: ?struct { ?Oid, Oid, ?Oid } = switch (action) {
         inline .stage_all, .unstage_all, .hunk => |review| .{ review.head_oid, review.head_digest, review.index_digest },
@@ -98,6 +101,7 @@ pub fn run(gpa: Allocator, io: Io, root_path: []const u8, inode: File.INode, pri
     if (raw_index == null and head_oid != null) return error.Unsupported; // Never rebuild a missing tracked index.
     var entries = try readIndex(a, raw_index, if (action == .commit) private_patterns else null);
     var store: objects.Objects = .{ .a = a, .io = io, .git_dir = git_dir.dir, .dir = dirs.objects.dir };
+    defer store.deinit();
     const head = try store.headEntries(head_oid);
     var hunk_plan: hunks.Plan = undefined;
     switch (action) {
@@ -124,13 +128,13 @@ pub fn run(gpa: Allocator, io: Io, root_path: []const u8, inode: File.INode, pri
             }
             hunk_plan = try hunks.plan(&store, root.dir, hunk, objects.get(entries.items, hunk.path), objects.get(head, hunk.path));
             if (hunk.kind != .restore) {
-                if (!try update(a, &entries, hunk.path, try hunk_plan.entry(&store, hunk.path))) return;
+                if (!try objects.update(a, &entries, hunk.path, try hunk_plan.entry(&store, hunk.path))) return;
                 try objects.validate(entries.items);
                 try index_lock.prepare(io, try encodeIndex(a, entries.items));
             }
         },
         .commit => |details| {
-            try verifyChanges(&store, entries.items, head, private_patterns, details.reviewed_files);
+            try store.verifyChanges(entries.items, head, private_patterns, details.reviewed_files);
             const tree = try store.writeTree(entries.items, 0);
             const commit_oid = try writeCommit(a, io, &store, details, tree, head_oid);
             var buffer: [41]u8 = undefined;
@@ -142,21 +146,22 @@ pub fn run(gpa: Allocator, io: Io, root_path: []const u8, inode: File.INode, pri
     defer current.dir.close(io);
     try fs.checkDir(io, current.dir, ".git", git_dir.inode);
     try fs.checkDir(io, git_dir.dir, "objects", dirs.objects.inode);
+    if ((try packInode(io, dirs.objects.dir)) != dirs.pack_inode) return error.WorkspaceChanged;
     try fs.checkDir(io, git_dir.dir, "refs", dirs.refs.inode);
     try fs.checkDir(io, dirs.refs.dir, "heads", dirs.heads.inode);
-    const current_ref = try openRefParent(io, dirs.heads.dir, ref);
+    const current_ref = try openRefParent(io, dirs.heads, ref, false);
     defer if (current_ref.dir.handle != dirs.heads.dir.handle) current_ref.dir.close(io);
     if (current_ref.inode != ref_dir.inode) return error.WorkspaceChanged;
     try checkUnchanged(a, io, git_dir.dir, "HEAD", 256, head_text, error.HeadChanged);
     try checkUnchanged(a, io, ref_dir.dir, ref_base, 128, ref_text, error.HeadChanged);
     try checkUnchanged(a, io, git_dir.dir, "index", max_index, raw_index, error.IndexChanged);
-    try fs.requireAbsent(io, git_dir.dir, &.{"packed-refs"});
+    try checkUnchanged(a, io, git_dir.dir, "packed-refs", max_packed_refs, packed_refs, error.HeadChanged);
     try index_lock.check(io);
     try packed_lock.check(io);
     try head_lock.check(io);
     try ref_lock.check(io);
     switch (action) {
-        .commit => try ref_lock.publish(io, ref_base, head_oid != null),
+        .commit => try ref_lock.publish(io, ref_base, ref_text != null),
         .hunk => |hunk| {
             if (hunk.kind == .restore) return fs.replaceWorkFile(a, io, current.dir, hunk.path, hunk_plan.work.?, hunk_plan.bytes.?);
             if (hunk.kind == .stage) try fs.checkWorkFile(hunk_plan.work, try fs.workFile(a, io, current.dir, hunk.path));
@@ -185,7 +190,7 @@ fn updatePath(store: *objects.Objects, root: Dir, entries: *std.ArrayList(Entry)
             .mode = if (builtin.os.tag != .windows) item.mode else if (old orelse baseline) |tracked| tracked.mode else item.mode,
         };
     } else if (old != null) null else return error.FileNotFound;
-    const changed = try update(store.a, entries, path, next);
+    const changed = try objects.update(store.a, entries, path, next);
     if (next) |entry| {
         if (!stage and !changed) return false;
         if (work != null and changed) {
@@ -204,6 +209,35 @@ fn checkUnchanged(a: Allocator, io: Io, dir: Dir, name: []const u8, limit: usize
     if ((actual == null) != (expected == null) or (actual != null and !std.mem.eql(u8, actual.?, expected.?))) return changed;
 }
 
+fn packedRefOid(raw: ?[]const u8, target: []const u8) !?Oid {
+    var found: ?Oid = null;
+    var lines = std.mem.splitScalar(u8, raw orelse return null, '\n');
+    while (lines.next()) |line| {
+        if (line.len == 0 or line[0] == '#' or line[0] == '^') continue;
+        if (line.len <= 41 or line[40] != ' ') return error.Invalid;
+        const name = std.mem.trimEnd(u8, line[41..], "\r");
+        if (!std.mem.startsWith(u8, name, "refs/") or std.mem.indexOfAny(u8, name, " \t\r\x00") != null) return error.Invalid;
+        if (builtin.os.tag == .windows and !std.unicode.utf8ValidateSlice(name)) return error.Invalid;
+        if (refPrefix("refs/replace", name) or refPrefix(name, target) or refPrefix(target, name)) return error.Unsupported;
+        if (!refEqual(name, target)) continue;
+        if (found != null or !std.mem.eql(u8, name, target)) return error.Invalid;
+        found = git.validHeadOid(line[0..40]) orelse return error.Invalid;
+    }
+    return found;
+}
+
+fn refPrefix(prefix: []const u8, name: []const u8) bool {
+    var end = name.len;
+    while (std.mem.lastIndexOfScalar(u8, name[0..end], '/')) |slash| : (end = slash) {
+        if (refEqual(prefix, name[0..slash])) return true;
+    }
+    return false;
+}
+
+fn refEqual(a: []const u8, b: []const u8) bool {
+    return if (builtin.os.tag == .windows) std.os.windows.eqlIgnoreCaseWtf8(a, b) else std.mem.eql(u8, a, b);
+}
+
 fn basename(path: []const u8) []const u8 {
     return path[(if (std.mem.lastIndexOfScalar(u8, path, '/')) |i| i + 1 else 0)..];
 }
@@ -217,17 +251,23 @@ fn refName(text: []const u8) ![]const u8 {
     const line = stripEol(text);
     const prefix = "ref: refs/heads/";
     if (!std.mem.startsWith(u8, line, prefix) or !fs.validBranch(line[prefix.len..])) return error.Unsupported;
-    return line[prefix.len..];
+    return line["ref: ".len..];
 }
 
-fn openRefParent(io: Io, heads: Dir, ref: []const u8) !fs.Directory {
-    var out: fs.Directory = .{ .dir = heads, .inode = (try heads.stat(io)).inode };
-    errdefer if (out.dir.handle != heads.handle) out.dir.close(io);
+fn openRefParent(io: Io, heads: fs.Directory, ref: []const u8, create: bool) !fs.Directory {
+    var out = heads;
+    errdefer if (out.dir.handle != heads.dir.handle) out.dir.close(io);
     var parts = std.mem.splitScalar(u8, ref, '/');
     while (parts.next()) |part| {
         if (parts.peek() == null) break;
+        const before = try fs.info(io, out.dir, part);
+        if (before == null and create) out.dir.createDir(io, part, .default_dir) catch |err| if (err != error.PathAlreadyExists) return err;
         const next = try fs.requireDir(io, out.dir, part, false);
-        if (out.dir.handle != heads.handle) out.dir.close(io);
+        if (before != null and next.inode != before.?.inode) {
+            next.dir.close(io);
+            return error.WorkspaceChanged;
+        }
+        if (out.dir.handle != heads.dir.handle) out.dir.close(io);
         out = next;
     }
     return out;
@@ -258,18 +298,11 @@ fn init(io: Io, root: fs.Directory, path: []const u8, branch: []const u8) !void 
         defer store.dir.close(io);
         try store.dir.createDir(io, "info", .default_dir);
         try store.dir.createDir(io, "pack", .default_dir);
-        if (std.mem.lastIndexOfScalar(u8, branch, '/')) |sep| {
+        if (std.mem.indexOfScalar(u8, branch, '/') != null) {
             const heads = try fs.requireDir(io, refs.dir, "heads", false);
             defer heads.dir.close(io);
-            var parent = heads;
-            defer if (parent.dir.handle != heads.dir.handle) parent.dir.close(io);
-            var parts = std.mem.splitScalar(u8, branch[0..sep], '/');
-            while (parts.next()) |name| {
-                try parent.dir.createDir(io, name, .default_dir);
-                const next = try fs.requireDir(io, parent.dir, name, false);
-                if (parent.dir.handle != heads.dir.handle) parent.dir.close(io);
-                parent = next;
-            }
+            const parent = try openRefParent(io, heads, branch, true);
+            parent.dir.close(io);
         }
         var buffer: [256]u8 = undefined;
         try writeNew(io, git_dir.dir, "HEAD", try std.fmt.bufPrint(&buffer, "ref: refs/heads/{s}\n", .{branch}));
@@ -295,6 +328,7 @@ const Layout = struct {
     objects: fs.Directory,
     refs: fs.Directory,
     heads: fs.Directory,
+    pack_inode: ?File.INode,
 
     fn close(self: Layout, io: Io) void {
         self.heads.dir.close(io);
@@ -303,12 +337,17 @@ const Layout = struct {
     }
 };
 
+fn packInode(io: Io, objects_dir: Dir) !?File.INode {
+    const stat = try fs.info(io, objects_dir, "pack") orelse return null;
+    if (stat.kind != .directory) return error.Unsupported;
+    return stat.inode;
+}
+
 fn validateLayout(a: Allocator, io: Io, dir: Dir) !Layout {
     try fs.requireAbsent(io, dir, &.{
-        "commondir", "gitdir", "config.worktree", "worktrees", "reftable", "packed-refs", "MERGE_HEAD", "CHERRY_PICK_HEAD",
-        "REVERT_HEAD", "REBASE_HEAD", "rebase-apply", "rebase-merge", "sequencer", "BISECT_START", "shallow",
+        "commondir",   "gitdir",      "config.worktree", "worktrees",    "reftable",  "MERGE_HEAD",   "CHERRY_PICK_HEAD",
+        "REVERT_HEAD", "REBASE_HEAD", "rebase-apply",    "rebase-merge", "sequencer", "BISECT_START", "shallow",
     });
-    if (try fs.info(io, dir, "packed-refs.lock") != null) return error.Locked;
     try fs.checkConfig(a, io, dir);
     const store = try fs.requireDir(io, dir, "objects", false);
     errdefer store.dir.close(io);
@@ -317,7 +356,6 @@ fn validateLayout(a: Allocator, io: Io, dir: Dir) !Layout {
         defer info.close(io);
         try fs.requireAbsent(io, info, &.{ "alternates", "http-alternates", "grafts" });
     }
-    try fs.requireEmpty(io, store.dir, "pack");
     if (try fs.info(io, dir, "info") != null) {
         const info = (try fs.requireDir(io, dir, "info", false)).dir;
         defer info.close(io);
@@ -327,7 +365,8 @@ fn validateLayout(a: Allocator, io: Io, dir: Dir) !Layout {
     errdefer refs.dir.close(io);
     try fs.requireEmpty(io, refs.dir, "replace");
     const heads = try fs.requireDir(io, refs.dir, "heads", false);
-    return .{ .objects = store, .refs = refs, .heads = heads };
+    errdefer heads.dir.close(io);
+    return .{ .objects = store, .refs = refs, .heads = heads, .pack_inode = try packInode(io, store.dir) };
 }
 
 fn digest(bytes: []const u8) Oid {
@@ -374,23 +413,6 @@ fn finishIndex(reader: index.Reader) !void {
     }
 }
 
-fn update(a: Allocator, entries: *std.ArrayList(Entry), path: []const u8, next: ?Entry) !bool {
-    const at = objects.find(entries.items, path);
-    const exists = at < entries.items.len and std.mem.eql(u8, entries.items[at].path, path);
-    if (exists and next != null and sameEntry(entries.items[at], next.?)) return false;
-    if (next) |item| {
-        if (exists) {
-            entries.items[at] = item;
-        } else {
-            if (entries.items.len == objects.max_entries) return error.TooLarge;
-            try entries.insert(a, at, item);
-        }
-    } else if (exists) {
-        _ = entries.orderedRemove(at);
-    } else return false;
-    return true;
-}
-
 fn refuseAliases(entries: []const Entry, path: []const u8) !void {
     for (entries) |entry| {
         var left = std.mem.splitScalar(u8, entry.path, '/');
@@ -433,34 +455,6 @@ fn encodeIndex(a: Allocator, entries: []const Entry) ![]const u8 {
 
 fn entrySize(path: []const u8) usize {
     return std.mem.alignForward(usize, 63 + path.len, 8);
-}
-
-fn sameEntry(a: Entry, b: Entry) bool {
-    return a.mode == b.mode and std.mem.eql(u8, &a.oid, &b.oid);
-}
-
-fn verifyChanges(store: *objects.Objects, entries: []const Entry, head: []const Entry, patterns: []const []const u8, reviewed: usize) !void {
-    var changed: usize = 0;
-    for (entries) |entry| {
-        const before = objects.get(head, entry.path);
-        if (before != null and sameEntry(before.?, entry)) continue;
-        changed += 1;
-        if (changed > reviewed) return error.UnreviewedChanges;
-    }
-    for (head) |entry| {
-        if (objects.get(entries, entry.path) != null) continue;
-        try fs.checkPrivate(patterns, entry.path);
-        changed += 1;
-        if (changed > reviewed) return error.UnreviewedChanges;
-    }
-    if (changed == 0) return error.NothingToCommit;
-    if (changed != reviewed) return error.UnreviewedChanges;
-    for (entries) |entry| {
-        const before = objects.get(head, entry.path);
-        if (before != null and std.mem.eql(u8, &before.?.oid, &entry.oid)) continue;
-        const raw = try store.read("blob", entry.oid);
-        store.a.free(raw);
-    }
 }
 
 fn validateCommit(details: Commit) !void {

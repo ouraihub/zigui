@@ -248,12 +248,15 @@ pub const Lock = struct {
 pub fn checkConfig(a: Allocator, io: Io, dir: Dir) !void {
     const raw = try git.readOptional(a, io, dir, "config", 256 * 1024) orelse return;
     defer a.free(raw);
-    if (std.mem.indexOfAny(u8, raw, "\x00\\") != null or std.mem.startsWith(u8, raw, "\xef\xbb\xbf")) return error.Unsupported;
+    if (std.mem.indexOfScalar(u8, raw, 0) != null or std.mem.startsWith(u8, raw, "\xef\xbb\xbf")) return error.Unsupported;
     var core = false;
     var lines = std.mem.splitScalar(u8, raw, '\n');
     while (lines.next()) |line| {
         const text = std.mem.trim(u8, line, " \t\r");
         if (text.len == 0 or text[0] == '#' or text[0] == ';') continue;
+        // Escapes stay inside one value of a non-core key, e.g. a Windows remote path.
+        // Continuations and escapes in headers or core keys would need a real parser.
+        if (std.mem.indexOfScalar(u8, text, '\\') != null and (text[0] == '[' or core or text[text.len - 1] == '\\')) return error.Unsupported;
         if (text[0] == '[') {
             const tail = text[1..];
             const name = tail[0 .. std.mem.indexOfAny(u8, tail, " \t.]") orelse return error.Unsupported];

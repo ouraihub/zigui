@@ -1,5 +1,4 @@
 //! Read-only Git baseline lookup and bounded line markers. No process, hooks, filters, or network.
-// Direct loose-object reads only; packed repositories fail closed.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -14,6 +13,8 @@ pub const Mark = @import("autocode_project_contract").GitMark;
 pub const Kind = Mark.Kind;
 
 pub const Error = error{ Unsupported, Invalid, TooLarge, ReadFailed } || Allocator.Error;
+pub const PackCache = @import("git_pack.zig").Cache;
+const Cancel = ?*const std.atomic.Value(bool);
 
 /// Computes the working-tree versus HEAD markers for one normalized relative path.
 /// Unsupported repository layouts fail closed as `error.Unsupported`.
@@ -178,33 +179,46 @@ pub fn readOptional(allocator: Allocator, io: Io, dir: Dir, name: []const u8, li
 }
 
 pub fn looseObject(allocator: Allocator, io: Io, git: Dir, oid: Oid, limit: usize) Error![]u8 {
+    return (try readLooseOptional(allocator, io, git, oid, limit)) orelse error.Unsupported;
+}
+
+pub fn readLooseOptional(allocator: Allocator, io: Io, git: Dir, oid: Oid, limit: usize) Error!?[]u8 {
     const hex = std.fmt.bytesToHex(oid, .lower);
-    var path: [41]u8 = undefined;
-    path[0..2].* = hex[0..2].*;
-    path[2] = '/';
-    @memcpy(path[3..], hex[2..]);
+    const limit_bounded = @min(limit, max_object_bytes);
     const Directory = @import("links.zig").Directory;
     const objects = (Directory.open(io, git, "objects", false) catch return error.Unsupported).dir;
     defer objects.close(io);
-    const sub = (Directory.open(io, objects, path[0..2], false) catch return error.Unsupported).dir;
+    const sub = (Directory.open(io, objects, hex[0..2], false) catch |err|
+        return if (err == error.FileNotFound) null else error.Unsupported).dir;
     defer sub.close(io);
-    const compressed = try readBounded(allocator, io, sub, path[3..], limit + 4096);
+    const compressed = (try readOptional(allocator, io, sub, hex[2..], limit_bounded + 4096)) orelse return null;
     defer allocator.free(compressed);
     var input = Io.Reader.fixed(compressed);
     var inflate_buf: [std.compress.flate.max_window_len]u8 = undefined;
     var inflate: std.compress.flate.Decompress = .init(&input, .zlib, &inflate_buf);
-    return inflate.reader.allocRemaining(allocator, .limited(limit)) catch |err| switch (err) {
+    return inflate.reader.allocRemaining(allocator, .limited(limit_bounded)) catch |err| switch (err) {
         error.StreamTooLong => error.TooLarge,
         error.OutOfMemory => error.OutOfMemory,
         else => error.Invalid,
     };
 }
 
-/// Checks the canonical loose object's type, declared size, and object identity.
+/// Checks the canonical object's type, declared size, and identity, regardless of storage.
 pub fn readTypedObject(allocator: Allocator, io: Io, git: Dir, oid: Oid, kind: []const u8, limit: usize) Error![]u8 {
-    const raw = looseObject(allocator, io, git, oid, limit) catch |err|
-        return if (err == error.ReadFailed) error.Unsupported else err;
+    var cache: PackCache = .{};
+    defer cache.deinit(allocator, io);
+    return readTypedObjectCached(allocator, io, git, oid, kind, limit, &cache, null) catch |err| switch (err) {
+        error.Canceled => unreachable,
+        else => |failure| return failure,
+    };
+}
+
+pub fn readTypedObjectCached(allocator: Allocator, io: Io, git: Dir, oid: Oid, kind: []const u8, limit: usize, cache: *PackCache, cancel: Cancel) (Error || error{Canceled})![]u8 {
+    if (cancel) |flag| if (flag.load(.acquire)) return error.Canceled;
+    const raw = (try readLooseOptional(allocator, io, git, oid, limit)) orelse
+        try cache.read(allocator, io, git, oid, @min(limit, max_object_bytes), cancel);
     errdefer allocator.free(raw);
+    if (cancel) |flag| if (flag.load(.acquire)) return error.Canceled;
     const end = std.mem.indexOfScalar(u8, raw, 0) orelse return error.Invalid;
     if (end <= kind.len + 1 or !std.mem.startsWith(u8, raw, kind) or raw[kind.len] != ' ') return error.Invalid;
     const length = raw[kind.len + 1 .. end];

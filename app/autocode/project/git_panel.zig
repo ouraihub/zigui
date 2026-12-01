@@ -59,6 +59,7 @@ const Scan = struct {
     cancel: *const std.atomic.Value(bool),
     snapshot: *Result.Snapshot,
     paths: std.StringArrayHashMapUnmanaged(Pair) = .{},
+    packs: git.PackCache = .{},
     rows: std.ArrayList(Change) = .empty,
     path_bytes: usize = 0,
     tree_visits: usize = max_entries,
@@ -99,7 +100,7 @@ const Scan = struct {
 
     fn object(self: *Scan, id: Oid, kind: []const u8, limit: usize) Error![]u8 {
         if (self.object_bytes < 64) return error.TooLarge;
-        const bytes = try git.readTypedObject(self.model.allocator, self.model.io, self.gitdir, id, kind, @min(limit, self.object_bytes));
+        const bytes = try git.readTypedObjectCached(self.model.allocator, self.model.io, self.gitdir, id, kind, @min(limit, self.object_bytes), &self.packs, self.cancel);
         self.object_bytes -= bytes.len;
         return bytes;
     }
@@ -426,6 +427,7 @@ const Scan = struct {
 fn fill(model: *project.Model, gitdir: Dir, cancel: *const std.atomic.Value(bool), snapshot: *Result.Snapshot) Error!void {
     var state: Scan = .{ .model = model, .gitdir = gitdir, .cancel = cancel, .snapshot = snapshot };
     defer state.paths.deinit(model.allocator);
+    defer state.packs.deinit(model.allocator, model.io);
     try state.check();
     for ([_][]const u8{ "commondir", "reftable" }) |name| {
         if (gitdir.statFile(model.io, name, .{ .follow_symlinks = false })) |_| return error.Unsupported else |err| {

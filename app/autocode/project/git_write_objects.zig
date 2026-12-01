@@ -1,4 +1,4 @@
-//! SHA-1 loose objects and bounded tree comparison for the write backend.
+//! SHA-1 object storage and bounded tree comparison for the write backend.
 const std = @import("std");
 const git = @import("git.zig");
 const fs = @import("git_write_fs.zig");
@@ -18,6 +18,10 @@ pub const Entry = struct {
 
     pub fn lessThan(_: void, a: Entry, b: Entry) bool {
         return std.mem.order(u8, a.path, b.path) == .lt;
+    }
+
+    pub fn same(a: Entry, b: Entry) bool {
+        return a.mode == b.mode and std.mem.eql(u8, &a.oid, &b.oid);
     }
 };
 
@@ -52,6 +56,23 @@ pub fn validate(entries: []const Entry) !void {
     }
 }
 
+pub fn update(a: Allocator, entries: *std.ArrayList(Entry), path: []const u8, next: ?Entry) !bool {
+    const at = find(entries.items, path);
+    const exists = at < entries.items.len and std.mem.eql(u8, entries.items[at].path, path);
+    if (exists and next != null and Entry.same(entries.items[at], next.?)) return false;
+    if (next) |item| {
+        if (exists) {
+            entries.items[at] = item;
+        } else {
+            if (entries.items.len == max_entries) return error.TooLarge;
+            try entries.insert(a, at, item);
+        }
+    } else if (exists) {
+        _ = entries.orderedRemove(at);
+    } else return false;
+    return true;
+}
+
 pub const Objects = struct {
     a: Allocator,
     io: Io,
@@ -60,6 +81,11 @@ pub const Objects = struct {
     read_budget: usize = 128 * 1024 * 1024,
     visits: usize = max_entries,
     path_budget: usize = 16 * 1024 * 1024,
+    cache: git.PackCache = .{},
+
+    pub fn deinit(self: *Objects) void {
+        self.cache.deinit(self.a, self.io);
+    }
 
     pub fn put(self: *Objects, kind: []const u8, body: []const u8, known_oid: ?Oid) !Oid {
         var header_buf: [32]u8 = undefined;
@@ -111,18 +137,35 @@ pub const Objects = struct {
 
     pub fn read(self: *Objects, kind: []const u8, oid: Oid) ![]u8 {
         if (self.read_budget == 0) return error.TooLarge;
-        const raw = git.looseObject(self.a, self.io, self.git_dir, oid, @min(self.read_budget, git.max_object_bytes)) catch |err|
+        const raw = git.readTypedObjectCached(self.a, self.io, self.git_dir, oid, kind, @min(self.read_budget, git.max_object_bytes), &self.cache, null) catch |err|
             return if (err == error.ReadFailed) error.Unsupported else err;
         errdefer self.a.free(raw);
+        if (raw.len > @min(self.read_budget, git.max_object_bytes)) return error.TooLarge;
         self.read_budget -= raw.len;
-        const nul = std.mem.indexOfScalar(u8, raw, 0) orelse return error.Invalid;
-        if (nul <= kind.len or !std.mem.startsWith(u8, raw, kind) or raw[kind.len] != ' ') return error.Invalid;
-        const size = std.fmt.parseInt(usize, raw[kind.len + 1 .. nul], 10) catch return error.Invalid;
-        if (size != raw.len - nul - 1) return error.Invalid;
-        var actual: Oid = undefined;
-        Sha.hash(raw, &actual, .{});
-        if (!std.mem.eql(u8, &actual, &oid)) return error.Invalid;
         return raw;
+    }
+
+    pub fn verifyChanges(self: *Objects, entries: []const Entry, head: []const Entry, patterns: []const []const u8, reviewed: usize) !void {
+        var changed: usize = 0;
+        for (entries) |entry| {
+            const before = get(head, entry.path);
+            if (before != null and Entry.same(before.?, entry)) continue;
+            changed += 1;
+            if (changed > reviewed) return error.UnreviewedChanges;
+        }
+        for (head) |entry| {
+            if (get(entries, entry.path) != null) continue;
+            try fs.checkPrivate(patterns, entry.path);
+            changed += 1;
+            if (changed > reviewed) return error.UnreviewedChanges;
+        }
+        if (changed == 0) return error.NothingToCommit;
+        if (changed != reviewed) return error.UnreviewedChanges;
+        for (entries) |entry| {
+            const before = get(head, entry.path);
+            if (before != null and std.mem.eql(u8, &before.?.oid, &entry.oid)) continue;
+            self.a.free(try self.read("blob", entry.oid));
+        }
     }
 
     pub fn headEntries(self: *Objects, head: ?Oid) ![]const Entry {
@@ -149,9 +192,7 @@ pub const Objects = struct {
             if (self.visits == 0) return error.TooLarge;
             self.visits -= 1;
             const mode_end = std.mem.indexOfScalar(u8, body, ' ') orelse return error.Invalid;
-            const mode: u32 = if (std.mem.eql(u8, body[0..mode_end], "40000")) 0o40000 else if (
-                std.mem.eql(u8, body[0..mode_end], "100644")) 0o100644 else if (
-                std.mem.eql(u8, body[0..mode_end], "100755")) 0o100755 else return error.Unsupported;
+            const mode: u32 = if (std.mem.eql(u8, body[0..mode_end], "40000")) 0o40000 else if (std.mem.eql(u8, body[0..mode_end], "100644")) 0o100644 else if (std.mem.eql(u8, body[0..mode_end], "100755")) 0o100755 else return error.Unsupported;
             const name_end = std.mem.indexOfScalarPos(u8, body, mode_end + 1, 0) orelse return error.Invalid;
             const name = body[mode_end + 1 .. name_end];
             if (body.len - name_end - 1 < Sha.digest_length or std.mem.indexOfScalar(u8, name, '/') != null or

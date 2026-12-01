@@ -27,6 +27,7 @@ pub fn blame(model: *project.Model, relative: []const u8, current: []const u8, c
     };
     defer dir.close(model.io);
     var store: objects.Store = .{ .a = model.allocator, .io = model.io, .dir = dir, .cancel = cancel };
+    defer store.deinit();
     fill(&store, relative, current, &result) catch |err| {
         if (err == error.Canceled) return error.Canceled;
         result.status = if (result.lines.len != 0) .partial else history.statusFor(err);

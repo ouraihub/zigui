@@ -49,7 +49,7 @@ pub fn statusFor(err: (Error || error{NotRepository})) contract.GitReadStatus {
     };
 }
 
-/// An explicit request scans local and remote-tracking branch refs and their loose ancestry.
+/// An explicit request scans local and remote-tracking branch refs and their ancestry.
 pub fn scan(model: *Model, cancel: *const std.atomic.Value(bool)) error{Canceled}!History {
     try objects.check(cancel);
     var result: History = .{ .arena = .init(model.allocator) };
@@ -117,6 +117,7 @@ fn fill(a: Allocator, io: Io, dir: Dir, cancel: Cancel, result: *History) Error!
     result.branches = branches.items;
     if (refs.partial) result.status = .partial;
     var store: objects.Store = .{ .a = a, .io = io, .dir = dir, .cancel = cancel };
+    defer store.deinit();
     try collectCommits(&store, result);
     try objects.check(cancel);
 }
@@ -336,6 +337,7 @@ pub fn resolveDefaultMergeBase(a: Allocator, io: Io, gitdir: Dir, head: Oid, can
     const tip = try resolveDefaultBranch(a, io, gitdir, cancel);
     try objects.check(cancel);
     var store: objects.Store = .{ .a = a, .io = io, .dir = gitdir, .cancel = cancel };
+    defer store.deinit();
     return merge_base.find(&store, head, tip orelse return null);
 }
 

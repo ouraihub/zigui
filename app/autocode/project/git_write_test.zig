@@ -195,7 +195,9 @@ test "Git writes reject redirects, unsafe worktree paths, and unsupported index 
     try repo.file("file", "data");
     try repo.file(".git/config", "[includeIf \"gitdir:**\"]\npath = ../external\n");
     try t.expectError(error.Unsupported, repo.run(.{ .stage = "file" }));
-    try repo.file(".git/config", "[core]\nrepositoryformatversion = 0\n");
+    try repo.file(".git/config", "[core]\nbare = false\\\n[remote \"origin\"]\nurl = C:\\\\repo\n");
+    try t.expectError(error.Unsupported, repo.run(.{ .stage = "file" }));
+    try repo.file(".git/config", "[core]\nrepositoryformatversion = 0\n[remote \"origin\"]\nurl = C:\\\\repo\n");
     try repo.file(".git/objects/info/alternates", "../../outside\n");
     try t.expectError(error.Unsupported, repo.run(.{ .stage = "file" }));
     try repo.tmp.dir.deleteFile(io, ".git/objects/info/alternates");
@@ -353,4 +355,42 @@ test "Git hunks distinguish an absent path from an empty file" {
     try repo.run(.{ .hunk = hunk });
     try repo.expectIndex(&.{"base"}, &.{""});
     try t.expectError(error.FileNotFound, repo.read("base"));
+}
+
+test "Git writes a loose ref shadowing a packed branch" {
+    var repo: Repo = .{ .tmp = t.tmpDir(.{}) };
+    defer repo.tmp.cleanup();
+    try repo.setup();
+    try repo.run(.{ .init = "work/topic" });
+    try repo.file("file", "first");
+    try repo.run(.{ .stage = "file" });
+    try repo.run(try repo.review(1));
+
+    const head = (try repo.review(1)).commit.head_oid.?;
+    var buf: [128]u8 = undefined;
+    const packed_text = try std.fmt.bufPrint(&buf, "# pack-refs with: sorted\n{x} refs/heads/work/topic\n", .{&head});
+    try repo.file(".git/packed-refs", packed_text);
+    try repo.tmp.dir.deleteTree(io, ".git/refs/heads/work");
+
+    try repo.file("file", "second");
+    try repo.run(.{ .stage = "file" });
+    try repo.run(.{ .unstage = "file" });
+    try repo.expectIndex(&.{"file"}, &.{"first"});
+    try t.expectError(error.FileNotFound, repo.read(".git/refs/heads/work/topic"));
+    try repo.run(.{ .stage = "file" });
+    const review = try repo.review(1);
+    try repo.run(review);
+    try t.expectError(error.HeadChanged, repo.run(review));
+    try repo.expectFile(".git/packed-refs", packed_text);
+    const latest = (try repo.review(0)).commit.head_oid.?;
+    try t.expect(!std.mem.eql(u8, &head, &latest));
+    var loose_buf: [41]u8 = undefined;
+    try repo.expectFile(".git/refs/heads/work/topic", try std.fmt.bufPrint(&loose_buf, "{x}\n", .{&latest}));
+    const dir = try repo.tmp.dir.openDir(io, ".git", .{});
+    defer dir.close(io);
+    const raw = try git.looseObject(a, io, dir, latest, 1024);
+    defer a.free(raw);
+    var parent_buf: [48]u8 = undefined;
+    const parent = try std.fmt.bufPrint(&parent_buf, "\nparent {x}", .{&head});
+    try t.expect(std.mem.indexOf(u8, git.payload(raw), parent) != null);
 }

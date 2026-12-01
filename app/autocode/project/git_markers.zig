@@ -42,7 +42,9 @@ fn indexed(a: std.mem.Allocator, io: std.Io, dir: Dir, path: []const u8, cancel:
     }
     try reader.finish(cancel);
     const id = oid orelse return null;
-    return git.payload(try git.readTypedObject(a, io, dir, id, "blob", 256 * 1024 + 32));
+    var packs: git.PackCache = .{};
+    defer packs.deinit(a, io);
+    return git.payload(try git.readTypedObjectCached(a, io, dir, id, "blob", 256 * 1024 + 32, &packs, cancel));
 }
 
 fn lines(a: std.mem.Allocator, text: []const u8) ![][]const u8 {
