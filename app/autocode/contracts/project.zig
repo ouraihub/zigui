@@ -11,6 +11,45 @@ pub const GitMark = struct {
     pub const Kind = enum { added, modified, deleted };
 };
 
+pub const GitChange = struct {
+    path: []const u8,
+    staged: ?Status = null,
+    worktree: ?Status = null,
+    staged_stats: ?Stats = null,
+    worktree_stats: ?Stats = null,
+    openable: bool = false,
+    staged_diff: ?Diff = null,
+    worktree_diff: ?Diff = null,
+
+    /// Bounded raw text from the same worker snapshot as the status row.
+    pub const Diff = struct { before: []const u8, after: []const u8 };
+
+    pub const Status = enum { added, modified, deleted, untracked, conflict };
+    pub const Stats = struct { added: usize = 0, deleted: usize = 0 };
+};
+
+/// A ready snapshot owns its rows and paths; move the result and deinitialize it once.
+pub const GitPanelResult = union(enum) {
+    not_repository,
+    unsupported,
+    unavailable,
+    ready: Snapshot,
+
+    pub const Snapshot = struct {
+        arena: std.heap.ArenaAllocator,
+        changes: []const GitChange = &.{},
+        limited: bool = false,
+        index_digest: ?[20]u8 = null,
+        head_oid: ?[20]u8 = null,
+        head_digest: ?[20]u8 = null,
+    };
+
+    pub fn deinit(self: *GitPanelResult) void {
+        if (self.* == .ready) self.ready.arena.deinit();
+        self.* = undefined;
+    }
+};
+
 /// A stable tree row. `id` is the normalized relative path and aliases `relative_path`.
 /// `parent` is an index in the same immutable snapshot, or null for the root row.
 pub const Entry = struct {

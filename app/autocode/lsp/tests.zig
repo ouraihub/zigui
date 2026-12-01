@@ -7,6 +7,7 @@ test {
     _ = @import("session.zig");
     _ = @import("grants.zig");
     _ = @import("uri.zig");
+    _ = @import("document_features.zig");
 }
 
 test "restricted workspaces cannot prepare or approve a language server" {

@@ -90,7 +90,7 @@ fn unified(a: std.mem.Allocator, aligned: []const Pair) []const Pair {
 
 fn cell(c: *ui.Context, value: ?[]const u8, other: ?[]const u8, changed: bool, removed: bool, words: bool, font_size: f32) void {
     const fill = if (removed) c.theme.accent_pressed else c.theme.focus;
-    const col = ui.div(c).row().w(0).grow(1).hFull().itemsCenter().clip();
+    const col = ui.div(c).row().wFull().hFull().itemsCenter().clip();
     defer col.end();
     const source = value orelse return;
     if (changed) _ = col.bg(fill.withAlpha(0.14));
@@ -130,4 +130,20 @@ test "comparison aligns an insertion and highlights complete UTF-8 characters" {
     try t.expectEqual(@as(usize, 3), diff.len);
     try t.expect(diff[1].old == null and diff[1].changed and !diff[2].changed);
     try t.expectEqual([2]usize{ 1, 5 }, different("a😀b", "a😃b"));
+    const Fixture = struct {
+        fn draw(_: *const @This(), c: *ui.Context) void {
+            const pane = ui.div(c).row().wFull().h(100);
+            defer pane.end();
+            const region = ui.div(c).w(0).grow(1);
+            defer region.end();
+            const prefs: E.Settings = .{};
+            @import("editor_diff.zig").draw(c, &.{"old"}, "replacement", &prefs, null, 80, 14);
+        }
+    };
+    var fixture: Fixture = .{};
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 500, .h = 160 } });
+    defer tester.deinit();
+    tester.frame(ui.View.init(&fixture, Fixture.draw));
+    const line = try tester.node("replacement");
+    try t.expect(line.rect.w >= tester.ctx.text.width("replacement", line.content.text.style));
 }

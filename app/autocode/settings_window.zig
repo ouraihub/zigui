@@ -41,6 +41,15 @@ pub fn projectAppearance(self: *Workbench, buffer_size: f32) void {
     }
     const space = &self.shell.workspace;
     space.editor_appearance = a.editor;
+    const previous = &space.editor_settings;
+    const next = &self.config.editor;
+    if (previous.number(.project_panel_default_width, null) != next.number(.project_panel_default_width, null))
+        self.shell.left.panel.extent = next.number(.project_panel_default_width, null);
+    inline for (.{ .search, .outline, .git }, .{ .search_panel_default_width, .outline_panel_default_width, .git_panel_default_width }) |panel, id| {
+        if (previous.number(id, null) != next.number(id, null)) self.shell.panels.widths.set(panel, null);
+    }
+    if (previous.flag(.terminal_flexible, null) != next.flag(.terminal_flexible, null))
+        self.shell.terminal_extents = .initFill(null);
     space.editor_settings = self.config.editor;
     space.system_auto_hide_scrollbars = @import("platform/windows/appearance.zig").autoHideScrollbars();
     space.buffer_typeface = a.buffer;
@@ -374,7 +383,7 @@ fn applyAppearanceJson(self: *Workbench, reload: bool) void {
     const page = &self.shell.preferences;
     const failed = if (applyTerminalSettingsChecked(self, if (reload) .reload_terminal_json else .edit_settings_json)) false else |_| true;
     switch (page.section) {
-        .editor, .languages_tools, .search_files, .window_layout => page.editor_save_failed = failed,
+        .editor, .languages_tools, .search_files, .window_layout, .panels => page.editor_save_failed = failed,
         else => page.appearance_save_failed = failed,
     }
 }

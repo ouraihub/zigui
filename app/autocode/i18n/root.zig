@@ -245,6 +245,9 @@ pub const Message = enum {
     agent_no_command_suggestions,
     agent_model_rejected,
     centered_layout,
+    search_panel,
+    outline_panel,
+    git_panel,
 };
 
 const catalog = [@typeInfo(Message).@"enum".field_names.len][2][]const u8{
@@ -489,4 +492,7 @@ const catalog = [@typeInfo(Message).@"enum".field_names.len][2][]const u8{
     .{ "没有匹配的可用命令", "No matching available commands" },
     .{ "引擎未确认所选模型或推理强度，消息未发送。", "Engine did not confirm the selected model or effort; message not sent." },
     .{ "切换居中布局", "Toggle Centered Layout" },
+    .{ "搜索面板", "Search Panel" },
+    .{ "大纲面板", "Outline Panel" },
+    .{ "Git 面板", "Git Panel" },
 };

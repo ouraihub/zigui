@@ -50,14 +50,16 @@ fn validRef(path: []const u8) bool {
     var parts = std.mem.splitScalar(u8, path, '/');
     while (parts.next()) |part| {
         if (part.len == 0 or std.mem.eql(u8, part, ".") or std.mem.eql(u8, part, "..") or
-            part[part.len - 1] == '.' or std.mem.indexOf(u8, part, "@{") != null) return false;
-        for (part) |ch| if (ch < 0x20 or ch == 0x7f or std.mem.indexOfScalar(u8, "~^:?*[\\", ch) != null) return false;
+            part[part.len - 1] == '.' or part[part.len - 1] == ' ' or std.mem.indexOf(u8, part, "@{") != null) return false;
+        for (part) |ch| if (ch <= 0x20 or ch == 0x7f or std.mem.indexOfScalar(u8, "~^:?*[\\<>\"|", ch) != null) return false;
     }
     return true;
 }
 
-fn validHeadOid(bytes: []const u8) ?Oid {
-    return if (bytes.len == 40) parseHexOid(bytes) else null;
+pub fn validHeadOid(bytes: []const u8) ?Oid {
+    if (bytes.len != 40) return null;
+    for (bytes) |ch| if (!std.ascii.isHex(ch)) return null;
+    return parseHexOid(bytes);
 }
 
 /// Display-only HEAD, including packed and unborn branches. Do not resolve the ref.
@@ -86,7 +88,9 @@ pub fn branch(allocator: Allocator, io: Io, root: Dir) Branch {
     return result;
 }
 
-fn readBounded(allocator: Allocator, io: Io, dir: Dir, path: []const u8, limit: usize) Error![]u8 {
+pub fn readBounded(allocator: Allocator, io: Io, dir: Dir, path: []const u8, limit: usize) Error![]u8 {
+    const before = dir.statFile(io, path, .{ .follow_symlinks = false }) catch return error.ReadFailed;
+    if (before.kind != .file) return error.ReadFailed;
     const file = dir.openFile(io, path, .{ .allow_directory = false, .follow_symlinks = false }) catch return error.ReadFailed;
     defer file.close(io);
     const stat = file.stat(io) catch return error.ReadFailed;
@@ -109,40 +113,91 @@ fn parseHexOid(bytes: []const u8) ?Oid {
 }
 
 fn headOid(allocator: Allocator, io: Io, git: Dir) Error!Oid {
+    return (readHead(allocator, io, git, null) catch |err| switch (err) {
+        error.Canceled => unreachable,
+        else => |failure| return failure,
+    }) orelse error.Unsupported;
+}
+
+/// Only a direct on-disk HEAD or an in-directory loose/packed branch ref is used.
+pub fn readHead(allocator: Allocator, io: Io, git: Dir, cancel: ?*const std.atomic.Value(bool)) (Error || error{Canceled})!?Oid {
     const text = try readBounded(allocator, io, git, "HEAD", 256);
     defer allocator.free(text);
+    return resolveHead(allocator, io, git, text, cancel);
+}
+
+pub fn resolveHead(allocator: Allocator, io: Io, git: Dir, text: []const u8, cancel: ?*const std.atomic.Value(bool)) (Error || error{Canceled})!?Oid {
     const line = std.mem.trim(u8, text, " \t\r\n");
-    if (std.mem.startsWith(u8, line, "ref: ")) {
-        const ref = line[6..];
-        if (!validRef(ref)) return error.Unsupported;
-        const value = try readBounded(allocator, io, git, ref, 128);
-        defer allocator.free(value);
-        return validHeadOid(std.mem.trim(u8, value, " \t\r\n")) orelse error.Invalid;
+    if (!std.mem.startsWith(u8, line, "ref: ")) return @as(?Oid, validHeadOid(line) orelse return error.Unsupported);
+    const ref = line[5..];
+    if (!validRef(ref) or !std.mem.startsWith(u8, ref, "refs/heads/") or
+        !@import("editor_file.zig").validRelative(ref)) return error.Unsupported;
+    if (try readRef(allocator, io, git, ref)) |id| return id;
+    const packed_refs = try readOptional(allocator, io, git, "packed-refs", 2 * 1024 * 1024) orelse return null;
+    defer allocator.free(packed_refs);
+    var lines = std.mem.splitScalar(u8, packed_refs, '\n');
+    while (lines.next()) |raw| {
+        if (cancel) |flag| if (flag.load(.acquire)) return error.Canceled;
+        if (raw.len <= 41 or raw[40] != ' ') continue;
+        if (std.mem.eql(u8, std.mem.trimEnd(u8, raw[41..], "\r"), ref))
+            return @as(?Oid, validHeadOid(raw[0..40]) orelse return error.Invalid);
     }
-    return validHeadOid(line) orelse error.Invalid;
+    return null;
+}
+
+fn readRef(allocator: Allocator, io: Io, git: Dir, ref: []const u8) Error!?Oid {
+    const Directory = @import("links.zig").Directory;
+    var dir = git;
+    var owned = false;
+    defer if (owned) dir.close(io);
+    var parts = std.mem.splitScalar(u8, ref, '/');
+    while (parts.next()) |part| {
+        if (parts.peek() == null) {
+            const text = try readOptional(allocator, io, dir, part, 128) orelse return null;
+            defer allocator.free(text);
+            return @as(?Oid, validHeadOid(std.mem.trim(u8, text, " \t\r\n")) orelse return error.Unsupported);
+        }
+        const next = (Directory.open(io, dir, part, false) catch |err|
+            return if (err == error.FileNotFound) null else error.Unsupported).dir;
+        if (owned) dir.close(io);
+        dir = next;
+        owned = true;
+    }
+    unreachable;
+}
+
+pub fn readOptional(allocator: Allocator, io: Io, dir: Dir, name: []const u8, limit: usize) Error!?[]u8 {
+    const stat = dir.statFile(io, name, .{ .follow_symlinks = false }) catch |err|
+        return if (err == error.FileNotFound) null else error.ReadFailed;
+    if (stat.kind != .file) return error.Unsupported;
+    return try readBounded(allocator, io, dir, name, limit);
 }
 
 fn object(allocator: Allocator, io: Io, git: Dir, oid: Oid) Error![]u8 {
-    var hex: [40]u8 = undefined;
-    _ = std.fmt.bufPrint(&hex, "{x}", .{oid}) catch return error.Invalid;
+    return looseObject(allocator, io, git, oid, max_object_bytes);
+}
+
+pub fn looseObject(allocator: Allocator, io: Io, git: Dir, oid: Oid, limit: usize) Error![]u8 {
+    const hex = std.fmt.bytesToHex(oid, .lower);
     var path: [41]u8 = undefined;
     path[0..2].* = hex[0..2].*;
     path[2] = '/';
     @memcpy(path[3..], hex[2..]);
-    var objects = git.openDir(io, "objects", .{ .iterate = false, .follow_symlinks = false }) catch return error.Unsupported;
+    const Directory = @import("links.zig").Directory;
+    const objects = (Directory.open(io, git, "objects", false) catch return error.Unsupported).dir;
     defer objects.close(io);
-    var sub = objects.openDir(io, path[0..2], .{ .iterate = false, .follow_symlinks = false }) catch return error.Unsupported;
+    const sub = (Directory.open(io, objects, path[0..2], false) catch return error.Unsupported).dir;
     defer sub.close(io);
-    const compressed = try readBounded(allocator, io, sub, path[3..], max_object_bytes);
+    const compressed = try readBounded(allocator, io, sub, path[3..], limit + 4096);
     defer allocator.free(compressed);
     var input = Io.Reader.fixed(compressed);
     var inflate_buf: [std.compress.flate.max_window_len]u8 = undefined;
     var inflate: std.compress.flate.Decompress = .init(&input, .zlib, &inflate_buf);
-    var output: std.Io.Writer.Allocating = .init(allocator);
-    defer output.deinit();
-    _ = inflate.reader.streamRemaining(&output.writer) catch return error.Invalid;
-    if (output.written().len > max_object_bytes) return error.TooLarge;
-    return allocator.dupe(u8, output.written());
+    return inflate.reader.allocRemaining(allocator, .limited(limit)) catch |err| switch (err) {
+        error.StreamTooLong => error.TooLarge,
+        error.OutOfMemory => error.OutOfMemory,
+        else => error.Invalid,
+    };
 }
 
 fn treeFile(allocator: Allocator, io: Io, git: Dir, commit: Oid, relative: []const u8) Error!?[]u8 {
@@ -218,4 +273,115 @@ test "git diff marks classify added and deleted lines" {
     const deleted = try diff(t.allocator, "one\ntwo\n", "one\n");
     defer t.allocator.free(deleted);
     try t.expect(deleted.len > 0 and deleted[0].kind == .deleted);
+}
+
+pub fn payload(raw: []const u8) []const u8 {
+    return raw[std.mem.indexOfScalar(u8, raw, 0).? + 1 ..];
+}
+
+pub fn matchesBlob(bytes: []const u8, wanted: Oid) bool {
+    return std.mem.eql(u8, &blobOid(bytes), &wanted);
+}
+
+pub fn blobOid(bytes: []const u8) Oid {
+    const Sha = std.crypto.hash.Sha1;
+    var hash: Sha = .init(.{});
+    var header: [32]u8 = undefined;
+    hash.update(std.fmt.bufPrint(&header, "blob {d}\x00", .{bytes.len}) catch unreachable);
+    hash.update(bytes);
+    var digest: Oid = undefined;
+    hash.final(&digest);
+    return digest;
+}
+
+pub fn textLines(bytes: []const u8) ?usize {
+    if (std.mem.indexOfScalar(u8, bytes, 0) != null or !std.unicode.utf8ValidateSlice(bytes)) return null;
+    return std.mem.count(u8, bytes, "\n") + @intFromBool(bytes.len != 0 and bytes[bytes.len - 1] != '\n');
+}
+
+// A one-line replacement is exact; omit stats for arbitrary multi-hunk diffs.
+pub fn lineStats(old: []const u8, new: []const u8) ?@import("autocode_project_contract").GitChange.Stats {
+    const a = textLines(old) orelse return null;
+    const b = textLines(new) orelse return null;
+    if (std.mem.eql(u8, old, new)) return .{ .added = 0, .deleted = 0 };
+    if (a == 0 or b == 0 or (a == 1 and b == 1)) return .{ .added = b, .deleted = a };
+    return null;
+}
+
+test "Git panel reads index, HEAD, untracked and filter policy without a Git process" {
+    const t = std.testing;
+    const project = @import("root.zig");
+    const panel = @import("git_panel.zig");
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var absolute: [Dir.max_path_bytes]u8 = undefined;
+    const len = try tmp.dir.realPath(t.io, &absolute);
+    var model = try project.Model.init(t.allocator, t.io, absolute[0..len], .{});
+    defer model.deinit();
+    var cancel: std.atomic.Value(bool) = .init(false);
+    try t.expect((try panel.scan(&model, &cancel)) == .not_repository);
+    const old = try fixtureObject(tmp.dir, "blob 4\x00old\n");
+    const staged = try fixtureObject(tmp.dir, "blob 7\x00staged\n");
+    var buffer: [128]u8 = undefined;
+    const tree = try fixtureObject(tmp.dir, try std.fmt.bufPrint(&buffer, "tree 72\x00100644 gone.txt\x00{s}100644 work.txt\x00{s}", .{ &old, &old }));
+    const tree_hex = std.fmt.bytesToHex(tree, .lower);
+    const commit = try fixtureObject(tmp.dir, try std.fmt.bufPrint(&buffer, "commit 46\x00tree {s}\n", .{&tree_hex}));
+    const commit_hex = std.fmt.bytesToHex(commit, .lower);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = ".git/HEAD", .data = "ref: refs/heads/main\n" });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = ".git/packed-refs", .data = try std.fmt.bufPrint(&buffer, "{s} refs/heads/main\n", .{&commit_hex}) });
+    var index: [12 + 72 + 20]u8 = @splat(0);
+    @memcpy(index[0..4], "DIRC");
+    std.mem.writeInt(u32, index[4..8], 2, .big);
+    std.mem.writeInt(u32, index[8..12], 1, .big);
+    std.mem.writeInt(u32, index[36..40], 0o100644, .big);
+    @memcpy(index[52..72], &staged);
+    std.mem.writeInt(u16, index[72..74], 8, .big);
+    @memcpy(index[74..82], "work.txt");
+    try tmp.dir.writeFile(t.io, .{ .sub_path = ".git/index", .data = &index });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "work.txt", .data = "edited\n" });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "new.txt", .data = "public\n" });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "ignored.tmp", .data = "ignored" });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "private.txt", .data = "private" });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = ".gitignore", .data = "*.tmp\n.gitignore\n" });
+    try model.configure(.{ .protected = &.{"private.txt"} });
+    var result = try panel.scan(&model, &cancel);
+    defer result.deinit();
+    try t.expect(result == .ready);
+    try t.expect(!result.ready.limited);
+    try t.expectEqual(@as(usize, 3), result.ready.changes.len);
+    const Change = @import("autocode_project_contract").GitChange;
+    const rows = result.ready.changes;
+    try t.expectEqualStrings("work.txt", rows[0].path);
+    try t.expectEqual(Change.Status.modified, rows[0].staged.?);
+    try t.expectEqual(Change.Status.modified, rows[0].worktree.?);
+    try t.expectEqual(Change.Stats{ .added = 1, .deleted = 1 }, rows[0].worktree_stats.?);
+    try t.expectEqualStrings("old\n", rows[0].staged_diff.?.before);
+    try t.expectEqualStrings("staged\n", rows[0].worktree_diff.?.before);
+    try t.expectEqualStrings("edited\n", rows[0].worktree_diff.?.after);
+    try t.expectEqualStrings("gone.txt", rows[1].path);
+    try t.expectEqual(Change.Status.deleted, rows[1].staged.?);
+    try t.expect(!rows[1].openable);
+    try t.expectEqualStrings("", rows[1].staged_diff.?.after);
+    try t.expectEqualStrings("new.txt", rows[2].path);
+    try t.expectEqual(Change.Status.untracked, rows[2].worktree.?);
+    cancel.store(true, .release);
+    try t.expectError(error.Canceled, panel.scan(&model, &cancel));
+}
+
+fn fixtureObject(dir: Dir, raw: []const u8) !Oid {
+    const t = std.testing;
+    var id: Oid = undefined;
+    std.crypto.hash.Sha1.hash(raw, &id, .{});
+    const hex = std.fmt.bytesToHex(id, .lower);
+    var path_buf: [64]u8 = undefined;
+    const path = try std.fmt.bufPrint(&path_buf, ".git/objects/{s}/{s}", .{ hex[0..2], hex[2..] });
+    try dir.createDirPath(t.io, path[0 .. ".git/objects/".len + 2]);
+    var out: Io.Writer.Allocating = .init(t.allocator);
+    defer out.deinit();
+    var buffer: [256]u8 = undefined;
+    var zlib = try std.compress.flate.Compress.Raw.init(&out.writer, &buffer, .zlib);
+    try zlib.writer.writeAll(raw);
+    try zlib.finish();
+    try dir.writeFile(t.io, .{ .sub_path = path, .data = out.written() });
+    return id;
 }

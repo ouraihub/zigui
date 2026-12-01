@@ -33,6 +33,8 @@ pub const Command = enum {
     open_model_services,
     debugger_panel,
     centered_layout,
+    outline_panel,
+    git_panel,
 
     /// Stable action names used by persisted global/workspace keymaps.
     pub fn keymapAction(command: Command) []const u8 {
@@ -68,6 +70,8 @@ pub const Command = enum {
             .open_model_services => "model_selector::Open",
             .debugger_panel => "debugger_panel::ToggleFocus",
             .centered_layout => "workspace::ToggleCenteredLayout",
+            .outline_panel => "outline_panel::ToggleFocus",
+            .git_panel => "git_panel::ToggleFocus",
         };
     }
 
@@ -126,6 +130,8 @@ pub const Command = enum {
             .open_model_services => .model_services,
             .debugger_panel => .debugger_panel,
             .centered_layout => .centered_layout,
+            .outline_panel => .outline_panel,
+            .git_panel => .git_panel,
         };
     }
 };
@@ -271,10 +277,10 @@ pub const Group = enum(u8) {
                 rule,
                 run(.project_panel, "Ctrl+Shift+E"),
                 run(.reveal_file, ""),
-                unavailable("大纲面板", "Outline Panel", ""),
+                run(.outline_panel, ""),
                 .{ .action = .terminal, .names = .{ "终端面板", "Terminal Panel" } },
                 run(.debugger_panel, ""),
-                unavailable("Git 面板", "Git Panel", ""),
+                run(.git_panel, ""),
                 rule,
                 unavailable("诊断", "Diagnostics", ""),
             },

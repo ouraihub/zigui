@@ -74,6 +74,21 @@ pub const Picker = struct {
             return null;
         defer dialog.end();
         dialog.setName(title);
+        const selection = self.drawContents(c, locale, space, available, recent, @min(c.size.h, 365), dialog.panel.id());
+        if (selection != null) dialog.dismiss();
+        return selection;
+    }
+
+    /// Draw in a width-constrained dock body. Picks never close or reset it.
+    pub fn drawDock(self: *Picker, c: *ui.Context, locale: i18n.Locale, space: *const Workspace, height: f32) ?Selection {
+        std.debug.assert(self.mode == .project);
+        if (height <= 0) return null;
+        const body = ui.div(c).wFull().h(height).scrollY().clip();
+        defer body.end();
+        return self.drawContents(c, locale, space, .full, &.{}, height, null);
+    }
+
+    fn drawContents(self: *Picker, c: *ui.Context, locale: i18n.Locale, space: *const Workspace, available: menu.Commands, recent: []const []const u8, height: f32, modal_id: ?ui.Id) ?Selection {
         const first = self.query == null;
         if (first) {
             self.query = .init(c.gpa);
@@ -91,7 +106,9 @@ pub const Picker = struct {
             .placeholder = label,
             .report_navigation = true,
         });
-        if (c.focus == 0) c.setFocus(c.preferredFocusWithin(dialog.panel.id()) orelse 0);
+        if (modal_id) |id| if (c.focus == 0) {
+            c.setFocus(c.preferredFocusWithin(id) orelse 0);
+        };
         const query = self.query.?.text();
         var filter = std.mem.trim(u8, query, " \t");
         var position: ?document.Position = null;
@@ -139,19 +156,17 @@ pub const Picker = struct {
                 .down => if (self.selected + 1 < results.len) self.selected + 1 else if (wrap) 0 else self.selected,
             };
         }
-        if (field.submitted and !self.submit_search) {
-            dialog.dismiss();
-            return results[self.selected];
-        }
+        var selection: ?Selection = if (field.submitted and !self.submit_search) results[self.selected] else null;
+        if (modal_id != null and selection != null) return selection;
         const is_project = self.mode == .project;
         const prefs = &space.editor_settings;
         const extra: usize = if (is_project) @intFromFloat(prefs.number(.expand_excerpt_lines, null)) else 0;
         if (is_project) {
-            const actions = ui.div(c).row().gap(c.theme.controls.gap);
+            const actions = if (modal_id == null) ui.div(c).gap(c.theme.controls.gap) else ui.div(c).row().gap(c.theme.controls.gap);
             defer actions.end();
             if (ui.button(c, if (locale == .zh_cn) "打开所选结果" else "Open selected result", .{ .key = "open-search-result" }).clicked) {
-                dialog.dismiss();
-                return results[self.selected];
+                if (modal_id != null) return results[self.selected];
+                selection = results[self.selected];
             }
             if (extra > 0 and ui.button(c, if (self.expanded)
                 (if (locale == .zh_cn) "收起上下文" else "Collapse context")
@@ -169,27 +184,26 @@ pub const Picker = struct {
         const line_h = c.text.lineHeight(.{ .size = c.theme.font_size });
         const radius = @min(32, context + if (self.expanded) extra else 0);
         const row_h = if (is_project) @max(base_row_h, line_h * @as(f32, @floatFromInt(2 + 2 * radius)) + 2 * m.inset) else base_row_h;
-        const reserve = if (self.mode == .project) 153 else @as(f32, 58);
+        const reserve: f32 = if (!is_project) 58 else if (modal_id != null) 153 else 3 * (line_h + 2 * m.button_pad_y + m.gap) + 2 * line_h;
         const reveal: ?ui.ListReveal = if (self.reveal_pending or field.changed or field.navigation != null)
             .{ .index = self.selected, .alignment = if (is_project and prefs.flag(.search_center_on_match, null)) .center else .minimum }
         else
             null;
-        const list = ui.virtualListScroll(c, "navigation-results", results.len, row_h, @max(base_row_h, @min(c.size.h, 365) - reserve), reveal);
+        const list = ui.virtualListScroll(c, "navigation-results", results.len, row_h, @max(base_row_h, height - reserve), reveal);
         if (list.stop != 0) self.reveal_pending = false;
         defer list.end();
         for (results[list.first..list.stop], list.first..) |item, index| {
-            if (row(c, locale, space, item, row_h, self.selected == index, radius)) {
+            if (row(c, locale, space, item, index, row_h, self.selected == index, radius)) {
                 if (item == .hit) {
                     const same_row = self.last_hit_click == index;
                     self.last_hit_click = index;
                     self.selected = index;
                     if (!same_row or !c.input.double_click or space.editor_settings.choice(editor.DoubleClick, .double_click_in_multibuffer, null) == .select) continue;
                 }
-                dialog.dismiss();
                 return item;
             }
         }
-        return null;
+        return selection;
     }
 
     fn projectMatches(
@@ -228,7 +242,7 @@ pub const Picker = struct {
             .invalid_regex => unreachable,
             .result => |result| if (result.limited) .project_search_limited else null,
         };
-        if (notice) |message| ui.text(c, locale.text(message), .{ .color = c.theme.muted });
+        if (notice) |message| ui.text(c, locale.text(message), .{ .color = c.theme.muted, .wrap = true });
         if (changed or !current or self.search != .result) return &.{};
         const hits = self.search.result.hits;
         const out = c.alloc().alloc(Selection, hits.len) catch @panic("search result rows");
@@ -318,6 +332,7 @@ fn row(
     locale: i18n.Locale,
     space: *const Workspace,
     item: Selection,
+    index: usize,
     height: f32,
     selected: bool,
     radius: usize,
@@ -330,7 +345,11 @@ fn row(
         .hit => |hit| c.alloc().print("{s}:{d}", .{ hit.path, hit.line + 1 }) catch
             @panic("search result label"),
     };
-    c.key(if (item == .command) @tagName(item.command) else label);
+    switch (item) {
+        .command => c.key(@tagName(item.command)),
+        .hit => c.keyInt(index),
+        else => c.key(label),
+    }
     const box = ui.div(c).row().wFull().h(height).shrink(0).gap(m.gap)
         .itemsCenter().px(m.gap).rounded(c.theme.radius).clip();
     defer box.end();
@@ -460,4 +479,40 @@ test "project search waits for typing to settle but submits immediately on Enter
     try t.expect(!model.picker.submit_search);
     tester.key(.enter, .{});
     try t.expect(model.picker.submit_search);
+}
+
+test "project search dock opens a result without dismissing or resetting the picker" {
+    const t = std.testing;
+    const Model = struct {
+        picker: Picker = .{ .mode = .project },
+        space: Workspace = .{},
+        picked: ?Selection = null,
+
+        fn draw(model: *@This(), c: *ui.Context) void {
+            if (model.picker.drawDock(c, .en, &model.space, 320)) |selection| model.picked = selection;
+        }
+    };
+    var model: Model = .{};
+    defer model.picker.deinit();
+    model.picker.query = .init(t.allocator);
+    try model.picker.query.?.setText("match");
+    model.picker.search_revision = model.picker.query.?.revision;
+    model.picker.search = .{ .result = .{
+        .arena = .init(t.allocator),
+        .hits = &.{
+            .{ .path = "first.txt", .line = 0, .excerpt = "match", .context = "match" },
+            .{ .path = "second.txt", .line = 1, .excerpt = "match", .context = "match" },
+        },
+    } };
+    model.picker.selected = 1;
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 270, .h = 360 } });
+    defer tester.deinit();
+    const view = ui.View.init(&model, Model.draw);
+    tester.frame(view);
+    try tester.click("Open selected result");
+    try t.expectEqualStrings("second.txt", model.picked.?.hit.path);
+    tester.frame(view);
+    try t.expectEqual(@as(usize, 1), model.picker.selected);
+    try t.expectEqualStrings("match", model.picker.query.?.text());
+    try t.expect(!model.picker.open);
 }

@@ -72,12 +72,18 @@ pub fn addWorkbench(
         .target = target,
         .optimize = optimize,
     });
+    const project_patterns = b.createModule(.{
+        .root_source_file = b.path("app/autocode/project/patterns.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
     const project = b.createModule(.{
         .root_source_file = b.path("app/autocode/project/root.zig"),
         .target = target,
         .optimize = optimize,
         .imports = &.{ .{ .name = "zigui_base", .module = base }, .{ .name = "autocode_project_contract", .module = project_contract } },
     });
+    project.addImport("autocode_project_patterns", project_patterns);
     const syntax = @import("build_syntax.zig").createModule(b, target, optimize);
     project.addImport("autocode_syntax", syntax);
     const highlight_span = b.createModule(.{
@@ -136,6 +142,7 @@ pub fn addWorkbench(
             .{ .name = "zigui_ui", .module = ui },
             .{ .name = "autocode_i18n", .module = locale },
             .{ .name = "autocode_project_contract", .module = project_contract },
+            .{ .name = "autocode_project_patterns", .module = project_patterns },
             .{ .name = "zigui_markdown", .module = markdown },
             .{ .name = "autocode_settings_contract", .module = settings_contract },
             .{ .name = "autocode_agent_events", .module = agent_events },
@@ -172,6 +179,10 @@ pub fn addWorkbench(
     const decoration_tests = b.step("test-autocode-window-decorations", "Check window decoration settings and caption controls");
     decoration_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shell, .filters = &.{"system decoration"} })).step);
     decoration_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = settings, .filters = &.{"window decoration preference"} })).step);
+    const panel_tests = b.step("test-autocode-panels", "Check panel settings, docking, and local Git status");
+    panel_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = settings, .filters = &.{"Panels settings"} })).step);
+    panel_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = project, .filters = &.{ "Git panel reads", "Git writes", "project tree operations" } })).step);
+    panel_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shell, .filters = &.{ "project panel", "project tree sorts", "project auto-reveal", "current file diagnostics", "configured search and debugger", "project search dock", "debugger deadline", "outline jumps", "outline groups", "LSP references show read-only excerpts", "Git grouping", "Git write review", "terminal docking", "comparison aligns", "live Markdown navigation" } })).step);
     if (target.result.os.tag != .windows) return;
     const provider_tests = b.addRunArtifact(b.addTest(.{ .root_module = provider }));
     b.step("test-model-services", "Run model service configuration and discovery tests").dependOn(&provider_tests.step);
@@ -250,7 +261,7 @@ pub fn addWorkbench(
     }) }));
     test_workbench.dependOn(&host_test.step);
     all.dependOn(&host_test.step);
-    const lsp_test = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+    const lsp_tests = b.createModule(.{
         .root_source_file = b.path("app/autocode/lsp/tests.zig"),
         .target = target,
         .optimize = optimize,
@@ -260,7 +271,9 @@ pub fn addWorkbench(
             .{ .name = "autocode_language_contract", .module = language_contract },
             .{ .name = "autocode_settings", .module = settings },
         },
-    }) }));
+    });
+    const lsp_test = b.addRunArtifact(b.addTest(.{ .root_module = lsp_tests }));
+    panel_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lsp_tests, .filters = &.{"document symbols"} })).step);
     test_workbench.dependOn(&lsp_test.step);
     all.dependOn(&lsp_test.step);
     const exe = b.addExecutable(.{ .name = "autocode", .root_module = b.createModule(.{
@@ -298,6 +311,7 @@ pub fn addWorkbench(
     const location_test = b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module }));
     test_workbench.dependOn(&location_test.step);
     b.step("test-autocode-integration", "Run desktop composition and adapter tests").dependOn(&location_test.step);
+    panel_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{"file selection reuses a project"} })).step);
     exe.subsystem = .windows;
     b.installArtifact(exe);
     b.installDirectory(.{

@@ -221,6 +221,7 @@ pub fn patchEditor(arena: Allocator, source: []const u8, change: contract.editor
     const target = switch (change.id) {
         .autosave_delay => "autosave",
         .git_gutter_custom_width => "gutter.git_gutter_width",
+        .project_panel_title_tooltip_delay_ms => "project_panel.title_tooltip_delay",
         else => f.path,
     };
     var parts = std.mem.splitScalar(u8, target, '.');
@@ -238,6 +239,11 @@ pub fn patchEditor(arena: Allocator, source: []const u8, change: contract.editor
         else
             "\"default\"",
         .git_gutter_custom_width => try std.fmt.allocPrint(arena, "{{\"custom\": {d}}}", .{value.number}),
+        .project_panel_title_tooltip_delay => if (value.choice == @backingInt(E.panels.TitleTooltipDelay.custom))
+            try std.fmt.allocPrint(arena, "{{\"custom\": {d}}}", .{existing(scope, &.{ "project_panel", "title_tooltip_delay", "custom" }) orelse E.panels.default_tooltip_delay_ms})
+        else
+            try std.json.Stringify.valueAlloc(arena, f.kind.choice[value.choice].json, .{}),
+        .project_panel_title_tooltip_delay_ms => try std.fmt.allocPrint(arena, "{{\"custom\": {d}}}", .{value.number}),
         .title_bar_button_layout => switch (value) {
             .choice => |i| switch (i) {
                 0, 1 => try std.json.Stringify.valueAlloc(arena, f.kind.choice[i].json, .{}),
@@ -247,7 +253,7 @@ pub fn patchEditor(arena: Allocator, source: []const u8, change: contract.editor
             .text => |text| try std.json.Stringify.valueAlloc(arena, text, .{}),
             else => return error.InvalidSettings,
         },
-        .window_title_format, .window_title_separator => switch (value) {
+        .window_title_format, .window_title_separator, .git_panel_fallback_branch_name => switch (value) {
             .text => |text| if (change.id == .window_title_format and text.len == 0)
                 "null"
             else

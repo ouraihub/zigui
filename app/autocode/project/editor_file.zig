@@ -55,7 +55,7 @@ pub fn validRelative(path: []const u8) bool {
     while (parts.next()) |part| {
         depth += 1;
         if (depth > 256 or !component(part)) return false;
-        for ([_][]const u8{ ".git", ".zig-cache", "zig-out", "node_modules" }) |ignored|
+        for ([_][]const u8{ ".git", ".zig-cache", "zig-out", "node_modules", trash_name }) |ignored|
             if (std.ascii.eqlIgnoreCase(part, ignored)) return false;
     }
     return true;
@@ -94,7 +94,14 @@ fn openDir(io: Io, parent: Dir, name: []const u8) !Dir {
 }
 
 fn parentDir(io: Io, root: []const u8, path: []const u8) !Dir {
-    if (!validRoot(root) or !validRelative(path)) return error.InvalidPath;
+    if (!validRelative(path)) return error.InvalidPath;
+    const root_dir = try projectDir(io, root, null);
+    defer root_dir.close(io);
+    return openPath(io, root_dir, parentPath(path));
+}
+
+fn projectDir(io: Io, root: []const u8, expected: ?File.INode) !Dir {
+    if (!validRoot(root)) return error.InvalidPath;
     const anchor = rootAnchor(root).?;
     var dir = try openDir(io, .cwd(), root[0..anchor]);
     errdefer dir.close(io);
@@ -104,15 +111,12 @@ fn parentDir(io: Io, root: []const u8, path: []const u8) !Dir {
         dir.close(io);
         dir = next;
     }
-    if (std.mem.lastIndexOfScalar(u8, path, '/')) |end| {
-        var parts = std.mem.splitScalar(u8, path[0..end], '/');
-        while (parts.next()) |part| {
-            const next = try openDir(io, dir, part);
-            dir.close(io);
-            dir = next;
-        }
-    }
+    if (expected) |inode| if ((try dir.stat(io)).inode != inode) return error.Conflict;
     return dir;
+}
+
+fn parentPath(path: []const u8) []const u8 {
+    return if (std.mem.lastIndexOfScalar(u8, path, '/')) |i| path[0..i] else "";
 }
 
 fn basename(path: []const u8) []const u8 {
@@ -207,6 +211,179 @@ pub fn saveCopy(io: Io, root: []const u8, path: []const u8, bytes: []const u8) !
     try temp.link(io);
 }
 
+pub const trash_name = ".zigui-trash";
+pub const TreeKind = enum { file, directory };
+pub const TreeOperation = enum { create, move, copy, trash, inspect };
+
+pub fn validTreeName(name: []const u8) bool {
+    return component(name) and validRelative(name);
+}
+
+pub fn applyTree(allocator: Allocator, io: Io, root: []const u8, inode: File.INode, operation: TreeOperation, kind: TreeKind, source: []const u8, destination: []const u8, policy: anytype) !void {
+    if (operation != .create and (!validRelative(source) or !policy.permits(source))) return error.RestrictedPath;
+    if (operation == .create or operation == .move or operation == .copy) {
+        if (!validRelative(destination) or !policy.permits(destination)) return error.RestrictedPath;
+    }
+    const root_dir = try projectDir(io, root, inode);
+    defer root_dir.close(io);
+    if (operation == .create or operation == .move or operation == .copy) {
+        const dest = try openPath(io, root_dir, parentPath(destination));
+        defer dest.close(io);
+        if (operation == .create) return dest.createDir(io, basename(destination), .default_dir);
+        if (dest.statFile(io, basename(destination), .{ .follow_symlinks = false })) |_| return error.PathAlreadyExists else |err| {
+            if (err != error.FileNotFound) return err;
+        }
+        const src = try openPath(io, root_dir, parentPath(source));
+        defer src.close(io);
+        if (operation == .move) {
+            try walkTree(allocator, io, src, source, kind, destination, null, policy);
+            return src.renamePreserve(basename(source), dest, basename(destination), io);
+        }
+        if (kind == .file) {
+            var budget: u64 = tree_copy_limit;
+            return copyRegular(io, src, basename(source), dest, basename(destination), &budget);
+        }
+        try walkTree(allocator, io, src, source, kind, destination, null, policy);
+        // Publish a complete directory or nothing. A failed copy leaves only its
+        // isolated staging folder in recoverable trash, never a partial destination.
+        const trash = try openTrash(io, root_dir);
+        defer trash.close(io);
+        const slot = try newTrashSlot(io, trash);
+        const staging = try openDir(io, trash, &slot);
+        defer staging.close(io);
+        try walkTree(allocator, io, src, source, kind, destination, staging, policy);
+        try staging.renamePreserve(basename(destination), dest, basename(destination), io);
+        trash.deleteDir(io, &slot) catch {};
+        return;
+    }
+    const src = try openPath(io, root_dir, parentPath(source));
+    defer src.close(io);
+    try walkTree(allocator, io, src, source, kind, "", null, policy);
+    if (operation == .inspect) return;
+    const trash = try openTrash(io, root_dir);
+    defer trash.close(io);
+    const slot = try newTrashSlot(io, trash);
+    errdefer trash.deleteDir(io, &slot) catch {};
+    const folder = try openDir(io, trash, &slot);
+    defer folder.close(io);
+    try src.renamePreserve(basename(source), folder, basename(source), io);
+}
+
+fn openPath(io: Io, root: Dir, relative: []const u8) !Dir {
+    var dir = try openDir(io, root, ".");
+    errdefer dir.close(io);
+    if (relative.len == 0) return dir;
+    var parts = std.mem.splitScalar(u8, relative, '/');
+    while (parts.next()) |part| {
+        const next = try openDir(io, dir, part);
+        dir.close(io);
+        dir = next;
+    }
+    return dir;
+}
+
+fn openTrash(io: Io, root: Dir) !Dir {
+    root.createDir(io, trash_name, .default_dir) catch |err| if (err != error.PathAlreadyExists) return err;
+    return openDir(io, root, trash_name);
+}
+
+fn newTrashSlot(io: Io, trash: Dir) ![32]u8 {
+    var random: u128 = undefined;
+    io.random(std.mem.asBytes(&random));
+    const name = std.fmt.hex(random);
+    try trash.createDir(io, &name, .default_dir);
+    return name;
+}
+
+const tree_copy_limit = 64 * 1024 * 1024;
+
+/// Copies a regular local file by value. Neither source links nor destination replacement is allowed.
+pub fn importFile(io: Io, root: []const u8, inode: File.INode, source: []const u8, destination: []const u8, budget: *u64) !void {
+    if (!validRelative(destination) or !Dir.path.isAbsolute(source)) return error.InvalidPath;
+    if (builtin.os.tag == .windows and Dir.path.getWin32PathType(u8, source) != .drive_absolute) return error.InvalidPath;
+    const name = Dir.path.basename(source);
+    if (!validTreeName(name)) return error.InvalidPath;
+    const source_parent = try projectDir(io, Dir.path.dirname(source) orelse return error.InvalidPath, null);
+    defer source_parent.close(io);
+    const target = try projectDir(io, root, inode);
+    defer target.close(io);
+    const dest = try openPath(io, target, parentPath(destination));
+    defer dest.close(io);
+    try copyRegular(io, source_parent, name, dest, basename(destination), budget);
+}
+
+fn copyRegular(io: Io, src: Dir, name: []const u8, dest: Dir, new_name: []const u8, budget: *u64) !void {
+    const input = try openRegular(src, io, name, .read_only);
+    defer input.close(io);
+    const before = try input.stat(io);
+    if (before.nlink != 1) return error.RestrictedPath;
+    if (before.size > budget.*) return error.TooLarge;
+    var temp = try dest.createFileAtomic(io, new_name, .{ .permissions = before.permissions });
+    defer temp.deinit(io);
+    var buf: [32 * 1024]u8 = undefined;
+    var offset: u64 = 0;
+    while (offset < before.size) {
+        const chunk = buf[0..@min(buf.len, before.size - offset)];
+        if (try input.readPositionalAll(io, chunk, offset) != chunk.len) return error.Conflict;
+        try temp.file.writeStreamingAll(io, chunk);
+        offset += chunk.len;
+    }
+    const after = try input.stat(io);
+    if (before.size != after.size or !std.meta.eql(before.mtime, after.mtime) or
+        !std.meta.eql(before.ctime, after.ctime)) return error.Conflict;
+    try temp.file.sync(io);
+    try temp.link(io);
+    budget.* -= before.size;
+}
+
+fn walkTree(allocator: Allocator, io: Io, source_parent: Dir, source: []const u8, kind: TreeKind, destination: []const u8, staging: ?Dir, policy: anytype) !void {
+    var entries: usize = 4096;
+    var budget: u64 = tree_copy_limit;
+    try walkBranch(allocator, io, source_parent, source, kind, destination, staging, policy, &entries, &budget);
+}
+
+fn walkBranch(allocator: Allocator, io: Io, parent: Dir, source: []const u8, kind: TreeKind, destination: []const u8, staging: ?Dir, policy: anytype, entries: *usize, budget: *u64) !void {
+    if (entries.* == 0) return error.TooLarge;
+    entries.* -= 1;
+    if (!validRelative(source) or !policy.permits(source) or
+        (destination.len != 0 and (!validRelative(destination) or !policy.permits(destination)))) return error.RestrictedPath;
+    const name = basename(source);
+    const info = try parent.statFile(io, name, .{ .follow_symlinks = false });
+    if (kind == .file) {
+        if (info.kind != .file or info.nlink != 1) return error.RestrictedPath;
+        if (staging) |dir| try copyRegular(io, parent, name, dir, basename(destination), budget);
+        return;
+    }
+    if (info.kind != .directory) return error.RestrictedPath;
+    const dir = try parent.openDir(io, name, .{ .follow_symlinks = false, .iterate = true });
+    defer dir.close(io);
+    if ((try dir.stat(io)).kind != .directory) return error.RestrictedPath;
+    const staged: ?Dir = if (staging) |base| blk: {
+        try base.createDir(io, basename(destination), .default_dir);
+        break :blk try openDir(io, base, basename(destination));
+    } else null;
+    defer if (staged) |sub| sub.close(io);
+    var it = dir.iterate();
+    while (try it.next(io)) |child| {
+        const src = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ source, child.name });
+        defer allocator.free(src);
+        const dst = if (destination.len == 0) "" else try std.fmt.allocPrint(allocator, "{s}/{s}", .{ destination, child.name });
+        defer if (destination.len != 0) allocator.free(dst);
+        if (!validRelative(src) or !policy.permits(src)) return error.RestrictedPath;
+        const child_kind = switch (child.kind) {
+            .unknown => switch ((try dir.statFile(io, child.name, .{ .follow_symlinks = false })).kind) {
+                .directory => TreeKind.directory,
+                .file => TreeKind.file,
+                else => return error.RestrictedPath,
+            },
+            .directory => TreeKind.directory,
+            .file => TreeKind.file,
+            else => return error.RestrictedPath,
+        };
+        try walkBranch(allocator, io, dir, src, child_kind, dst, staged, policy, entries, budget);
+    }
+}
+
 test "save refuses stale bytes and only replaces validated regular workspace files" {
     const t = std.testing;
     var tmp = t.tmpDir(.{});
@@ -247,4 +424,57 @@ test "save refuses stale bytes and only replaces validated regular workspace fil
     defer gpa.free(saved.bytes);
     try t.expectEqualStrings("\xef\xbb\xbfnew\r\n", saved.bytes);
     try t.expectEqualDeep(saved.version, written);
+}
+
+test "project tree operations never overwrite and trash entire safe folders" {
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = t.io;
+    const allocator = t.allocator;
+    var storage: [Dir.max_path_bytes]u8 = undefined;
+    const root = storage[0..try tmp.dir.realPath(io, &storage)];
+    const inode = (try tmp.dir.stat(io)).inode;
+    const policy = struct {
+        pub fn permits(_: @This(), path: []const u8) bool {
+            return !std.mem.endsWith(u8, path, "secret.txt");
+        }
+    }{};
+    try applyTree(allocator, io, root, inode, .create, .directory, "", "parent", policy);
+    try tmp.dir.writeFile(io, .{ .sub_path = "parent/file.bin", .data = "\x00\xff" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "parent/secret.txt", .data = "private" });
+    try t.expectError(error.RestrictedPath, applyTree(allocator, io, root, inode, .copy, .directory, "parent", "copy", policy));
+    try t.expectError(error.RestrictedPath, applyTree(allocator, io, root, inode, .trash, .directory, "parent", "", policy));
+    try t.expectError(error.Conflict, applyTree(allocator, io, root, inode ^ 1, .move, .directory, "parent", "changed", policy));
+    try tmp.dir.deleteFile(io, "parent/secret.txt");
+    try applyTree(allocator, io, root, inode, .copy, .directory, "parent", "copy", policy);
+    try t.expectError(error.PathAlreadyExists, applyTree(allocator, io, root, inode, .move, .directory, "parent", "copy", policy));
+    try applyTree(allocator, io, root, inode, .move, .file, "copy/file.bin", "copy/renamed.bin", policy);
+    try applyTree(allocator, io, root, inode, .trash, .directory, "copy", "", policy);
+    try t.expectError(error.FileNotFound, tmp.dir.statFile(io, "copy", .{}));
+    const trash = try tmp.dir.openDir(io, trash_name, .{ .iterate = true });
+    defer trash.close(io);
+    var iter = trash.iterate();
+    const item = (try iter.next(io)) orelse return error.MissingTrashEntry;
+    const slot = try trash.openDir(io, item.name, .{});
+    defer slot.close(io);
+    const payload = try slot.openFile(io, "copy/renamed.bin", .{});
+    defer payload.close(io);
+    var bytes: [2]u8 = undefined;
+    try t.expectEqual(@as(usize, 2), try payload.readPositionalAll(io, &bytes, 0));
+    try t.expectEqualStrings("\x00\xff", &bytes);
+    const source = try Dir.path.join(allocator, &.{ root, "parent", "file.bin" });
+    defer allocator.free(source);
+    if (builtin.os.tag != .windows or Dir.path.getWin32PathType(u8, source) == .drive_absolute) {
+        var budget: u64 = 2;
+        try importFile(io, root, inode, source, "imported.bin", &budget);
+        try t.expectEqual(@as(u64, 0), budget);
+        budget = 2;
+        try t.expectError(error.PathAlreadyExists, importFile(io, root, inode, source, "imported.bin", &budget));
+        const imported = try tmp.dir.openFile(io, "imported.bin", .{});
+        defer imported.close(io);
+        var raw_import: [2]u8 = undefined;
+        try t.expectEqual(@as(usize, 2), try imported.readPositionalAll(io, &raw_import, 0));
+        try t.expectEqualStrings("\x00\xff", &raw_import);
+    }
 }

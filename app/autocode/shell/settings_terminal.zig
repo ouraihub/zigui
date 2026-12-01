@@ -242,7 +242,7 @@ fn drawTerminalOptions(self: *Page, c: *ui.Context, locale: i18n.Locale, content
     if (terminalGroup(c, locale, content, .terminal_layout, .{ .en = "Layout Settings", .zh = "布局设置" }, true)) {
         numberOption(self, c, locale, stacked, .default_width, .{ .en = "Default Width", .zh = "默认宽度" }, .{ .en = "Default width of the left or right terminal dock (pixels).", .zh = "终端停靠在左侧或右侧时的默认宽度（像素）。" }, Terminal.min_dock_extent, Terminal.max_dock_extent, 10, "{d:.0}");
         numberOption(self, c, locale, stacked, .default_height, .{ .en = "Default Height", .zh = "默认高度" }, .{ .en = "Default height of the bottom terminal dock (pixels).", .zh = "终端停靠在底部时的默认高度（像素）。" }, 108, Terminal.max_dock_extent, 10, "{d:.0}");
-        enumOption(self, c, locale, stacked, width, .dock, .{ .en = "Dock Position", .zh = "停靠位置" }, .{ .en = "Where to dock the terminal.", .zh = "终端在工作台中的停靠位置。" }, &.{ .{ .en = "Bottom", .zh = "底部" }, .{ .en = "Left", .zh = "左侧" }, .{ .en = "Right", .zh = "右侧" } });
+        drawDock(self, c, locale, stacked, width, .{ .en = "Dock Position", .zh = "停靠位置" });
     }
     if (terminalGroup(c, locale, content, .terminal_advanced, .{ .en = "Advanced Settings", .zh = "高级设置" }, true)) {
         numberOption(self, c, locale, stacked, .max_scroll_history_lines, .{ .en = "Max Scroll History Lines", .zh = "最大回滚历史行数" }, .{ .en = "Lines to retain (max 100,000; 0 disables history).", .zh = "回滚历史中保留的最大行数（最多 100,000；0 表示禁用）。" }, 0, Terminal.max_history, 1000, "{d:.0}");
@@ -254,6 +254,10 @@ fn drawTerminalOptions(self: *Page, c: *ui.Context, locale: i18n.Locale, content
     if (terminalGroup(c, locale, content, .terminal_scrollbar, .{ .en = "Scrollbar", .zh = "滚动条" }, true)) {
         enumOption(self, c, locale, stacked, width, .scrollbar, .{ .en = "Show Scrollbar", .zh = "显示滚动条" }, .{ .en = "When to show the terminal scrollbar.", .zh = "何时在终端中显示滚动条。" }, &.{ .{ .en = "Auto", .zh = "自动" }, .{ .en = "System", .zh = "跟随系统" }, .{ .en = "Always", .zh = "始终" }, .{ .en = "Never", .zh = "从不" } });
     }
+}
+
+pub fn drawDock(self: *Page, c: *ui.Context, locale: i18n.Locale, stacked: bool, width: f32, name: nav.Title) void {
+    enumOption(self, c, locale, stacked, width, .dock, name, .{ .en = "Where to dock the terminal.", .zh = "终端在工作台中的停靠位置。" }, &.{ .{ .en = "Bottom", .zh = "底部" }, .{ .en = "Left", .zh = "左侧" }, .{ .en = "Right", .zh = "右侧" } });
 }
 
 fn jsonOption(self: *Page, c: *ui.Context, locale: i18n.Locale, stacked: bool, key: []const u8, name: nav.Title, description: nav.Title) void {

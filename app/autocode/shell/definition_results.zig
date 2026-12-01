@@ -17,6 +17,15 @@ pub const Row = struct {
     draft: bool,
     first_line: usize = 0,
     lines: []const []const u8 = &.{},
+
+    pub fn outlineLabel(self: Row, a: std.mem.Allocator) ![]const u8 {
+        const line: usize = self.point.line;
+        if (line >= self.first_line and line - self.first_line < self.lines.len) {
+            const text = std.mem.trim(u8, self.lines[line - self.first_line], " \t\r");
+            if (text.len != 0) return a.print("{d}:{d}  {s}", .{ @as(u64, self.point.line) + 1, @as(u64, self.point.character) + 1, text });
+        }
+        return a.print("{d}:{d}", .{ @as(u64, self.point.line) + 1, @as(u64, self.point.character) + 1 });
+    }
 };
 
 pub const Results = struct {
@@ -34,13 +43,22 @@ pub const Results = struct {
     expanded: bool = false,
     reveal: bool = true,
 
+    pub fn multiBufferActive(self: *const Results) bool {
+        return self.mode == .multi_buffer and self.open and self.active;
+    }
+
+    /// Keep navigation on the host's generation, privacy and content-validation path.
+    pub fn openFromOutline(self: *Results, c: *ui.Context, index: usize) void {
+        if (self.multiBufferActive() and index < self.rows.len) self.choose(c, null, index);
+    }
+
     pub fn update(self: *Results, c: *ui.Context, locale: Locale, prefs: *const E.Settings, height: f32) void {
         if (self.mode == .picker) {
             const popup = ui.dialog(c, "definition-results-picker", &self.open, .{ .w = 640, .h = 365 }) orelse return;
             defer popup.end();
             popup.setName(self.title(locale));
             self.draw(c, locale, prefs, @min(365, c.size.h) - 3 * c.theme.controls.gap, popup);
-        } else if (self.open and self.active) {
+        } else if (self.multiBufferActive()) {
             self.draw(c, locale, prefs, height, null);
         }
     }

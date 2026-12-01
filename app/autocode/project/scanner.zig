@@ -1,7 +1,7 @@
 //! Bounded snapshot construction and Git ignore classification.
 const std = @import("std");
 const project = @import("root.zig");
-const patterns = @import("patterns.zig");
+const patterns = @import("autocode_project_patterns");
 const links = @import("links.zig");
 const Allocator = std.mem.Allocator;
 const Dir = std.Io.Dir;

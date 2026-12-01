@@ -33,6 +33,7 @@ pub const PreviewSource = central.PreviewSource;
 pub const Command = app_menu.Command;
 pub const Shortcut = settings.Shortcut;
 
+const panel_dock = @import("panel_dock.zig");
 const Panel = dock.Panel;
 const Sidebar = dock.Sidebar;
 const LeftDock = dock.LeftDock;
@@ -41,7 +42,7 @@ const TerminalSettings = settings.Terminal;
 
 pub const Shell = struct {
     const General = settings.General;
-    pub const OpenKind = enum { file, folder, close_project, save_as };
+    pub const OpenKind = enum { file, folder, close_project, save_as, create_file };
 
     left: LeftDock = .{},
     right: Panel = .{ .open = false, .extent = 248 },
@@ -70,7 +71,7 @@ pub const Shell = struct {
     debugger: Debugger = .{},
     menu: app_menu.Menu = .{},
     text_field_focus: ui.Id = 0,
-    project_focus_toggle: bool = false,
+    panels: panel_dock.State = .{},
     center: central.Center = .{},
     theme_picker: theme_picker.Picker = .{},
     icon_picker: theme_picker.Picker = .{ .kind = .icons, .configured_name = "" },
@@ -79,6 +80,10 @@ pub const Shell = struct {
     extensions: extensions_page.Page = .{},
     extensions_open: bool = false,
     navigation: nav.Picker = .{},
+    panel_search: nav.Picker = .{ .mode = .project },
+    git_panel: ?@import("autocode_project_contract").GitPanelResult = null,
+    git_diff: @import("git_diff.zig").State = .{},
+    git_actions: @import("git_actions.zig").State = .{},
     document_nav: document_nav.Panel = .{},
     recent_projects: []const []const u8 = &.{},
     recent_request: ?[]const u8 = null,
@@ -182,6 +187,9 @@ pub const Shell = struct {
         s.settings_menu.editor.deinit();
         s.preferences.deinit();
         s.navigation.deinit();
+        s.panel_search.deinit();
+        if (s.git_panel) |*result| result.deinit();
+        s.git_actions.reset();
         s.document_nav.deinit();
         s.debugger.deinit();
         if (s.path_dialog_value) |*value| value.deinit();
@@ -195,17 +203,40 @@ pub const Shell = struct {
         s.focus_request = .center;
     }
 
-    /// Opens the left dock on the project tree without moving focus; used by captures.
+    /// Reveals project files without changing keyboard focus.
     pub fn showProjectSidebar(s: *Shell) void {
-        s.left.active = .project;
-        s.left.panel.open = true;
+        const focus = s.focus_request;
+        panel_dock.show(s, .project);
+        s.focus_request = focus;
+    }
+
+    pub fn panelSelected(s: *const Shell, kind: Sidebar) bool {
+        return panel_dock.selected(s, kind);
+    }
+
+    pub fn searchPanelOpen(s: *const Shell) bool {
+        return panel_dock.searchVisible(s);
+    }
+
+    /// Applies startup visibility without stealing editor or composer focus.
+    pub fn showStartupPanel(s: *Shell) void {
+        const prefs = &s.workspace.editor_settings;
+        if (prefs.flag(.git_panel_starts_open, null)) {
+            const focus = s.focus_request;
+            panel_dock.show(s, .git);
+            s.focus_request = focus;
+        } else if (prefs.flag(.project_panel_starts_open, null)) {
+            s.showProjectSidebar();
+        } else if (s.left.active != .conversations) {
+            panel_dock.close(s);
+        }
     }
 
     /// True while the management menu or a settings dialog owns focus.
     pub fn settingsOpen(s: *const Shell) bool {
         return s.theme_picker.open or s.icon_picker.open or s.settings_menu.keymap_open or
             s.settings_menu.open or (s.preferences.open and !s.preferences.detached) or s.navigation.open or
-            s.document_nav.open or s.path_dialog_open or s.security.prompt.kind != null or
+            s.document_nav.open or s.path_dialog_open or s.git_diff.open or s.git_actions.review or s.security.prompt.kind != null or
             (if (s.workspace.definition_results) |result| result.open and result.mode == .picker else false);
     }
 
@@ -228,7 +259,7 @@ pub const Shell = struct {
         if (@import("workbench_title.zig").draw(s, c, nav.enabled(s), s.center.split_menu or s.settingsOpen() or chat_menu_open)) |cmd|
             s.dispatchMenu(c, cmd);
         const blocked = menu_was_open or s.menu.open or s.center.split_menu or settings_were_open or
-            s.settingsOpen() or chat_menu_open or s.debugger.open or c.keyboard_target != 0 or
+            s.settingsOpen() or chat_menu_open or c.keyboard_target != 0 or
             (c.focus != 0 and c.focus == s.terminal_focus);
         const text_field = c.focus != 0 and c.focus == s.text_field_focus;
         if (s.menu.shortcut(c, blocked, text_field)) |cmd| s.dispatchMenu(c, cmd);
@@ -259,8 +290,10 @@ pub const Shell = struct {
         };
         if (s.active_tab != .workspace) s.document_nav.open = false;
         s.document_nav.draw(c, s.locale, &s.workspace);
-        s.debugger.draw(c, s.locale);
+        s.debugger.schedule(c);
         s.drawPathDialog(c);
+        s.git_diff.draw(c, s.locale, &s.workspace.editor_settings, if (s.git_panel) |*result| result else null);
+        s.git_actions.drawReview(c, s.locale, &s.workspace.editor_settings, if (s.git_panel) |*result| result else null);
         if (!s.preferences.detached or s.security.prompt.kind != .blanket)
             s.security.prompt.draw(c, s.locale);
         if ((menu_was_open or settings_were_open) and !s.menu.open and !s.settingsOpen() and
@@ -301,12 +334,13 @@ pub const Shell = struct {
         defer dialog.end();
         const folder = s.path_dialog_kind == .folder;
         const saving = s.path_dialog_kind == .save_as;
-        const title = s.locale.text(if (saving) .save_as else if (folder) .open_folder else .open_file);
+        const creating = s.path_dialog_kind == .create_file;
+        const title = if (creating) (if (s.locale == .en) "New File" else "新建文件") else s.locale.text(if (saving) .save_as else if (folder) .open_folder else .open_file);
         dialog.setName(title);
         ui.text(c, title, .{ .weight = .semibold });
         const label = switch (s.locale) {
-            .en => if (saving) "New file path" else if (folder) "Existing folder path" else "Existing file path",
-            .zh_cn => if (saving) "新文件路径" else if (folder) "现有文件夹路径" else "现有文件路径",
+            .en => if (creating) "Project-relative file path" else if (saving) "New file path" else if (folder) "Existing folder path" else "Existing file path",
+            .zh_cn => if (creating) "项目内的相对文件路径" else if (saving) "新文件路径" else if (folder) "现有文件夹路径" else "现有文件路径",
         };
         if (s.path_dialog_value == null) {
             s.path_dialog_value = ui.EditBuffer.init(c.gpa);
@@ -316,7 +350,9 @@ pub const Shell = struct {
         const field = ui.textField(c, label, &s.path_dialog_value.?, .{ .key = "location-path", .placeholder = label });
         if (c.focus == 0) c.setFocus(c.preferredFocusWithin(dialog.panel.id()) orelse 0);
         if (field.changed) s.path_dialog_failed = false;
-        if (s.path_dialog_failed) ui.text(c, s.locale.text(if (saving) .save_as_failed else .open_location_failed), .{ .wrap = true });
+        if (s.path_dialog_failed) ui.text(c, if (creating)
+            (if (s.locale == .en) "Could not create the file. Check access, its parent folder, and whether it already exists." else "无法新建文件。请检查访问权限、父文件夹，以及该文件是否已存在。")
+        else s.locale.text(if (saving) .save_as_failed else .open_location_failed), .{ .wrap = true });
         const actions = ui.div(c).row().wFull().itemsCenter().gap(m.gap);
         defer actions.end();
         const submit = ui.button(c, title, .{ .key = "open" });
@@ -339,7 +375,9 @@ pub const Shell = struct {
             .close_project => s.open_location = .close_project,
             .close_editor => s.closeActive(c),
             .sidebar => s.toggleSidebar(s.left.active),
-            .debugger_panel => s.debugger.open = true,
+            .debugger_panel => s.panels.focus_toggle = .debugger,
+            .outline_panel => s.panels.focus_toggle = .outline,
+            .git_panel => s.panels.focus_toggle = .git,
             .terminal => s.toggleTerminal(c),
             .minimize => c.request(.minimize),
             .maximize_restore => c.request(.toggle_maximize),
@@ -350,12 +388,16 @@ pub const Shell = struct {
             .open_coding_partners => s.preferences.show(.partners),
             .open_model_services => s.preferences.show(.services),
             .open_extensions => s.showExtensions(),
-            .project_panel => s.project_focus_toggle = true,
+            .project_panel => s.panels.focus_toggle = .project,
             .go_back => s.center.step(s, false),
             .go_forward => s.center.step(s, true),
             .go_to_file => s.navigation.openFor(.files),
             .command_palette => s.navigation.openFor(.commands),
-            .find_project => s.navigation.openFor(.project),
+            .find_project => {
+                s.center.zoomed = false;
+                panel_dock.show(s, .search);
+                c.changed = true;
+            },
             .find_document => s.document_nav.openFor(.find),
             .go_to_line => s.document_nav.openFor(.line),
             .open_recent => s.navigation.openFor(.recent),
@@ -416,21 +458,9 @@ pub const Shell = struct {
     }
 
     pub fn toggleSidebar(s: *Shell, sidebar: Sidebar) void {
-        if (s.center.zoomed) {
-            s.center.zoomed = false;
-            s.showSidebar(sidebar);
-            return;
-        }
-        if (s.left.panel.open and s.left.active == sidebar) {
-            s.left.panel.open = false;
-            s.focus_request = .center;
-        } else s.showSidebar(sidebar);
-    }
-
-    fn showSidebar(s: *Shell, sidebar: Sidebar) void {
-        s.left.active = sidebar;
-        s.left.panel.open = true;
-        s.focus_request = .sidebar;
+        if (panel_dock.selected(s, sidebar)) return panel_dock.close(s);
+        s.center.zoomed = false;
+        panel_dock.show(s, sidebar);
     }
 
     pub fn revealConversation(s: *Shell, c: *ui.Context) void {
@@ -439,32 +469,6 @@ pub const Shell = struct {
         c.changed = true;
     }
 
-    pub fn updateFocus(s: *Shell, c: *ui.Context, sidebar: ?ui.Id, center: ?ui.Id) void {
-        if (s.project_focus_toggle) {
-            s.project_focus_toggle = false;
-            if (sidebar != null and s.left.active == .project and c.focusWithin(sidebar.?)) {
-                if (s.workspace.editor_settings.flag(.close_panel_on_toggle, null)) {
-                    s.left.panel.open = false;
-                    c.changed = true;
-                }
-                s.focus_request = .center;
-            } else {
-                s.center.zoomed = false;
-                s.showSidebar(.project);
-                // The sidebar id drawn this frame may belong to another view.
-                c.changed = true;
-                return;
-            }
-        }
-        if (s.focus_request) |destination| {
-            s.focus_request = null;
-            const target = if (destination == .sidebar)
-                (if (sidebar) |id| c.preferredFocusWithin(id) else null) orelse center
-            else
-                center;
-            c.setFocus(target orelse 0);
-        }
-    }
 };
 
 test {
@@ -483,5 +487,9 @@ test {
     _ = @import("editor_document_lsp.zig");
     _ = @import("definition_results.zig");
     _ = @import("language_service.zig");
+    _ = Debugger;
+    _ = @import("outline_panel.zig");
+    _ = @import("git_panel.zig");
+    _ = @import("git_actions.zig");
     _ = WorkspaceSecurity;
 }

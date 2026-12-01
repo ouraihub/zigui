@@ -176,6 +176,7 @@ pub fn main(init: std.process.Init) !void {
             .settings_changed = settings_window.settingsChanged,
             .allow_close = Workbench.allowClose,
             .before_destroy = Workbench.beforeDestroy,
+            .files_dropped = if (smoke) null else @import("workspace_tree_host.zig").filesDropped,
         },
     });
     app.native_settings = !smoke;
@@ -201,6 +202,10 @@ pub fn main(init: std.process.Init) !void {
         locations.invalid(&app);
     } else if (options.replay == null and options.theme_pack == null and options.open_behavior != .new_window) {
         editor_session.restore(&app);
+    }
+    if (config.editor.flag(.terminal_starts_open, null)) {
+        app.shell.terminal_open = true;
+        if (@import("workspace_trust.zig").executionAllowed(&app)) terminal.status = .starting;
     }
     window.frame();
     log.info("app.workbench.started", .{});

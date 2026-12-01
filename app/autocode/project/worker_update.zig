@@ -2,6 +2,7 @@
 const project = @import("root.zig");
 const git = @import("git.zig");
 const Allocator = @import("std").mem.Allocator;
+const contract = @import("autocode_project_contract");
 
 pub const Preview = union(enum) {
     bytes: []u8,
@@ -19,6 +20,8 @@ pub const Update = struct {
     git: ?git.Error![]git.Mark = null,
     git_generation: u64 = 0,
     branch: ?git.Branch = null,
+    git_panel: ?contract.GitPanelResult = null,
+    git_panel_generation: u64 = 0,
     search: ?project.Error!project.SearchResult = null,
     search_generation: u64 = 0,
     watch_failed: bool = false,
@@ -32,6 +35,7 @@ pub const Update = struct {
         };
         if (self.git) |result| if (result) |marks| allocator.free(marks) else |_| {};
         self.clearSearch();
+        self.clearGitPanel();
         self.* = .{};
     }
 
@@ -40,6 +44,12 @@ pub const Update = struct {
             var owned = snapshot;
             owned.deinit();
         } else |_| {};
+    }
+
+    pub fn clearGitPanel(self: *Update) void {
+        if (self.git_panel) |*result| result.deinit();
+        self.git_panel = null;
+        self.git_panel_generation = 0;
     }
 
     pub fn clearSearch(self: *Update) void {

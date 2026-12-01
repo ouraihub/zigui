@@ -91,6 +91,9 @@ pub const ScrollState = struct {
     has_bar: bool = false,
     thumb: Id = 0,
     drag_from: f32 = 0,
+    horizontal_thumb: Id = 0,
+    horizontal_grab: f32 = 0,
+    has_horizontal_bar: bool = false,
 };
 
 /// A scrolling box as the last paint left it: where the wheel reaches it, and how far it

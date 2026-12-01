@@ -11,8 +11,8 @@ pub fn receive(
     result: *?project.Error!project.SearchResult,
     generation: u64,
 ) void {
-    const picker = &app.shell.navigation;
-    if (!picker.open or picker.mode != .project or picker.search != .running or
+    const picker = &app.shell.panel_search;
+    if (!app.shell.searchPanelOpen() or picker.search != .running or
         !app.search_generation.isCurrent(generation) or
         picker.search_revision != picker.query.?.revision) return;
     if (result.*) |value| {
@@ -46,7 +46,7 @@ pub fn receive(
 
 /// Consumes UI intents after the frame, keeping file I/O on the workspace worker.
 pub fn handle(app: *Workbench) void {
-    const picker = &app.shell.navigation;
+    const picker = &app.shell.panel_search;
     const worker = app.worker orelse return;
     if (picker.picked_hit) |hit| {
         picker.picked_hit = null;
@@ -61,21 +61,21 @@ pub fn handle(app: *Workbench) void {
             }
         }
     }
-    if (!picker.open or picker.mode != .project or
-        picker.search_revision != picker.query.?.revision)
+    if (!app.shell.searchPanelOpen() or
+        picker.search_revision != (if (picker.query) |query| query.revision else null))
     {
         if (picker.search == .running) {
             worker.cancelSearch();
             _ = app.search_generation.next();
         }
-        if (picker.search != .idle) {
+        if (picker.search == .running or (app.shell.searchPanelOpen() and picker.search != .idle)) {
             picker.clearSearch();
             app.window.waker().wake();
         }
     }
     if (!picker.submit_search) return;
     picker.submit_search = false;
-    if (!picker.open or picker.mode != .project) return;
+    if (!app.shell.searchPanelOpen() or picker.query == null) return;
     const query = &picker.query.?;
     picker.clearSearch();
     picker.search_revision = query.revision;

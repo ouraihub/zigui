@@ -1,4 +1,4 @@
-//! Vertical scrolling with a draggable scrollbar and fixed-height virtual rows.
+//! Scrolling with draggable scrollbars and fixed-height virtual rows.
 const std = @import("std");
 const context = @import("context.zig");
 const types = @import("types.zig");
@@ -22,6 +22,40 @@ pub const ScrollArea = struct {
     /// Close the content and its sibling scrollbar. Call once after emitting the children.
     pub fn end(area: ScrollArea) void {
         area.endWithScrollbar(true);
+    }
+
+    /// Emits the horizontal track immediately after closing this horizontal viewport.
+    /// Reserve `controls.gap` below the viewport when supplying this track.
+    pub fn horizontalScrollbar(area: ScrollArea, show: bool, label: []const u8) void {
+        const c = area.viewport.c;
+        const id = area.viewport.id();
+        const state = c.useState(context.ScrollState, id);
+        state.has_horizontal_bar = true;
+        const old = state.horizontal_thumb;
+        const dragging = old != 0 and (c.active == old or c.released_active == old);
+        state.horizontal_thumb = 0;
+        if (!show and !dragging) return;
+        const rect = c.rectOf(id) orelse return;
+        const width = rect.w;
+        const max = state.max.x;
+        if (max <= 0 or width <= 0) return;
+        const m = c.theme.controls;
+        const size = std.math.clamp(width / (1 + max / width), @min(width, m.toggle_height), width);
+        const travel = width - size;
+        if (travel <= 0) return;
+        if (dragging) if (c.rectOf(old)) |thumb| {
+            if (c.input.pressed) state.horizontal_grab = c.input.pointer.x - thumb.x;
+            state.offset.x = std.math.clamp((c.input.pointer.x - state.horizontal_grab - rect.x) / travel, 0, 1) * max;
+        };
+        c.keyInt(id);
+        const track = div(c).size(width, m.gap).shrink(0);
+        defer track.end();
+        const thumb = div(c).absolute(travel * state.offset.x / max, 0).size(size, m.gap).rounded(m.gap / 2);
+        defer thumb.end();
+        const it = thumb.interact(.{ .name = label, .focusable = false, .preserve_focus = true, .cursor = .resize_ew });
+        c.node(thumb.index).semantic = .group;
+        state.horizontal_thumb = it.id;
+        _ = thumb.bg(if (dragging) c.theme.accent else c.theme.muted);
     }
 
     pub fn endWithScrollbar(area: ScrollArea, show: bool) void {

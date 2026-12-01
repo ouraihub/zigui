@@ -24,6 +24,7 @@ const Pixmap = @import("../../png.zig").Pixmap;
 const Theme = @import("../../theme.zig").Theme;
 const d3d = @import("d3d11.zig");
 const uia = @import("uia.zig");
+const file_drop = @import("file_drop.zig");
 
 pub const Options = struct {
     title: [:0]const u8 = "zigui",
@@ -56,6 +57,7 @@ pub const FrameHooks = struct {
     allow_close: ?*const fn (*anyopaque) bool = null,
     /// Releases host-owned wake sources before the native window is destroyed.
     before_destroy: ?*const fn (*anyopaque) void = null,
+    files_dropped: ?file_drop.Callback = null,
 };
 
 pub const Error = error{ WindowCreateFailed, OutOfMemory };
@@ -154,6 +156,7 @@ pub const Window = struct {
         };
         self.hwnd = hwnd;
         self.ready = true;
+        if (opts.frame_hooks) |hooks| if (hooks.files_dropped != null) file_drop.enable(hwnd);
         self.clip.owner = hwnd;
         self.ctx.clipboard = self.clip.clipboard();
         self.applyDpi(w.GetDpiForWindow(hwnd));
@@ -313,6 +316,12 @@ pub const Window = struct {
         }
         switch (msg) {
             wm_wake => self.frame(),
+            file_drop.message => {
+                const hooks = self.frame_hooks;
+                file_drop.receive(self.gpa, wp, self.ctx.scale, if (hooks) |h| h.ptr else null,
+                    if (!self.building and !self.picking_path and !self.closed and hooks != null) hooks.?.files_dropped else null);
+                return 0;
+            },
             w.WM_SETFOCUS => self.frame(),
             w.WM_TIMER => {
                 if (wp != frame_timer) return null;

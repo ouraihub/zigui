@@ -76,6 +76,8 @@ pub const Workbench = struct {
     lines: ?[][]const u8 = null,
     git_marks: ?[]@import("autocode_project").git.Mark = null,
     git_branch: @import("autocode_project").git.Branch = .{},
+    git_panel_generation: base.Generation = .{},
+    git_panel_requested: bool = false,
     image: ?ui.Pixmap = null,
     markdown_doc: ?markdown.Document = null,
     highlights: ?[]settings.HighlightSpan = null,
@@ -171,17 +173,26 @@ pub const Workbench = struct {
         defer update.deinit(self.allocator);
         search_host.receive(self, &update.search, update.search_generation);
         file_scan.receive(self, &update.finder);
+        if (update.git_panel) |result| {
+            if (self.git_panel_requested and self.git_panel_generation.isCurrent(update.git_panel_generation)) {
+                if (self.shell.git_panel) |*old| old.deinit();
+                self.shell.git_panel = result;
+                update.git_panel = null;
+            }
+        }
         if (update.branch) |branch| {
             self.git_branch = branch;
             self.shell.git_branch = self.git_branch.name();
         }
         if (update.tree) |tree| {
             if (tree) |snapshot| {
+                const reveal = !self.shell.workspace.canRevealSelection();
                 if (self.snapshot) |*old| old.deinit();
                 self.snapshot = snapshot;
                 update.tree = null;
                 self.shell.workspace.setEntries(self.snapshot.?.items());
                 self.shell.workspace.status = .ready;
+                if (reveal) _ = self.shell.workspace.autoRevealSelection(self.allocator);
             } else |err| switch (err) {
                 error.Canceled => {}, // Shutdown has no user-visible result.
                 else => {
@@ -299,6 +310,7 @@ pub const Workbench = struct {
 
     pub fn afterFrame(ptr: *anyopaque) void {
         const self: *Workbench = @ptrCast(@alignCast(ptr));
+        defer self.shell.git_actions.request = null; // The frame owns paths and dialog input.
         defer {
             var title: [1024]u8 = undefined;
             self.window.setTitle(self.shell.windowTitle(&title));
@@ -331,6 +343,16 @@ pub const Workbench = struct {
         self.applyExtensionRequest();
         search_host.handle(self);
         file_scan.handle(self);
+        @import("git_actions_host.zig").handle(self);
+        if (self.worker) |worker| {
+            const visible = self.shell.panelSelected(.git) or (self.shell.panelSelected(.outline) and
+                self.shell.workspace.editor_settings.flag(.outline_panel_git_status, null));
+            if (visible != self.git_panel_requested) {
+                self.git_panel_requested = visible;
+                const generation = self.git_panel_generation.next();
+                if (visible) worker.requestGitPanel(generation) else worker.cancelGitPanel();
+            }
+        }
         const space = &self.shell.workspace;
         if (space.open_request == null) {
             const ctx = self.languageContext();
@@ -475,6 +497,8 @@ pub const Workbench = struct {
         self.selected = path;
         self.clearHighlights();
         space.selection = path;
+        space.outline_field_id = null;
+        _ = space.autoRevealSelection(self.allocator);
         space.show_source = !self.config.editor.flag(.open_markdown_in_preview, null);
         space.preview = .loading;
         self.shell.revealWorkspace();
@@ -585,7 +609,14 @@ pub const Workbench = struct {
         if (self.worker) |worker| {
             worker.cancelSearch();
             _ = self.search_generation.next();
-            self.shell.navigation.clearSearch();
+            self.shell.panel_search.clearSearch();
+            worker.cancelGitPanel();
+            _ = self.git_panel_generation.next();
+            self.git_panel_requested = false;
+            if (self.shell.git_panel) |*result| result.deinit();
+            self.shell.git_panel = null;
+            self.shell.git_diff.open = false;
+            self.shell.git_actions.reset();
             file_scan.configure(self, worker);
             if (linked) if (self.selected) |path| editor.refreshPreview(self, path);
         }

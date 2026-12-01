@@ -23,8 +23,10 @@ test "file picker searches collapsed folders and cancels without navigating" {
     var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 900, .h = 650 } });
     defer tester.deinit();
     tester.frame(ui.View.init(&app, Shell.view));
+    try t.expect(!tester.has("a/main.zig"));
     try tester.click("a");
-    try t.expect(app.workspace.collapsed.contains("a"));
+    try tester.click("a");
+    try t.expect(!tester.has("a/main.zig"));
     const focus = tester.ctx.focus;
     tester.key(.p, ctrl);
     tester.typeText("MAIN.ZIG");
@@ -33,12 +35,12 @@ test "file picker searches collapsed folders and cancels without navigating" {
     try t.expect(app.workspace.open_request == null);
     tester.key(.escape, .{});
     try t.expectEqual(focus, tester.ctx.focus);
-    try t.expect(app.workspace.open_request == null and app.workspace.collapsed.contains("a"));
+    try t.expect(app.workspace.open_request == null and !tester.has("a/main.zig"));
     tester.key(.e, ctrl);
     tester.typeText("A\\main");
     tester.key(.enter, .{});
     try t.expectEqualStrings("a/main.zig", app.workspace.open_request.?);
-    try t.expect(app.workspace.collapsed.contains("a"));
+    try t.expect(!tester.has("a/main.zig"));
 }
 
 test "palette omits unavailable actions and dispatches real commands" {
@@ -114,12 +116,9 @@ test "reveal expands only selected file ancestors and focuses its virtual row" {
     const space = &model.space;
     defer space.deinit(t.allocator);
     space.setEntries(&tree_entries);
+    const E = @import("autocode_settings_contract").editor;
+    space.editor_settings.global[@backingInt(E.Id.project_panel_sort_mode)] = .{ .choice = @backingInt(E.panels.ProjectSortMode.files_first) };
     try t.expect(!space.canRevealSelection());
-    for ([_][]const u8{ "docs", "src", "src/nested" }) |id| {
-        const key = try t.allocator.dupe(u8, id);
-        errdefer t.allocator.free(key);
-        try space.collapsed.put(t.allocator, key, {});
-    }
     space.selection = "src";
     try t.expect(!space.revealSelection(t.allocator));
     space.selection = target;
@@ -131,27 +130,27 @@ test "reveal expands only selected file ancestors and focuses its virtual row" {
     try t.expect(!tester.has(target));
     try t.expect(space.canRevealSelection());
     try t.expect(space.revealSelection(t.allocator));
-    try t.expectEqual(@as(u32, 1), space.collapsed.count());
-    try t.expect(space.collapsed.contains("docs"));
+    try t.expectEqual(@as(u32, 2), space.tree_state.expanded.count());
+    try t.expect(!space.tree_state.expanded.contains("docs"));
 
     model.height = 0;
     tester.frame(view);
-    try t.expect(space.tree_reveal != null);
+    try t.expect(space.tree_state.pending != null);
     space.setEntries(&tree_entries);
-    try t.expect(space.tree_reveal != null);
+    try t.expect(space.tree_state.pending != null);
     model.height = 150;
     tester.frame(view);
     try t.expectEqual((try tester.node(target)).id, tester.ctx.focus);
-    try t.expect(space.tree_reveal == null and space.open_request == null);
+    try t.expect(space.tree_state.pending == null and space.open_request == null);
     try t.expectEqualStrings(target, space.selection.?);
 
     try t.expect(space.revealSelection(t.allocator));
     space.setEntries(tree_entries[0..68]);
-    try t.expect(space.tree_reveal == null and !space.canRevealSelection());
+    try t.expect(space.tree_state.pending == null and !space.canRevealSelection());
     space.setEntries(&tree_entries);
     try t.expect(space.revealSelection(t.allocator));
     space.clearProject(t.allocator);
-    try t.expect(space.tree_reveal == null and !space.canRevealSelection());
+    try t.expect(space.tree_state.pending == null and !space.canRevealSelection());
 }
 
 test "file menu copies only the relative path and reveal focuses the tree" {
@@ -165,6 +164,8 @@ test "file menu copies only the relative path and reveal focuses the tree" {
     tester.frame(view);
     try tester.click("a");
     try tester.click("b");
+    try tester.click("a");
+    try tester.click("b");
     app.workspace.selection = "b/main.zig";
     app.revealWorkspace();
     tester.frame(view);
@@ -174,7 +175,7 @@ test "file menu copies only the relative path and reveal focuses the tree" {
     const target = try tester.node("b/main.zig");
     try t.expect(target.interactive);
     try t.expectEqual(target.id, tester.ctx.focus);
-    try t.expect(app.workspace.collapsed.contains("a"));
+    try t.expect(!tester.has("a/main.zig"));
     try t.expect(app.workspace.open_request == null);
     tester.key(.f10, .{});
     tester.key(.right, .{});

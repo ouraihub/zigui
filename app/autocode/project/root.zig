@@ -5,7 +5,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const contract = @import("autocode_project_contract");
 const text_search = @import("search.zig");
-const patterns = @import("patterns.zig");
+const patterns = @import("autocode_project_patterns");
 const links = @import("links.zig");
 const Directory = links.Directory;
 
@@ -34,6 +34,7 @@ pub const SearchResult = contract.SearchResult;
 pub const SearchSeed = contract.SearchSeed;
 pub const max_search_query = contract.max_search_query;
 pub const git = @import("git.zig");
+pub const git_write = @import("git_write.zig");
 pub const editor_file = @import("editor_file.zig");
 pub const privatePath = @import("privacy.zig").private;
 
@@ -305,7 +306,7 @@ pub const Model = struct {
     }
 
     pub fn isHardExcluded(names: []const []const u8, name: []const u8) bool {
-        for ([_][]const u8{ ".git", ".zig-cache", "zig-out", "node_modules" }) |ignored|
+        for ([_][]const u8{ ".git", ".zig-cache", ".zigui-trash", "zig-out", "node_modules" }) |ignored|
             if (links.equalName(name, ignored)) return true;
         for (names) |ignored| if (links.equalName(name, ignored)) return true;
         return false;
@@ -342,6 +343,7 @@ pub const Worker = if (builtin.os.tag == .windows) @import("worker.zig").Worker 
 test {
     _ = text_search;
     _ = editor_file;
+    _ = git_write;
     _ = @import("privacy.zig");
     _ = @import("scan_test.zig");
     if (builtin.os.tag == .windows) _ = @import("worker.zig");

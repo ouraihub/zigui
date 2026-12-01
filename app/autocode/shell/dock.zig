@@ -11,26 +11,10 @@ const Terminal = @import("autocode_settings_contract").Terminal;
 const Dock = Terminal.Dock;
 
 pub const Panel = struct { open: bool = true, extent: f32 };
-pub const Sidebar = enum {
-    project,
-    conversations,
-
-    fn label(sidebar: Sidebar) Message {
-        return switch (sidebar) {
-            .project => .explorer,
-            .conversations => .chat,
-        };
-    }
-
-    fn icon(sidebar: Sidebar) ui.Icon {
-        return switch (sidebar) {
-            .project => .file,
-            .conversations => .chat,
-        };
-    }
-};
+const panels = @import("panel_dock.zig");
+pub const Sidebar = panels.Kind;
 pub const LeftDock = struct {
-    panel: Panel = .{ .extent = 236 },
+    panel: Panel = .{ .extent = 240 },
     active: Sidebar = .project,
 };
 
@@ -75,14 +59,20 @@ pub fn drawBody(s: *Shell, c: *ui.Context) ui.Id {
     // Reserve space for the center and the invoked terminal before other side docks.
     const terminal_side = dock == .left or dock == .right;
     const side_budget = sides - (if (terminal_side) min_side else @as(f32, 0));
-    const left = !s.center.zoomed and s.left.panel.open and side_budget >= min_side;
-    const right = !s.center.zoomed and s.right.open and side_budget - (if (left) min_side else @as(f32, 0)) >= min_side;
+    const side = s.left.active;
+    const position = panels.position(s, side);
+    const open = !s.center.zoomed and s.left.panel.open;
+    const left = open and position == .left and side_budget >= min_side;
+    const panel_right = open and position == .right and side_budget >= min_side;
+    const right = panel_right or (!s.center.zoomed and s.right.open and
+        side_budget - (if (left) min_side else @as(f32, 0)) >= min_side);
     const grips = (if (left) grip else @as(f32, 0)) + (if (right) grip else @as(f32, 0)) +
         (if (terminal_side) grip else @as(f32, 0));
     const capacity = sides - grips;
-    const left_w = if (left) @min(s.left.panel.extent, capacity -
+    const panel_extent = panels.extent(s, side);
+    const left_w = if (left) @min(panel_extent, capacity -
         (if (right) side_min else @as(f32, 0)) - (if (terminal_side) side_min else @as(f32, 0))) else 0;
-    const right_w = if (right) @min(s.right.extent, capacity - left_w -
+    const right_w = if (right) @min(if (panel_right) panel_extent else s.right.extent, capacity - left_w -
         (if (terminal_side) side_min else @as(f32, 0))) else 0;
     const terminal_w = if (terminal_side) terminalExtent(s, dock.?, side_min, capacity - left_w - right_w) else 0;
     const center_w = @max(0, c.size.w - rail_width - grips - left_w - right_w - terminal_w);
@@ -91,8 +81,9 @@ pub fn drawBody(s: *Shell, c: *ui.Context) ui.Id {
     const bottom_layout = prefs.choice(BottomLayout, .bottom_dock_layout, null);
     const bottom_terminal = dock == .bottom;
     const output_max = bottom_budget - (if (bottom_terminal) min_bottom else @as(f32, 0)) - grip;
-    const output = !s.center.zoomed and s.bottom.open and output_max >= bottom_min;
-    const output_h = if (output) @min(s.bottom.extent, output_max) else 0;
+    const panel_bottom = open and position == .bottom and output_max >= bottom_min;
+    const output = panel_bottom or (!s.center.zoomed and s.bottom.open and output_max >= bottom_min);
+    const output_h = if (output) @min(if (panel_bottom) panel_extent else s.bottom.extent, output_max) else 0;
     const after_output = bottom_budget - (if (output) output_h + grip else @as(f32, 0));
     const terminal_h = if (bottom_terminal) terminalExtent(s, .bottom, bottom_min, after_output - grip) else 0;
     const bottom_h = output_h + terminal_h + (if (output) grip else @as(f32, 0)) + (if (bottom_terminal) grip else @as(f32, 0));
@@ -108,17 +99,19 @@ pub fn drawBody(s: *Shell, c: *ui.Context) ui.Id {
     if (!left or s.left.active != .conversations) if (s.conversation) |chat| {
         chat.sidebar_menu = false;
     };
-    const sidebar = blk: {
+    var sidebar: ?ui.Id = null;
+    {
         const group = ui.div(c).row().w(left_taken).h(over_left).shrink(0);
         defer group.end();
-        const focus = if (left) dockPane(s, c, .left, left_w) else null;
-        if (left) resize(c, @tagName(Message.resize_left), s.locale.text(.resize_left), .left, &s.left.panel.extent, side_min, capacity - right_w - terminal_w, grip);
+        if (left) {
+            sidebar = sidePane(s, c, side, .left, left_w, over_left);
+            resizePanel(s, c, side, .left, left_w, side_min, capacity - right_w - terminal_w, grip);
+        }
         if (dock == .left) {
             terminalPane(s, c, terminal_w, over_left);
             resizeTerminal(s, c, .left, terminal_w, side_min, capacity - left_w - right_w, grip);
         }
-        break :blk focus;
-    };
+    }
     const focus = blk: {
         const padding = pane_layout.insets(prefs, s.centered_layout, s.center.zoomed, center_w);
         c.key("central-dock");
@@ -135,8 +128,13 @@ pub fn drawBody(s: *Shell, c: *ui.Context) ui.Id {
             terminalPane(s, c, terminal_w, over_right);
         }
         if (right) {
-            resize(c, @tagName(Message.resize_right), s.locale.text(.resize_right), .right, &s.right.extent, side_min, capacity - left_w - terminal_w, grip);
-            _ = dockPane(s, c, .right, right_w);
+            if (panel_right) {
+                resizePanel(s, c, side, .right, right_w, side_min, capacity - left_w - terminal_w, grip);
+                sidebar = sidePane(s, c, side, .right, right_w, over_right);
+            } else {
+                resize(c, @tagName(Message.resize_right), s.locale.text(.resize_right), .right, &s.right.extent, side_min, capacity - left_w - terminal_w, grip);
+                dockPane(s, c, .right, right_w);
+            }
         }
     }
     if (bottom_h > 0) {
@@ -146,8 +144,14 @@ pub fn drawBody(s: *Shell, c: *ui.Context) ui.Id {
         const bottom = ui.div(c).absolute(x, top_h).size(width, bottom_h).clip();
         defer bottom.end();
         if (output) {
-            resize(c, @tagName(Message.resize_bottom), s.locale.text(.resize_bottom), .bottom, &s.bottom.extent, bottom_min, bottom_budget - grip - (if (bottom_terminal) terminal_h + grip else @as(f32, 0)), grip);
-            _ = dockPane(s, c, .bottom, output_h);
+            const max = bottom_budget - grip - (if (bottom_terminal) terminal_h + grip else @as(f32, 0));
+            if (panel_bottom) {
+                resizePanel(s, c, side, .bottom, output_h, bottom_min, max, grip);
+                sidebar = sidePane(s, c, side, .bottom, output_h, output_h);
+            } else {
+                resize(c, @tagName(Message.resize_bottom), s.locale.text(.resize_bottom), .bottom, &s.bottom.extent, bottom_min, max, grip);
+                dockPane(s, c, .bottom, output_h);
+            }
         }
         if (bottom_terminal) {
             resizeTerminal(s, c, .bottom, terminal_h, bottom_min, after_output - grip, grip);
@@ -156,13 +160,17 @@ pub fn drawBody(s: *Shell, c: *ui.Context) ui.Id {
     }
     columns.end();
     if (sidebar) |id| pane_layout.hover(s, c, id);
-    s.updateFocus(c, sidebar, focus);
+    panels.updateFocus(s, c, sidebar, focus);
     return if (rail_right) activity.draw(s, c, rail_width) else left_anchor;
 }
 
 fn terminalExtent(s: *const Shell, dock: Dock, min: f32, max: f32) f32 {
     const prefs = &s.terminal.?.prefs;
-    const extent = s.terminal_extents.get(dock) orelse if (dock == .bottom) prefs.default_height else prefs.default_width;
+    const initial = if (dock == .bottom) prefs.default_height else prefs.default_width;
+    const flexible = dock != .bottom and s.workspace.editor_settings.flag(.terminal_flexible, null);
+    const extent = if (s.terminal_extents.get(dock)) |value|
+        (if (flexible) value * max else value)
+    else initial;
     return @min(max, @max(min, extent));
 }
 
@@ -191,7 +199,10 @@ fn resizeTerminal(s: *Shell, c: *ui.Context, dock: Dock, extent: f32, min: f32, 
     };
     var next = extent;
     resize(c, @tagName(dock), name, dock, &next, min, max, grip);
-    if (next != extent) s.terminal_extents.set(dock, next);
+    if (next != extent) {
+        const flexible = dock != .bottom and s.workspace.editor_settings.flag(.terminal_flexible, null);
+        s.terminal_extents.set(dock, if (flexible) next / max else next);
+    }
 }
 fn resize(c: *ui.Context, key: []const u8, label: []const u8, dock: Dock, extent: *f32, min: f32, max: f32, grip: f32) void {
     ui.splitter(c, key, label, extent, .{
@@ -203,8 +214,8 @@ fn resize(c: *ui.Context, key: []const u8, label: []const u8, dock: Dock, extent
     });
 }
 
-fn dockPane(s: *Shell, c: *ui.Context, dock: Dock, extent: f32) ?ui.Id {
-    if (dock == .left and s.left.active == .conversations) if (s.conversation) |chat| {
+fn sidePane(s: *Shell, c: *ui.Context, kind: Sidebar, dock: Dock, extent: f32, pane_height: f32) ui.Id {
+    if (kind == .conversations) if (s.conversation) |chat| {
         c.key("conversations-panel");
         const pane = ui.div(c).w(extent).hFull().p(c.theme.controls.gap).shrink(0)
             .clip().bg(c.theme.panel_background orelse c.theme.surface);
@@ -218,47 +229,75 @@ fn dockPane(s: *Shell, c: *ui.Context, dock: Dock, extent: f32) ?ui.Id {
         }
         return pane.id();
     };
-    c.keyInt(@backingInt(dock));
+    c.key(@tagName(kind));
     const m = c.theme.controls;
     const b = ui.div(c).p(m.gap).gap(m.inset).clip().shrink(0)
         .bg(if (dock == .bottom) c.theme.content_background orelse c.theme.background else c.theme.panel_background orelse c.theme.surface);
     defer b.end();
     _ = if (dock == .bottom) b.wFull().h(extent) else b.w(extent).hFull();
     c.node(b.index).semantic = .group;
-    const heading: Message = switch (dock) {
-        .left => .files,
-        .right => .session,
-        .bottom => .workspace_output,
+    const heading: Message = switch (kind) {
+        .project => .files,
+        .conversations => .chat,
+        .search => .search_panel,
+        .outline => .outline_panel,
+        .git => .git_panel,
+        .debugger => .debugger_panel,
     };
     c.node(b.index).name = s.locale.text(heading);
-    if (dock == .left) {
-        // Empty/loading trees still need a visible, named focus target.
-        c.node(b.index).focusable = true;
-        if (c.focus == b.id()) _ = b.border(c.theme.focus, m.focus_width);
-    }
-    const label = ui.div(c).wFull().h(c.theme.font_size * 1.5).shrink(0);
+    c.node(b.index).focusable = true;
+    if (c.focus == b.id()) _ = b.border(c.theme.focus, m.focus_width);
+    const label = ui.div(c).row().wFull().h(c.theme.font_size * 1.5).itemsCenter().gap(m.gap).shrink(0);
+    const heading_box = ui.div(c).w(0).grow(1).clip();
     ui.text(c, s.locale.text(heading), .{ .weight = .semibold, .truncate = true });
-    const text = c.node(label.index).first_child;
-    c.node(text).name = null;
-    label.end();
-    if (dock != .left) {
-        ui.text(c, s.locale.text(if (dock == .right) .chat_unavailable else .terminal_unavailable), .{
-            .color = c.theme.muted,
-            .wrap = true,
-        });
-        return null;
+    c.node(c.node(heading_box.index).first_child).name = null;
+    heading_box.end();
+    if (kind == .project and (s.security.mode == .trusted or s.security.mode == .blanket)) {
+        if (ui.iconButton(c, "project-new-file", if (s.locale == .en) "New File" else "新建文件", .plus, .{ .size = c.theme.font_size * 1.5 }).clicked) s.showPathDialog(.create_file);
     }
-    if (s.workspace.watch_failed)
+    label.end();
+    if (kind == .project and s.workspace.watch_failed)
         ui.text(c, s.locale.text(.watch_failed), .{ .color = c.theme.muted, .truncate = true });
-    const headings: f32 = if (s.workspace.watch_failed) 2 else 1;
-    s.workspace.tree(c, s.locale, availableHeight(c, b, 2 * m.gap, headings));
+    const headings: f32 = if (kind == .project and s.workspace.watch_failed) 2 else 1;
+    const height = @max(0, pane_height - 2 * m.gap - headings * (1.5 * c.theme.font_size + m.gap));
+    switch (kind) {
+        .project => {
+            s.workspace.tree_state.actions.enabled = s.security.mode == .trusted or s.security.mode == .blanket;
+            s.workspace.tree_state.drop_pane = b.id();
+            s.workspace.tree(c, s.locale, height);
+        },
+        .conversations => {},
+        .search => if (s.panel_search.drawDock(c, s.locale, &s.workspace, height)) |selection| {
+            if (selection == .hit) s.panel_search.picked_hit = selection.hit;
+        },
+        .outline => if (s.workspace_open and s.active_tab == .workspace)
+            @import("outline_panel.zig").draw(c, s.locale, &s.workspace, height, if (s.git_panel) |*result| result else null)
+        else
+            ui.text(c, s.locale.text(.select_file), .{ .color = c.theme.muted, .wrap = true }),
+        .git => if (@import("git_panel.zig").drawConfigured(c, s.locale, &s.workspace.editor_settings,
+            height, if (s.git_panel) |*result| result else null, s.workspace.icons,
+            s.workspace.system_auto_hide_scrollbars, &s.git_actions, s.security.mode == .trusted or s.security.mode == .blanket)) |selection| switch (selection.action) {
+                .view_file => central.stageTab(s, selection.path, .direct),
+                .file_diff, .project_diff => s.git_diff.show(selection),
+            },
+        .debugger => s.debugger.drawDock(c, s.locale),
+    }
     return b.id();
 }
 
-fn availableHeight(c: *ui.Context, box: ui.Div, padding: f32, headings: f32) f32 {
-    const rect = c.rectOf(box.id()) orelse {
-        c.changed = true;
-        return 0;
-    };
-    return @max(0, rect.h - padding - headings * (1.5 * c.theme.font_size + c.theme.controls.gap));
+fn resizePanel(s: *Shell, c: *ui.Context, kind: Sidebar, dock: Dock, extent: f32, min: f32, max: f32, grip: f32) void {
+    const label: Message = switch (dock) { .left => .resize_left, .right => .resize_right, .bottom => .resize_bottom };
+    var next = extent;
+    resize(c, @tagName(label), s.locale.text(label), dock, &next, min, max, grip);
+    if (next != extent) panels.resize(s, kind, next);
+}
+
+fn dockPane(s: *Shell, c: *ui.Context, dock: Dock, extent: f32) void {
+    c.keyInt(@backingInt(dock));
+    const pane = ui.div(c).p(c.theme.controls.gap).clip().shrink(0).bg(c.theme.surface);
+    defer pane.end();
+    _ = if (dock == .bottom) pane.wFull().h(extent) else pane.w(extent).hFull();
+    c.node(pane.index).semantic = .group;
+    c.node(pane.index).name = s.locale.text(if (dock == .bottom) .workspace_output else .session);
+    ui.text(c, s.locale.text(if (dock == .bottom) .terminal_unavailable else .chat_unavailable), .{ .wrap = true });
 }

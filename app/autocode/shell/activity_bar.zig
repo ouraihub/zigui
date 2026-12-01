@@ -29,6 +29,10 @@ pub fn draw(s: *Shell, c: *ui.Context, rail_width: f32) ui.Id {
     const side = rail_width - 8;
     const icon_size = iconSize(s, c);
     sidebarButton(s, c, .project, side, icon_size);
+    if (s.workspace.editor_settings.flag(.search_panel_button, null) and ui.iconButton(c, "search-panel", s.locale.text(.search_panel), .search, .{
+        .size = side, .icon_size = icon_size, .selected = s.panelSelected(.search),
+        .disabled = s.workspace.status != .ready,
+    }).clicked) s.toggleSidebar(.search);
     if (s.conversation != null) {
         sidebarButton(s, c, .conversations, side, icon_size);
     } else {
@@ -72,7 +76,7 @@ pub fn draw(s: *Shell, c: *ui.Context, rail_width: f32) ui.Id {
 
 fn sidebarButton(s: *Shell, c: *ui.Context, sidebar: Sidebar, side: f32, icon_size: f32) void {
     const project = sidebar == .project;
-    const selected = !s.center.zoomed and s.left.panel.open and s.left.active == sidebar;
+    const selected = s.panelSelected(sidebar);
     if (ui.iconButton(c, @tagName(sidebar), s.locale.text(if (project) .explorer else .chat), if (project) .file else .chat, .{
         .size = side,
         .icon_size = icon_size,

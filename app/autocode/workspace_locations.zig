@@ -9,6 +9,7 @@ const routing = @import("platform/windows/window_routing.zig");
 const trust = @import("workspace_trust.zig");
 const editor = @import("workspace_editor.zig");
 const path = std.Io.Dir.path;
+const tree = @import("workspace_tree_host.zig");
 
 pub const Target = struct {
     kind: Kind,
@@ -35,6 +36,7 @@ pub fn handle(app: *Workbench) bool {
         } else apply(app, choice.kind, choice.path);
         return true;
     }
+    if (tree.handle(app)) return true;
     if (app.shell.path_dialog_submit) {
         app.shell.path_dialog_submit = false;
         if (app.shell.path_dialog_open) if (app.shell.path_dialog_value) |*value| {
@@ -44,7 +46,11 @@ pub fn handle(app: *Workbench) bool {
                 input[1 .. input.len - 1]
             else
                 input;
-            const completed = if (kind == .save_as) saveCopy(app, picked) else choose(app, kind, picked, true);
+            const completed = switch (kind) {
+                .create_file => if (tree.createFile(app, picked)) |_| true else |_| false,
+                .save_as => saveCopy(app, picked),
+                else => choose(app, kind, picked, true),
+            };
             if (completed) {
                 app.shell.path_dialog_open = false;
             } else app.shell.path_dialog_failed = true;
@@ -199,7 +205,7 @@ fn open(app: *Workbench, kind: Kind, location: []const u8) !void {
     const root = switch (kind) {
         .folder => location,
         .file => path.dirname(location) orelse return error.InvalidLocation,
-        .close_project, .save_as => return error.InvalidLocation,
+        .close_project, .save_as, .create_file => return error.InvalidLocation,
     };
     if (kind == .file) if (app.workspace_path) |current| {
         if (within(current, location)) |relative| {
@@ -237,9 +243,10 @@ fn open(app: *Workbench, kind: Kind, location: []const u8) !void {
     app.worker = worker;
     @import("workspace_scan_host.zig").configure(app, worker);
     app.shell.project_name = path.basename(owned);
+    app.shell.workspace.tree_root_name = app.shell.project_name;
     app.shell.absolute_root = owned;
     app.shell.workspace.status = .loading;
-    app.shell.showProjectSidebar();
+    app.shell.showStartupPanel();
     trust.opened(app, dir);
     editor.opened(app);
     if (kind == .file) app.openPreview(path.basename(location), null);
@@ -273,6 +280,10 @@ fn closeRequested(app: *Workbench) void {
 /// Stops project-scoped work and joins workers before releasing borrowed paths.
 pub fn close(app: *Workbench) void {
     trust.closing(app);
+    if (app.shell.path_dialog_kind == .create_file) {
+        app.shell.path_dialog_open = false;
+        app.shell.path_dialog_submit = false;
+    }
     const workspace = &app.shell.workspace;
     if (app.worker) |worker| {
         worker.deinit();
@@ -283,6 +294,13 @@ pub fn close(app: *Workbench) void {
     app.finder_requested = false;
     app.file_views.clear(app.allocator);
     app.shell.navigation.deinit();
+    app.shell.panel_search.deinit();
+    app.shell.panel_search.mode = .project;
+    app.git_panel_requested = false;
+    if (app.shell.git_panel) |*result| result.deinit();
+    app.shell.git_panel = null;
+    app.shell.git_diff.open = false;
+    app.shell.git_actions.reset();
     app.shell.document_nav.open = false;
     app.shell.center.deinit(app.allocator);
     app.shell.hideWorkspace();
@@ -385,20 +403,22 @@ test "file selection reuses a project; switching and canceling do not mix previe
     if (app.shell.workspace.status != .ready) return error.ProjectNotReady;
     window.ctx.input.pushKey(.{ .key = .f, .mods = .{ .ctrl = true, .shift = true } });
     window.frame();
-    try t.expect(app.shell.navigation.open);
+    try t.expect(app.shell.searchPanelOpen());
+    try t.expect(app.shell.panel_search.query != null);
     window.ctx.input.pushText("NEEDLE");
     window.frame();
+    try t.expectEqualStrings("NEEDLE", app.shell.panel_search.query.?.text());
     window.ctx.input.pushKey(.{ .key = .enter });
     window.frame();
     const deadline = std.Io.Timestamp.now(io, .awake).addDuration(.fromSeconds(3));
-    while (app.shell.navigation.search == .running) {
+    while (app.shell.panel_search.search == .running) {
         if (std.Io.Timestamp.now(io, .awake).nanoseconds >= deadline.nanoseconds)
             return error.SearchTimedOut;
         try io.sleep(.fromMilliseconds(5), .awake);
         window.frame();
     }
-    try t.expect(app.shell.navigation.search == .result);
-    const hits = app.shell.navigation.search.result.hits;
+    try t.expect(app.shell.panel_search.search == .result);
+    const hits = app.shell.panel_search.search.result.hits;
     try t.expectEqual(@as(usize, 1), hits.len);
     try t.expectEqualStrings("hit.txt", hits[0].path);
     window.ctx.input.pushKey(.{ .key = .enter });
@@ -406,7 +426,7 @@ test "file selection reuses a project; switching and canceling do not mix previe
     try expectPreview(&app, "header");
     try t.expectEqualStrings("hit.txt", app.selected.?);
     try t.expectEqual(@as(usize, 1), app.shell.workspace.navigation.?.line);
-    try t.expect(!app.shell.navigation.open);
+    try t.expect(app.shell.searchPanelOpen());
     apply(&app, .folder, "relative");
     try t.expect(app.shell.open_failed);
     try t.expectEqual(worker, app.worker.?);
@@ -471,6 +491,22 @@ test "file selection reuses a project; switching and canceling do not mix previe
     try t.expect(!app.shell.path_dialog_open and !app.shell.open_failed);
     try expectPreview(&app, "first preview");
     try t.expectEqualStrings("src/甲.txt", app.selected.?);
+    try t.expectError(error.RestrictedWorkspace, tree.createFile(&app, "restricted.txt"));
+    cfg.general.trust_all_worktrees = true;
+    trust.settingsChanged(&app);
+    try t.expectError(error.RestrictedWorkspace, tree.createFile(&app, "secrets.yml"));
+    try t.expectError(error.InvalidLocation, tree.createFile(&app, "../escape.txt"));
+    const create = @backingInt(settings.editor.Id.project_panel_auto_open_on_create);
+    cfg.editor.global[create] = .{ .flag = false };
+    try tree.createFile(&app, "src/new.txt");
+    try t.expectEqualStrings("src/甲.txt", app.selected.?);
+    const new_file = try tmp.dir.statFile(io, "first/src/new.txt", .{});
+    try t.expectEqual(@as(u64, 0), new_file.size);
+    try t.expectError(error.PathAlreadyExists, tree.createFile(&app, "src/new.txt"));
+    cfg.editor.global[create] = .{ .flag = true };
+    try tree.createFile(&app, "opened.txt");
+    try t.expectEqualStrings("opened.txt", app.selected.?);
+    try tree.testActions(&app, tmp.dir);
     app.shell.open_location = .close_project;
     try t.expect(handle(&app));
     try t.expect(app.worker != null);

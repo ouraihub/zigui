@@ -61,6 +61,7 @@ pub const Content = enum {
     languages_tools,
     search_files,
     window_layout,
+    panels,
     agent_chat,
     partners,
     services,
@@ -116,14 +117,7 @@ const categories = std.EnumArray(Section, Category).init(.{
     .languages_tools = .{ .title = title("Languages & Tools", "语言和工具"), .content = .languages_tools, .topics = &language_tools_topics },
     .search_files = .{ .title = title("Search & Files", "搜索和文件"), .content = .search_files, .topics = &search_files_topics },
     .window_layout = .{ .title = title("Window & Layout", "窗口和布局"), .content = .window_layout, .topics = &window_layout_topics },
-    .panels = .{ .title = title("Panels", "面板"), .topics = &.{
-        topic("Project Panel", "项目面板"),
-        topic("Search Panel", "搜索面板"),
-        topic("Terminal Panel", "终端面板"),
-        topic("Outline Panel", "大纲面板"),
-        topic("Git Panel", "Git 面板"),
-        topic("Debugger Panel", "调试器面板"),
-    } },
+    .panels = .{ .title = title("Panels", "面板"), .content = .panels, .topics = &panels_topics },
     .debugger = .{ .title = title("Debugger", "调试器"), .topics = &.{topic("General", "常规")} },
     .terminal = .{ .title = title("Terminal", "终端"), .content = .terminal, .topics = &.{
         .{ .title = title("Environment", "环境"), .content = .terminal_environment, .terms = title("Shell System Default cmd PowerShell working directory environment variables detect virtual environment JSON", "Shell 跟随系统 系统默认 工作目录 环境变量 检测虚拟环境 JSON") },
@@ -199,6 +193,12 @@ const window_layout_topics = blk: {
     break :blk items;
 };
 
+const panels_topics = blk: {
+    var items: [E.panels.groups.len]Topic = undefined;
+    for (E.panels.groups, &items) |group, *item| item.* = .{ .title = title(group.en, group.zh), .content = .panels };
+    break :blk items;
+};
+
 fn title(en: []const u8, zh: []const u8) Title {
     return .{ .en = en, .zh = zh };
 }
@@ -234,6 +234,7 @@ pub const Entry = struct {
             if (self.section == .languages_tools and languageToolFieldMatches(self.topic_index, word)) continue;
             if (self.section == .search_files and searchFilesFieldMatches(self.topic_index, word)) continue;
             if (self.section == .window_layout and windowLayoutFieldMatches(self.topic_index, word)) continue;
+            if (self.section == .panels and panelsFieldMatches(self.topic_index, word)) continue;
             return false;
         }
         return true;
@@ -242,7 +243,7 @@ pub const Entry = struct {
 
 fn languageToolFieldMatches(group: ?usize, word: []const u8) bool {
     for (E.fields, 0..) |f, i| {
-        if (E.search_files.groupIndex(&f) != null or E.window_layout.groupIndex(&f) != null) continue;
+        if (E.search_files.groupIndex(&f) != null or E.window_layout.groupIndex(&f) != null or E.panels.groupIndex(&f) != null) continue;
         if (f.group < E.groups.len and i != @backingInt(E.Id.debuggers)) continue;
         if (group) |g| if (!E.language_tools.inGroup(@fromBackingInt(@intCast(i)), g)) continue;
         if (title(f.title.en, f.title.zh).matches(word) or title(f.path, "").matches(word)) return true;
@@ -262,6 +263,17 @@ fn searchFilesFieldMatches(topic_index: ?usize, word: []const u8) bool {
 fn windowLayoutFieldMatches(topic_index: ?usize, word: []const u8) bool {
     for (&E.window_layout.fields) |*f| {
         if (topic_index) |selected| if (selected != E.window_layout.groupIndex(f).?) continue;
+        if (title(f.title.en, f.title.zh).matches(word) or title(f.path, "").matches(word)) return true;
+    }
+    return false;
+}
+
+fn panelsFieldMatches(topic_index: ?usize, word: []const u8) bool {
+    if (topic_index == null or topic_index == @backingInt(E.panels.Group.terminal)) {
+        if (title("Terminal Dock terminal.dock", "终端停靠位置").matches(word)) return true;
+    }
+    for (&E.panels.fields) |*f| {
+        if (topic_index) |selected| if (selected != E.panels.groupIndex(f).?) continue;
         if (title(f.title.en, f.title.zh).matches(word) or title(f.path, "").matches(word)) return true;
     }
     return false;

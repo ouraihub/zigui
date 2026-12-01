@@ -53,6 +53,7 @@ pub const Merge = struct {
 };
 
 fn read(arena: Allocator, out: *[E.count]?E.Value, root: Value, scope: E.Scope, comptime mode: Merge.Mode) Error!void {
+    @setEvalBranchQuota(12000);
     inline for (E.fields, 0..) |f, i| {
         const id: E.Id = @fromBackingInt(i);
         const authorization = id == .prettier_allowed or id == .prettier_executable;
@@ -73,6 +74,10 @@ fn lookup(root: Value, comptime path: []const u8) Error!?Value {
     if (comptime std.mem.eql(u8, path, "gutter.git_gutter_width.custom")) {
         const parent = json.field(json.field(root, "gutter") orelse return null, "git_gutter_width") orelse return null;
         return if (parent == .object) json.field(parent, "custom") else null;
+    }
+    if (comptime std.mem.eql(u8, path, "project_panel.title_tooltip_delay.custom")) {
+        const delay = json.field(json.field(root, "project_panel") orelse return null, "title_tooltip_delay") orelse return null;
+        return if (delay == .object) json.field(delay, "custom") else null;
     }
     var current = root;
     var parts = std.mem.splitScalar(u8, path, '.');
@@ -105,7 +110,7 @@ fn decode(arena: Allocator, comptime id: E.Id, raw: Value) Error!?E.Value {
                     (std.unicode.utf8CountCodepoints(raw.string) catch 0) != 1) return error.InvalidSettings;
                 return .{ .glyph = raw.string };
             },
-            .language_servers, .debuggers, .prettier_plugins, .file_scan_exclusions, .file_scan_inclusions => return .{ .names = try decodeNames(arena, raw) },
+            .language_servers, .debuggers, .prettier_plugins, .file_scan_exclusions, .file_scan_inclusions, .hidden_files => return .{ .names = try decodeNames(arena, raw) },
             .prettier_parser => {
                 if (raw != .string or (raw.string.len != 0 and !validName(raw.string))) return error.InvalidSettings;
                 return .{ .text = raw.string };
@@ -154,6 +159,11 @@ fn decode(arena: Allocator, comptime id: E.Id, raw: Value) Error!?E.Value {
             return .{ .number = value };
         },
         .choice => |choices| {
+            if (id == .project_panel_title_tooltip_delay) switch (raw) {
+                .string => if (std.mem.eql(u8, raw.string, "custom")) return error.InvalidSettings,
+                .object => if (raw.object.count() != 1 or json.field(raw, "custom") == null or json.field(raw, "custom").? == .null) return error.InvalidSettings,
+                else => return error.InvalidSettings,
+            };
             if (id == .title_bar_button_layout) {
                 if (raw != .string) return error.InvalidSettings;
                 for (choices[0..2], 0..) |choice, i| {
@@ -298,4 +308,31 @@ test "Search & Files settings roundtrip through the editor change path" {
     try t.expectEqualStrings("**/.git", settings.get(.file_scan_exclusions, null).?.names[0]);
     const invalid = try json.parse(a, a, "{\"file_scan_exclusions\": [42]}");
     try t.expectError(error.InvalidSettings, merge.apply(a, invalid));
+}
+
+test "Panels settings roundtrip through the editor and shared terminal change paths" {
+    const t = std.testing;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const save = @import("theme_save.zig");
+    const initial = "{\"terminal\":{\"dock\":\"left\"},\"project_panel\":{\"title_tooltip_delay\":\"default\"}}";
+    const mode = try save.patchEditor(a, initial, .{ .id = .project_panel_title_tooltip_delay, .value = .{ .choice = @backingInt(E.panels.TitleTooltipDelay.custom) } });
+    const delay = try save.patchEditor(a, mode, .{ .id = .project_panel_title_tooltip_delay_ms, .value = .{ .number = 700 } });
+    const start = try save.patchEditor(a, delay, .{ .id = .terminal_starts_open, .value = .{ .flag = true } });
+    const branch = try save.patchEditor(a, start, .{ .id = .git_panel_fallback_branch_name, .value = .{ .text = "trunk" } });
+    const terminal = try save.patchTerminal(a, branch, .{ .dock = .right });
+    var merge: Merge = .{};
+    const root = try json.parse(a, a, terminal);
+    try merge.apply(a, root);
+    const s = merge.finish();
+    try t.expectEqual(E.panels.TitleTooltipDelay.custom, s.choice(E.panels.TitleTooltipDelay, .project_panel_title_tooltip_delay, null));
+    try t.expectEqual(@as(f32, 700), s.number(.project_panel_title_tooltip_delay_ms, null));
+    try t.expect(s.flag(.terminal_starts_open, null));
+    try t.expectEqualStrings("trunk", s.get(.git_panel_fallback_branch_name, null).?.text);
+    try t.expectEqualStrings("right", json.field(json.field(root, "terminal").?, "dock").?.string);
+    try t.expectEqualStrings("**/.*", s.get(.hidden_files, null).?.names[0]);
+    try t.expect(s.get(.project_panel_scrollbar_show, null) == null);
+    try t.expect(E.available.contains(.search_panel_dock));
+    try t.expect(E.available.contains(.outline_panel_auto_fold_dirs));
 }

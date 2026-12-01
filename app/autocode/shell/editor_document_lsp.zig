@@ -14,9 +14,9 @@ const State = struct {
     caret: ?usize = null,
     caret_position: ?Language.Position = null,
     caret_since: u64 = 0,
-    jump: ?struct { byte: usize, frame: u64 } = null,
-    outlined: ?u64 = null,
-    open: bool = false,
+    jump: ?struct { byte: usize, frame: u64, token: u64 } = null,
+    outline_caret: ?usize = null,
+    outline_frame: ?u64 = null,
 };
 
 fn stateFor(c: *ui.Context, parent: ui.Id, revision: u64) *State {
@@ -62,15 +62,18 @@ pub fn options(c: *ui.Context, field_parent_id: ui.Id, buffer: *const ui.EditBuf
         } else if (!composing(c)) request(state, lsp, kind, .{}, c.frame_no);
     }
     if (!active) clearHighlight(state, lsp);
-    if (!symbols) {
-        state.jump = null;
-        state.open = false;
-    }
+    if (!symbols) state.jump = null;
     if (composing(c)) return;
-    if (state.jump) |jump| if (jump.frame != c.frame_no) {
-        opts.jump_to = jump.byte;
-        state.jump = null;
-    };
+    if (state.jump) |jump| {
+        if (jump.frame == c.frame_no) {
+            // Clicks can rebuild within the same frame, resetting its timer.
+            c.frame_after_ms = @min(c.frame_after_ms orelse 1, 1);
+        } else {
+            if (state.sent[Language.documentIndex(.symbols).?] == jump.token and response(state, lsp, .symbols).len != 0)
+                opts.jump_to = jump.byte;
+            state.jump = null;
+        }
+    }
 
     const tokens = if (enabled[2]) response(state, lsp, .semantic) else &.{};
     const folds = if (fold) response(state, lsp, .folds) else &.{};
@@ -95,8 +98,15 @@ pub fn options(c: *ui.Context, field_parent_id: ui.Id, buffer: *const ui.EditBuf
     };
 }
 
-pub fn afterField(c: *ui.Context, outline_label: []const u8, field_parent_id: ui.Id, reply: ui.TextFieldResponse, buffer: *const ui.EditBuffer, prefs: *const E.Settings, lang: ?[]const u8, lsp: *Language) void {
+pub fn afterField(c: *ui.Context, field_parent_id: ui.Id, reply: ui.TextFieldResponse, buffer: *const ui.EditBuffer, prefs: *const E.Settings, lsp: *Language) void {
     const state = stateFor(c, field_parent_id, buffer.revision);
+    if (reply.editable and !reply.composing and reply.revision == buffer.revision) {
+        if (reply.selection) |selection| if (state.outline_caret != selection.end) {
+            state.outline_caret = selection.end;
+            // A left dock may have already used the previous caret this frame.
+            if (state.outline_frame == c.frame_no) c.changed = true;
+        };
+    }
     if (lsp.status != .ready or !reply.editable or reply.composing or !c.window_active or c.focus != reply.id or reply.revision != buffer.revision) {
         clearHighlight(state, lsp);
     } else if (reply.selection) |selection| {
@@ -118,8 +128,6 @@ pub fn afterField(c: *ui.Context, outline_label: []const u8, field_parent_id: ui
             }
         }
     } else clearHighlight(state, lsp);
-    if (reply.editable and !reply.composing and !reply.changed and state.outlined != c.frame_no)
-        _ = outline(c, outline_label, field_parent_id, buffer, prefs, lang, lsp);
 }
 
 fn clearHighlight(state: *State, lsp: *Language) void {
@@ -130,45 +138,34 @@ fn clearHighlight(state: *State, lsp: *Language) void {
     lsp.document_requests[slot] = null;
 }
 
-/// Optional placement above the field; returns the height to reserve.
-pub fn outline(c: *ui.Context, label: []const u8, field_parent_id: ui.Id, buffer: *const ui.EditBuffer, prefs: *const E.Settings, lang: ?[]const u8, lsp: *Language) f32 {
-    const state = stateFor(c, field_parent_id, buffer.revision);
-    state.outlined = c.frame_no;
-    if (prefs.choice(OnOff, .document_symbols, lang) != .on) return 0;
-    const symbols = response(state, lsp, .symbols);
-    if (symbols.len == 0 or composing(c)) return 0;
-    const a = c.alloc();
-    const doc: Document = .{ .text = buffer.text(), .starts = lineStarts(a, buffer.text()) };
-    // Avoid showing an empty control for malformed symbols.
-    for (symbols) |item| {
-        if (item.text.len != 0 and doc.range(item.range) != null) break;
-    } else return 0;
-    const height = 1.5 * c.theme.font_size + 2 * c.theme.controls.button_pad_y;
-    c.key("document-outline-anchor");
-    const anchor = ui.div(c).h(height).itemsStart();
-    defer anchor.end();
-    if (ui.button(c, label, .{ .height = height }).clicked) state.open = !state.open;
-    const menu = ui.menu(c, "document-outline-menu", &state.open, anchor.id(), .{ .w = 360, .h = 230 }) orelse return height;
-    defer menu.end();
-    menu.setName(label);
-    const list = ui.scrollArea(c, "document-symbols", 200);
-    defer list.end();
-    for (symbols, 0..) |item, i| {
-        if (item.text.len == 0) continue;
-        const range = doc.range(item.range) orelse continue;
-        const key = a.print("symbol-{d}", .{i}) catch oom();
-        const title = a.print("{d}: {s}", .{ @as(u64, item.range.start.line) + 1, item.text }) catch oom();
-        if (ui.button(c, title, .{ .key = key, .variant = .ghost, .truncate = true }).clicked) {
-            state.jump = .{ .byte = range.start, .frame = c.frame_no };
-            menu.dismiss();
-        }
+pub const Outline = struct {
+    items: []const Language.Annotation,
+    token: u64,
+    caret: ?usize,
+    state: *State,
+
+    pub fn jumpTo(source: Outline, c: *ui.Context, byte: usize) void {
+        source.state.jump = .{ .byte = byte, .frame = c.frame_no, .token = source.token };
     }
-    return height;
+};
+
+/// Borrow only the result published for this field's latest symbols request.
+pub fn outline(c: *ui.Context, field: ui.Id, revision: u64, prefs: *const E.Settings, lang: ?[]const u8, lsp: *const Language) ?Outline {
+    if (prefs.choice(OnOff, .document_symbols, lang) != .on or composing(c)) return null;
+    const state = stateFor(c, field, revision);
+    const items = response(state, lsp, .symbols);
+    if (items.len == 0 or items.len > Language.max_document_symbols) return null;
+    state.outline_frame = c.frame_no;
+    return .{ .items = items, .token = state.sent[Language.documentIndex(.symbols).?].?, .caret = state.outline_caret, .state = state };
 }
 
-const Document = struct {
+pub const Document = struct {
     text: []const u8,
     starts: []const usize,
+
+    pub fn init(a: std.mem.Allocator, text: []const u8) Document {
+        return .{ .text = text, .starts = lineStarts(a, text) };
+    }
 
     fn offset(d: Document, pos: Language.Position) ?usize {
         if (pos.line >= d.starts.len) return null;
@@ -187,7 +184,7 @@ const Document = struct {
         return if (units == 0) byte else null;
     }
 
-    fn range(d: Document, r: Language.Range) ?ui.EditRange {
+    pub fn range(d: Document, r: Language.Range) ?ui.EditRange {
         const start = d.offset(r.start) orelse return null;
         const end = d.offset(r.end) orelse return null;
         return if (start <= end) .{ .start = start, .end = end } else null;
@@ -338,53 +335,4 @@ test "combined semantic tokens overlay the Tree-sitter base without losing its g
         top[0],
         .{ .range = .{ .start = 6, .end = 8 }, .color = base[0].color },
     }), overlay(a, base, top));
-}
-
-test "outline jumps in the current editor and ignores stale highlight results" {
-    const t = std.testing;
-    const symbols = Language.documentIndex(.symbols).?;
-    const highlights = Language.documentIndex(.highlights).?;
-    const Model = struct {
-        buffer: ui.EditBuffer,
-        prefs: E.Settings = .{},
-        lsp: Language = .{ .status = .ready },
-        selection: ?ui.EditRange = null,
-        highlighted: bool = false,
-
-        fn draw(self: *@This(), c: *ui.Context) void {
-            const parent = ui.div(c);
-            defer parent.end();
-            _ = outline(c, "Outline", parent.id(), &self.buffer, &self.prefs, null, &self.lsp);
-            var opts: Options = .{ .rows = 3 };
-            options(c, parent.id(), &self.buffer, &self.prefs, null, &self.lsp, &opts, &.{}, &.{});
-            self.highlighted = opts.decorations.document_highlights != null;
-            const field = ui.textField(c, "Editor", &self.buffer, opts);
-            self.selection = field.selection;
-            afterField(c, "Outline", parent.id(), field, &self.buffer, &self.prefs, null, &self.lsp);
-        }
-    };
-    var model: Model = .{ .buffer = ui.EditBuffer.init(t.allocator) };
-    defer model.buffer.deinit();
-    try model.buffer.setText("first\n😀body");
-    const range: Language.Range = .{ .start = .{ .line = 1, .character = 2 }, .end = .{ .line = 1, .character = 6 } };
-    model.prefs.global[@backingInt(E.Id.document_symbols)] = .{ .choice = 1 };
-    model.prefs.global[@backingInt(E.Id.lsp_highlight_debounce)] = .{ .number = 0 };
-    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 500, .h = 400 } });
-    defer tester.deinit();
-    const view = ui.View.init(&model, Model.draw);
-    tester.frame(view);
-    model.lsp.document_results[symbols] = .{ .request = model.lsp.document_requests[symbols].?, .annotations = &.{.{ .range = range, .text = "body" }} };
-    tester.frame(view);
-    try tester.click("Outline");
-    try tester.click("2: body");
-    tester.frame(view);
-    try t.expectEqual(@as(usize, 10), model.selection.?.end);
-    const query = model.lsp.document_requests[highlights].?;
-    try t.expectEqualDeep(range.start, query.position);
-    model.lsp.document_results[highlights] = .{ .request = query, .annotations = &.{.{ .range = range }} };
-    tester.frame(view);
-    try t.expect(model.highlighted);
-    try model.buffer.setText("changed");
-    tester.frame(view);
-    try t.expect(!model.highlighted);
 }

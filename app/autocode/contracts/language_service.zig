@@ -16,6 +16,7 @@ pub const State = struct {
     pub const format_slot = document_count;
     pub const pull_slot = document_count + 1;
     pub const background_count = document_count + 2;
+    pub const max_document_symbols = 128;
     pub const AssistRequest = struct {
         kind: AssistKind,
         position: Position,
@@ -31,7 +32,11 @@ pub const State = struct {
         hint: enum { other, type, parameter } = .other,
         color: ?[4]f32 = null,
         semantic: ?TokenKind = null,
+        /// Document symbols alone fill this: a bounded preorder tree, with parent
+        /// indexes into the same result. `range` above is the jump selection.
+        symbol: ?Symbol = null,
     };
+    pub const Symbol = struct { parent: ?u8, extent: Range };
     pub const TextEdit = struct { range: Range, text: []const u8 };
     pub const CodeAction = struct { title: []const u8, uri: []const u8, edits: []const TextEdit };
     pub const Completion = struct {

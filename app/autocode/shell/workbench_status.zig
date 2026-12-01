@@ -50,11 +50,23 @@ pub fn draw(s: *Shell, c: *ui.Context) void {
         const count = c.alloc().print("{s} {d}", .{ tr(s.locale, "Diagnostics", "诊断"), s.workspace.lsp.diagnostic_lines.len }) catch "";
         if (button(c, "status-diagnostics", count)) s.workspace.jumpTo(s.workspace.lsp.diagnostic_lines[0].line, 0);
     }
-    if (prefs.flag(.debugger_button, null) and ui.iconButton(c, "status-debugger", s.locale.text(.debugger_panel), .bolt, .{ .size = h - 2 }).clicked)
-        s.dispatchCommand(c, .debugger_panel);
+    if (prefs.flag(.outline_panel_button, null)) panelButton(s, c, .outline_panel, "status-outline", .file, s.panelSelected(.outline), h);
+    if (prefs.flag(.git_panel_button, null)) {
+        panelButton(s, c, .git_panel, "status-git", .split_pane, s.panelSelected(.git), h);
+        if (@import("git_panel.zig").count(prefs, if (s.git_panel) |*result| result else null)) |count| {
+            ui.textf(c, .{ .size = th.font_size * 0.78, .color = th.muted }, "{d}", .{count});
+        }
+    }
+    if (prefs.flag(.debugger_button, null)) panelButton(s, c, .debugger_panel, "status-debugger", .bolt, s.panelSelected(.debugger), h);
     if (s.terminal != null and prefs.flag(.terminal_button, null)) {
         if (ui.iconButton(c, "status-terminal", s.locale.text(.terminal), .terminal, .{ .size = h - 2, .selected = !s.center.zoomed and s.terminalOpen() }).clicked) s.toggleTerminal(c);
+        if (prefs.flag(.terminal_show_count_badge, null) and s.terminal.?.status == .running) labelText(c, "1");
     }
+}
+
+fn panelButton(s: *Shell, c: *ui.Context, command: @import("root.zig").Command, key: []const u8, icon: ui.Icon, selected: bool, height: f32) void {
+    if (ui.iconButton(c, key, s.locale.text(command.label()), icon, .{ .size = height - 2, .selected = selected }).clicked)
+        s.dispatchCommand(c, command);
 }
 
 fn schedule(c: *ui.Context, delay: u32) void {

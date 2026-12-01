@@ -294,6 +294,7 @@ fn scrollContent(c: *Context, index: u32, inner: types.Rect) types.Rect {
             std.math.clamp(old_offset.y, 0, max.y),
     };
     if (s.has_bar and (old_max.y != max.y or old_offset.y != s.offset.y)) c.changed = true;
+    if (s.has_horizontal_bar and (old_max.x != max.x or old_offset.x != s.offset.x)) c.changed = true;
     return .{ .x = inner.x - s.offset.x, .y = inner.y - s.offset.y, .w = full.w, .h = full.h };
 }
 

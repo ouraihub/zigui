@@ -1,4 +1,4 @@
-//! User intent only. Drawing or opening the dialog never starts a process.
+//! User intent only. Drawing the debugger controls never starts a process.
 const ui = @import("zigui_ui");
 const Locale = @import("autocode_i18n").Locale;
 const tr = @import("settings_content.zig").localized;
@@ -69,45 +69,48 @@ pub const State = struct {
         self.* = .{};
     }
 
-    pub fn draw(self: *State, c: *ui.Context, l: Locale) void {
+    /// Keep host timeout frames scheduled even when the dock is hidden.
+    pub fn schedule(self: *const State, c: *ui.Context) void {
         if (self.deadline) |deadline| {
             const delay: u32 = @intCast(@min(15_000, @max(1, deadline -| c.time_ms)));
             c.frame_after_ms = @min(c.frame_after_ms orelse delay, delay);
         }
-        if (!self.open) return;
-        const dialog = ui.dialog(c, "debugger-panel", &self.open, .{ .w = @min(740, @max(0, c.size.w - 24)), .h = @min(500, @max(0, c.size.h - 48)) }) orelse return;
-        defer dialog.end();
-        const title = tr(l, "Debugger Panel", "调试器面板");
-        dialog.setName(title);
-        ui.text(c, title, .{});
+    }
+
+    /// Draw in a bounded dock body; launch requests still require host approval.
+    pub fn drawDock(self: *State, c: *ui.Context, l: Locale) void {
         const content = ui.div(c).wFull().h(0).grow(1).scrollY().gap(c.theme.controls.gap);
-        {
-            defer content.end();
-            ui.text(c, self.status.label(l), .{ .wrap = true });
-            if (self.approval) |details| {
-                ui.text(c, details, .{ .wrap = true });
-            } else if (!self.busy()) {
-                if (self.source) |path| ui.text(c, path, .{ .wrap = true, .color = c.theme.muted });
-                if (self.target == null) {
-                    self.target = .init(c.gpa);
-                    self.target.?.max_bytes = 4096;
-                    self.target.?.reject_nul = true;
-                }
-                if (self.line == null) {
-                    self.line = .init(c.gpa);
-                    self.line.?.max_bytes = 10;
-                    self.line.?.reject_nul = true;
-                }
-                const target = tr(l, "Target path relative to workspace", "目标的工作区相对路径");
-                const line = tr(l, "Breakpoint line (1-based)", "断点行号（从 1 开始）");
-                ui.text(c, target, .{});
-                _ = ui.textField(c, target, &self.target.?, .{ .key = "target", .placeholder = "app.exe" });
-                ui.text(c, line, .{});
-                _ = ui.textField(c, line, &self.line.?, .{ .key = "line" });
+        defer content.end();
+        self.drawFields(c, l);
+        self.drawActions(c, l);
+    }
+
+    fn drawFields(self: *State, c: *ui.Context, l: Locale) void {
+        ui.text(c, self.status.label(l), .{ .wrap = true });
+        if (self.approval) |details| {
+            ui.text(c, details, .{ .wrap = true });
+        } else if (!self.busy()) {
+            if (self.source) |path| ui.text(c, path, .{ .wrap = true, .color = c.theme.muted });
+            if (self.target == null) {
+                self.target = .init(c.gpa);
+                self.target.?.max_bytes = 4096;
+                self.target.?.reject_nul = true;
             }
+            if (self.line == null) {
+                self.line = .init(c.gpa);
+                self.line.?.max_bytes = 10;
+                self.line.?.reject_nul = true;
+            }
+            const target = tr(l, "Target path relative to workspace", "目标的工作区相对路径");
+            const line = tr(l, "Breakpoint line (1-based)", "断点行号（从 1 开始）");
+            ui.text(c, target, .{ .wrap = true });
+            _ = ui.textField(c, target, &self.target.?, .{ .key = "target", .placeholder = "app.exe" });
+            ui.text(c, line, .{ .wrap = true });
+            _ = ui.textField(c, line, &self.line.?, .{ .key = "line" });
         }
-        const actions = ui.div(c).wFull().row().itemsCenter().gap(c.theme.controls.gap).shrink(0);
-        defer actions.end();
+    }
+
+    fn drawActions(self: *State, c: *ui.Context, l: Locale) void {
         if (self.approval != null) {
             if (ui.button(c, tr(l, "Allow and launch once", "允许并启动一次"), .{ .key = "approve" }).clicked) self.request = .approve;
             if (ui.button(c, tr(l, "Deny", "拒绝"), .{ .key = "deny" }).clicked) self.request = .deny;
@@ -119,8 +122,6 @@ pub const State = struct {
         } else if (ui.button(c, tr(l, "Review launch", "审核启动"), .{ .key = "prepare", .disabled = !self.eligible }).clicked) {
             self.request = .prepare;
         }
-        ui.spacer(c);
-        if (ui.button(c, tr(l, "Close", "关闭"), .{ .key = "close", .variant = .ghost }).clicked) dialog.dismiss();
     }
 
     fn busy(self: State) bool {
@@ -130,3 +131,16 @@ pub const State = struct {
         };
     }
 };
+
+test "debugger deadline schedules a frame with no visible panel" {
+    const t = @import("std").testing;
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 300, .h = 200 } });
+    defer tester.deinit();
+    const state: State = .{ .deadline = 120 };
+    tester.ctx.time_ms = 100;
+    state.schedule(&tester.ctx);
+    try t.expectEqual(@as(?u32, 20), tester.ctx.frame_after_ms);
+    tester.ctx.time_ms = 121;
+    state.schedule(&tester.ctx);
+    try t.expectEqual(@as(?u32, 1), tester.ctx.frame_after_ms);
+}

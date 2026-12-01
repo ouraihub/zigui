@@ -13,6 +13,7 @@ pub const FileIcons = @import("file_icons.zig").Icons;
 pub const FileIconsProvider = @import("file_icons.zig").Provider;
 const toolbar = @import("toolbar.zig");
 pub const ToolbarResult = toolbar.Result;
+const project_tree = @import("project_tree.zig");
 
 pub const Workspace = struct {
     pub const Snapshot = struct {
@@ -112,21 +113,16 @@ pub const Workspace = struct {
     syntax: settings.SyntaxPalette = .{},
     /// Host-supplied icon theme; built-in glyphs when unset.
     icons: FileIcons = .{},
-    // Owns only IDs of collapsed folders. Snapshots can be replaced independently.
-    collapsed: std.StringHashMapUnmanaged(void) = .empty,
-    visible: std.ArrayList(usize) = .empty,
-    // Index into entries, remapped on snapshot replacement while the selection survives.
-    tree_reveal: ?struct { index: usize, selection_address: usize } = null,
+    tree_state: project_tree.State = .{},
+    /// Optional display name for the synthetic root of the project snapshot.
+    tree_root_name: ?[]const u8 = null,
+    outline_field_id: ?ui.Id = null,
     toolbar_state: toolbar.State = .{},
     toolbar_result: ToolbarResult = .{},
-    dirty: bool = true,
 
     pub fn deinit(self: *Workspace, allocator: std.mem.Allocator) void {
         self.clearDefinitionResults();
-        var keys = self.collapsed.keyIterator();
-        while (keys.next()) |key| allocator.free(key.*);
-        self.collapsed.deinit(allocator);
-        self.visible.deinit(allocator);
+        self.tree_state.deinit(allocator);
         self.* = undefined;
     }
 
@@ -159,142 +155,32 @@ pub const Workspace = struct {
 
     pub fn setEntries(self: *Workspace, entries: []const project.Entry) void {
         self.entries = entries;
-        self.dirty = true;
-        if (self.tree_reveal != null) {
-            if (self.revealPath()) |path| {
-                if (self.fileIndex(path)) |index| {
-                    self.tree_reveal.?.index = index;
-                    return;
-                }
-            }
-            self.tree_reveal = null;
-        }
-    }
-
-    fn fileIndex(self: *const Workspace, path: []const u8) ?usize {
-        for (self.entries, 0..) |entry, index| {
-            if (entry.kind == .file and entry.depth != 0 and std.mem.eql(u8, entry.id, path)) return index;
-        }
-        return null;
-    }
-
-    fn selectedFileIndex(self: *const Workspace) ?usize {
-        if (self.status != .ready) return null;
-        return self.fileIndex(self.selection orelse return null);
-    }
-
-    fn revealPath(self: *const Workspace) ?[]const u8 {
-        const pending = self.tree_reveal orelse return null;
-        const path = self.selection orelse return null;
-        return if (@intFromPtr(path.ptr) == pending.selection_address) path else null;
+        self.tree_state.setEntries(entries, self.selection);
     }
 
     pub fn canRevealSelection(self: *const Workspace) bool {
-        return self.selectedFileIndex() != null;
+        return self.status == .ready and self.tree_state.canReveal(self.entries, self.selection, &self.editor_settings);
     }
 
     pub fn revealSelection(self: *Workspace, gpa: std.mem.Allocator) bool {
-        const index = self.selectedFileIndex() orelse return false;
-        var parent = self.entries[index].parent;
-        while (parent) |p| {
-            const dir = self.entries[p];
-            if (self.collapsed.fetchRemove(dir.id)) |old| {
-                gpa.free(old.key);
-                self.dirty = true;
-            }
-            parent = dir.parent;
-        }
-        self.tree_reveal = .{ .index = index, .selection_address = @intFromPtr(self.selection.?.ptr) };
-        return true;
+        if (self.status != .ready) return false;
+        return self.tree_state.reveal(gpa, self.entries, self.selection, &self.editor_settings, true);
     }
 
-    fn buildVisible(self: *Workspace, allocator: std.mem.Allocator) void {
-        if (!self.dirty) return;
-        self.visible.clearRetainingCapacity();
-        self.visible.ensureTotalCapacity(allocator, self.entries.len) catch
-            @panic("workspace tree: out of memory");
-        var hidden_below: ?u16 = null;
-        for (self.entries, 0..) |entry, index| {
-            if (entry.depth == 0) continue;
-            if (hidden_below) |depth| {
-                if (entry.depth > depth) continue;
-                hidden_below = null;
-            }
-            self.visible.appendAssumeCapacity(index);
-            if (entry.lazy or self.collapsed.contains(entry.id)) hidden_below = entry.depth;
-        }
-        self.dirty = false;
+    /// Call after the host commits a new active file (or the tree for that file arrives).
+    /// Unlike an explicit reveal command this never transfers keyboard focus.
+    pub fn autoRevealSelection(self: *Workspace, gpa: std.mem.Allocator) bool {
+        if (self.status != .ready or !self.editor_settings.flag(.project_panel_auto_reveal_entries, null)) return false;
+        return self.tree_state.reveal(gpa, self.entries, self.selection, &self.editor_settings, false);
     }
 
     pub fn tree(self: *Workspace, c: *ui.Context, lang: Locale, height: f32) void {
         const opts: ui.TextOptions = .{ .color = c.theme.muted, .wrap = true };
         switch (self.status) {
-            .absent => return ui.text(c, lang.text(.no_project), opts),
-            .loading => return ui.text(c, lang.text(.loading), opts),
-            .failed => return ui.text(c, lang.text(.scan_failed), opts),
-            .ready => {},
-        }
-        if (self.tree_reveal) |pending| {
-            const path = self.revealPath();
-            if (path == null or !std.mem.eql(u8, path.?, self.entries[pending.index].id)) self.tree_reveal = null;
-        }
-        self.buildVisible(c.gpa);
-        if (self.visible.items.len == 0) return ui.text(c, lang.text(.empty_tree), opts);
-        const m = c.theme.controls;
-        const row_h = @max(1.4 * c.theme.font_size, m.icon_size + 2 * m.inset);
-        const reveal = if (self.tree_reveal) |pending| std.mem.indexOfScalar(usize, self.visible.items, pending.index) else null;
-        const list = ui.virtualListReveal(c, "workspace-tree", self.visible.items.len, row_h, height, reveal);
-        defer list.end();
-        for (self.visible.items[list.first..list.stop], list.first..) |index, visible_index| {
-            const entry = self.entries[index];
-            const folder = entry.kind == .directory;
-            const closed = folder and (entry.lazy or self.collapsed.contains(entry.id));
-            var unsaved = false;
-            if (!folder) for (self.drafts) |draft| {
-                if (std.mem.eql(u8, draft, entry.id)) {
-                    unsaved = true;
-                    break;
-                }
-            };
-            const selected = if (self.selection) |path| std.mem.eql(u8, path, entry.id) else false;
-            c.key(entry.id);
-            const row = ui.div(c).row().wFull().h(row_h).shrink(0)
-                .px(m.inset).gap(m.inset).itemsCenter().clip();
-            defer row.end();
-            const it = row.interact(.{ .name = entry.id, .cursor = .hand });
-            if (reveal == visible_index) {
-                c.setFocus(it.id);
-                self.tree_reveal = null;
-            }
-            c.node(row.index).semantic = .{ .button = .{ .selected = if (folder) null else selected } };
-            if (it.pressed or selected) {
-                _ = row.bg(c.theme.tab_selected_background orelse c.theme.surface_pressed);
-            } else if (it.hovered) _ = row.bg(c.theme.surface_hover);
-            if (c.focus == it.id) _ = row.border(c.theme.focus, m.stroke);
-            const indent = @as(f32, @floatFromInt(@min(entry.depth - 1, 8))) * m.gap;
-            if (indent > 0) ui.div(c).w(indent).shrink(0).end();
-            if (folder) {
-                self.icons.chevron(c, !closed);
-            } else ui.div(c).w(m.icon_size).shrink(0).end();
-            if (folder) self.icons.folder(c, entry.name, !closed) else self.icons.file(c, entry.name);
-            if (unsaved) ui.textf(c, .{ .truncate = true }, "{s} •", .{entry.name}) else ui.text(c, entry.name, .{ .truncate = true });
-            if (!it.clicked) continue;
-            if (folder) {
-                if (entry.lazy) {
-                    self.expand_request = entry.id;
-                    continue;
-                }
-                if (self.collapsed.fetchRemove(entry.id)) |old| {
-                    c.gpa.free(old.key);
-                } else {
-                    const key = c.gpa.dupe(u8, entry.id) catch @panic("workspace tree: out of memory");
-                    self.collapsed.put(c.gpa, key, {}) catch @panic("workspace tree: out of memory");
-                }
-                self.dirty = true;
-            } else {
-                self.open_request = entry.id;
-                self.open_source = if (c.input.double_click) .direct else .project_panel;
-            }
+            .absent => ui.text(c, lang.text(.no_project), opts),
+            .loading => ui.text(c, lang.text(.loading), opts),
+            .failed => ui.text(c, lang.text(.scan_failed), opts),
+            .ready => project_tree.draw(self, c, lang, height),
         }
     }
 
@@ -353,6 +239,7 @@ pub const Workspace = struct {
     /// Invalidate before the host releases or replaces the borrowed preview.
     pub fn clearNavigation(self: *Workspace) void {
         self.navigation_revision +%= 1;
+        self.outline_field_id = null;
         self.navigation = null;
         self.definition_jump = null;
         self.search_seed.len = 0;
@@ -406,6 +293,7 @@ pub const Workspace = struct {
     }
 
     pub fn document(self: *Workspace, c: *ui.Context, lang: Locale, height: f32) void {
+        self.outline_field_id = null;
         if (self.navigation) |target| {
             if (!std.meta.eql(@as(?Snapshot, target.snapshot), self.documentSnapshot())) self.navigation = null;
         }
@@ -482,9 +370,8 @@ pub const Workspace = struct {
             const doc_lsp = @import("editor_document_lsp.zig");
             const linked_lsp = @import("editor_linked.zig");
             const allowed = !self.edit_read_only and !self.edit_private;
-            const outline_label = translated(lang, "文档大纲", "Document Outline");
-            const outline_height = if (allowed) doc_lsp.outline(c, outline_label, field.id(), edit, prefs, self.language_name, &self.lsp) else 0;
-            const viewport_height = @max(0, height - reserved - outline_height);
+            if (allowed) self.outline_field_id = field.id();
+            const viewport_height = @max(0, height - reserved);
             var field_options: ui.TextFieldOptions = .{
                 .viewport_height = viewport_height,
                 .mono = true,
@@ -558,7 +445,7 @@ pub const Workspace = struct {
                 if (self.edit_private) self.search_seed.len = 0 else @import("search_seed.zig").capture(&self.search_seed, edit.text(), self.view_state.selection);
             }
             if (allowed) {
-                doc_lsp.afterField(c, outline_label, field.id(), reply, edit, prefs, self.language_name, &self.lsp);
+                doc_lsp.afterField(c, field.id(), reply, edit, prefs, &self.lsp);
                 linked_lsp.afterField(c, field.id(), reply, edit, prefs.flag(.linked_edits, self.language_name), &self.lsp);
                 if (self.lsp.status == .ready and !reply.changed and !reply.composing) {
                     const offset = if (c.input.released and c.input.ctrl_down) reply.hover_offset else if (reply.id == c.focus and c.input.keyPressed(.f12, .{}))

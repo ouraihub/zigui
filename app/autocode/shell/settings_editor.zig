@@ -98,7 +98,7 @@ pub const Grid = struct {
             rows.detail(g.c, tr(g.l, "Not yet supported in this build; settings only.", "当前版本尚不支持，仅保留设置值。"));
         label.end();
         const scope = if (f.scope == .language) g.language() else null;
-        const overridden = scope != null and g.p.editor_settings.explicit(id, scope) != null;
+        const overridden = (scope != null or (E.panels.groupIndex(f) != null and f.default == null)) and g.p.editor_settings.explicit(id, scope) != null;
         const controls = ui.div(g.c).row().itemsCenter().gap(6).shrink(0);
         defer controls.end();
         g.c.key(@tagName(id));

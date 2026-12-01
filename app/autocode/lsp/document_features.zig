@@ -37,7 +37,7 @@ pub fn decode(a: Allocator, kind: State.AssistKind, payload: rpc.Value, legend: 
         .semantic => return semantic(a, payload, legend),
         .symbols => {
             var out: std.ArrayList(State.Annotation) = .empty;
-            try symbols(a, &out, array(payload), 0);
+            try symbols(a, &out, array(payload), null, 0);
             return out.items;
         },
         .linked, .folds, .highlights => {},
@@ -81,18 +81,26 @@ fn folding(v: rpc.Value) ?State.Range {
     return .{ .start = .{ .line = start }, .end = .{ .line = end } };
 }
 
-fn symbols(a: Allocator, out: *std.ArrayList(State.Annotation), items: []const rpc.Value, depth: usize) Allocator.Error!void {
-    // Only hierarchical DocumentSymbol responses lack a foreign URI. We advertise this form.
+fn symbols(a: Allocator, out: *std.ArrayList(State.Annotation), items: []const rpc.Value, parent: ?u8, depth: usize) Allocator.Error!void {
+    // Accept DocumentSymbol, not SymbolInformation with a potentially foreign URI.
     if (depth >= 16) return;
-    for (items[0..@min(items.len, max_ranges)]) |item| {
-        if (out.items.len == max_ranges) break;
+    for (items[0..@min(items.len, State.max_document_symbols)]) |item| {
+        const index = out.items.len;
+        if (index == State.max_document_symbols) break;
+        if (get(item, "location") != null or get(item, "uri") != null) continue;
         const raw = rpc.string(get(item, "name")) orelse continue;
-        const r = parseRange(get(item, "selectionRange")) orelse continue;
+        const selection = parseRange(get(item, "selectionRange")) orelse continue;
+        const extent = parseRange(get(item, "range")) orelse continue;
+        if (before(selection.start, extent.start) or before(extent.end, selection.end)) continue;
         const label = rpc.textPrefix(raw[0 .. std.mem.indexOfAny(u8, raw, "\x00\r\n") orelse raw.len], 192);
         if (label.len == 0) continue;
-        try out.append(a, .{ .range = r, .text = try a.dupe(u8, label) });
-        try symbols(a, out, array(get(item, "children")), depth + 1);
+        try out.append(a, .{ .range = selection, .text = try a.dupe(u8, label), .symbol = .{ .parent = parent, .extent = extent } });
+        try symbols(a, out, array(get(item, "children")), @intCast(index), depth + 1);
     }
+}
+
+fn before(a: State.Position, b: State.Position) bool {
+    return a.line < b.line or (a.line == b.line and a.character < b.character);
 }
 
 fn semantic(a: Allocator, payload: rpc.Value, legend: *const Legend) Allocator.Error![]const State.Annotation {
@@ -134,4 +142,37 @@ test "semantic tokens follow the server legend and reject overlapping wire offse
     try std.testing.expectEqual(State.Position{ .line = 1, .character = 4 }, spans[1].range.end);
     const overlap = try parse(rpc.Value, a, "{\"data\":[0,1,2,0,0,0,1,4,1,0]}", .{});
     try std.testing.expectEqual(@as(usize, 0), (try decode(a, .semantic, overlap, &legend)).len);
+}
+
+test "document symbols retain same-document ancestry and both ranges" {
+    const t = std.testing;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const payload = try std.json.parseFromSliceLeaky(rpc.Value, a,
+        \\[
+        \\  {"name":"outer","range":{"start":{"line":0,"character":0},"end":{"line":2,"character":4}},
+        \\   "selectionRange":{"start":{"line":0,"character":1},"end":{"line":0,"character":3}},"children":[
+        \\    {"name":"foreign","location":{"uri":"file:///other.zig"},
+        \\     "range":{"start":{"line":1,"character":0},"end":{"line":1,"character":5}},
+        \\     "selectionRange":{"start":{"line":1,"character":2},"end":{"line":1,"character":4}}},
+        \\    {"name":"invalid","range":{"start":{"line":1,"character":2},"end":{"line":1,"character":4}},
+        \\     "selectionRange":{"start":{"line":1,"character":0},"end":{"line":1,"character":1}}},
+        \\    {"name":"inner\nignored","range":{"start":{"line":1,"character":0},"end":{"line":1,"character":5}},
+        \\     "selectionRange":{"start":{"line":1,"character":2},"end":{"line":1,"character":4}}}]},
+        \\  {"name":"sibling","range":{"start":{"line":2,"character":0},"end":{"line":2,"character":4}},
+        \\   "selectionRange":{"start":{"line":2,"character":0},"end":{"line":2,"character":4}}}
+        \\]
+    , .{});
+    const items = try decode(a, .symbols, payload, &.{});
+    try t.expectEqual(@as(usize, 3), items.len);
+    try t.expectEqualStrings("outer", items[0].text);
+    try t.expectEqualStrings("inner", items[1].text);
+    try t.expectEqualStrings("sibling", items[2].text);
+    try t.expectEqual(@as(?u8, null), items[0].symbol.?.parent);
+    try t.expectEqual(@as(?u8, 0), items[1].symbol.?.parent);
+    try t.expectEqual(@as(?u8, null), items[2].symbol.?.parent);
+    try t.expectEqual(State.Position{ .line = 1, .character = 2 }, items[1].range.start);
+    try t.expectEqual(State.Position{ .line = 1, .character = 0 }, items[1].symbol.?.extent.start);
+    try t.expectEqual(State.Position{ .line = 2, .character = 4 }, items[0].symbol.?.extent.end);
 }

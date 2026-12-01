@@ -35,7 +35,7 @@ pub fn hover(app: *const Shell, c: *ui.Context, root: ui.Id) void {
     const rect = c.rectOf(root) orelse return;
     if (!rect.contains(c.input.pointer) or !c.window_active or c.input.pointer_down or
         c.input.preedit != null or c.input.ime_commit != null or app.settingsOpen() or
-        app.menu.open or app.center.split_menu or app.debugger.open or app.focus_request != null or c.focusWithin(root))
+        app.menu.open or app.center.split_menu or app.focus_request != null or c.focusWithin(root))
     {
         tracker.since = null;
         return;

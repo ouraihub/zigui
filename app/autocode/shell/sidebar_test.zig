@@ -77,6 +77,9 @@ test "rail switches views without navigating; choosing a file or conversation na
     try expectSelected(&tester, "New conversation 1", true);
     try t.expect(!tester.has("Workspace"));
     try t.expectEqual(terminal_bounds, try tester.find("Terminal panel"));
+    try t.expect(!tester.has("src/a"));
+    try tester.click("src");
+    try t.expect(tester.has("src/a"));
     try tester.click("src");
     try t.expect(!tester.has("src/a"));
     try t.expect(shell.workspace.open_request == null);
@@ -428,4 +431,27 @@ test "workbench dock splitters drag and accept arrow keys" {
         tester.key(case[3], .{});
         try t.expectEqual(before + 4, panel.extent);
     }
+}
+
+test "configured search and debugger docks preserve the central document" {
+    const E = @import("autocode_settings_contract").editor;
+    var app: Shell = .{ .locale = .en };
+    defer app.deinit(t.allocator);
+    app.workspace.status = .ready;
+    app.workspace.editor_settings.global[@backingInt(E.Id.search_panel_dock)] = .{ .choice = 1 };
+    app.workspace.editor_settings.global[@backingInt(E.Id.debugger_dock)] = .{ .choice = 2 };
+    app.revealWorkspace();
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 1000, .h = 700 } });
+    defer tester.deinit();
+    const view = ui.View.init(&app, Shell.view);
+    tester.frame(view);
+    try tester.click("Search Panel");
+    const search = try tester.find(app.locale.text(.project_query));
+    const document = try tester.find("Document pane");
+    try t.expect(search.x >= document.x + document.w);
+    try tester.click("Debugger Panel");
+    const debugger = try tester.find("Review launch");
+    const shortened = try tester.find("Document pane");
+    try t.expect(debugger.y >= shortened.y + shortened.h);
+    try t.expect(app.searchPanelOpen() == false and app.workspace_open);
 }

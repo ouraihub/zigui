@@ -3,7 +3,9 @@ const std = @import("std");
 const base = @import("zigui_base");
 const project = @import("root.zig");
 const text_search = @import("search.zig");
+const SearchState = @import("worker_search.zig").SearchState;
 const git = @import("git.zig");
+const git_panel = @import("git_panel.zig");
 const native = @import("platform/windows/watcher.zig");
 const events = native.events;
 const Allocator = std.mem.Allocator;
@@ -26,26 +28,20 @@ pub const Worker = struct {
     thread: std.Thread,
     request_event: Handle,
     canceled: std.atomic.Value(bool) = .init(false),
-    search_canceled: std.atomic.Value(bool) = .init(false),
+    git_panel_canceled: std.atomic.Value(bool) = .init(false),
+    git_panel_enabled: ?u64 = null,
+    git_panel_requested: bool = false,
     // Protects request slots and coalesced results; no I/O under this lock.
     mutex: std.Io.Mutex = .init,
     request: ?Request = null,
-    search_request: ?SearchRequest = null,
-    latest_search: ?SearchRequest = null,
-    search_failure: ?project.Error = null,
+    search_state: SearchState = .{},
+    request_failure: ?project.Error = null,
     scan_request: ScanRequest = .{},
     finder_epoch: u64 = 0,
     finder_requested: bool = false,
     pending: Update = .{},
 
     const Request = struct { path: []u8, generation: u64 };
-    const SearchRequest = struct {
-        query: [project.max_search_query]u8 = undefined,
-        len: usize,
-        generation: u64,
-        options: text_search.SearchOptions,
-    };
-
     const ScanRequest = struct {
         policy: ?project.ScanPolicy.Owned = null,
         paths: std.StringHashMapUnmanaged(void) = .empty,
@@ -95,12 +91,13 @@ pub const Worker = struct {
         {
             self.mutex.lockUncancelable(self.io);
             defer self.mutex.unlock(self.io);
-            if (self.search_failure) |err| return err;
+            if (self.request_failure) |err| return err;
             if (self.scan_request.policy) |*old| old.deinit();
             self.scan_request.policy = policy;
-            self.search_canceled.store(true, .release);
-            self.pending.clearSearch();
-            self.search_request = self.latest_search;
+            self.git_panel_canceled.store(true, .release);
+            self.search_state.refresh(&self.pending);
+            self.pending.clearGitPanel();
+            self.git_panel_requested = self.git_panel_enabled != null;
             Update.clearSnapshot(self.pending.tree);
             self.pending.tree = null;
             var old: Update = .{ .preview = self.pending.preview, .git = self.pending.git };
@@ -122,7 +119,7 @@ pub const Worker = struct {
         {
             self.mutex.lockUncancelable(self.io);
             defer self.mutex.unlock(self.io);
-            if (self.search_failure) |err| return err;
+            if (self.request_failure) |err| return err;
             const entry = try self.scan_request.paths.getOrPut(self.allocator, owned);
             if (entry.found_existing) self.allocator.free(owned);
         }
@@ -135,7 +132,7 @@ pub const Worker = struct {
             self.mutex.lockUncancelable(self.io);
             defer self.mutex.unlock(self.io);
             self.invalidateFinder();
-            if (self.search_failure) |err| {
+            if (self.request_failure) |err| {
                 self.pending.finder = err;
             } else {
                 self.finder_requested = true;
@@ -185,12 +182,8 @@ pub const Worker = struct {
         {
             self.mutex.lockUncancelable(self.io);
             defer self.mutex.unlock(self.io);
-            if (self.search_failure) |err| return err;
-            self.search_canceled.store(true, .release);
-            self.pending.clearSearch();
-            self.search_request = .{ .len = query.len, .generation = generation, .options = options };
-            @memcpy(self.search_request.?.query[0..query.len], query);
-            self.latest_search = self.search_request;
+            if (self.request_failure) |err| return err;
+            self.search_state.queue(&self.pending, query, generation, options);
         }
         _ = events.signal(self.request_event);
     }
@@ -199,10 +192,63 @@ pub const Worker = struct {
     pub fn cancelSearch(self: *Worker) void {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        self.search_canceled.store(true, .release);
-        self.search_request = null;
-        self.latest_search = null;
-        self.pending.clearSearch();
+        self.search_state.cancel(&self.pending);
+    }
+
+    /// Also subscribes this generation to watcher and workspace-policy refreshes.
+    pub fn requestGitPanel(self: *Worker, generation: u64) void {
+        {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            self.git_panel_canceled.store(true, .release);
+            self.pending.clearGitPanel();
+            if (self.request_failure != null) {
+                self.pending.git_panel = .unavailable;
+                self.pending.git_panel_generation = generation;
+            } else {
+                self.git_panel_enabled = generation;
+                self.git_panel_requested = true;
+            }
+        }
+        self.waker.wake();
+        _ = events.signal(self.request_event);
+    }
+
+    pub fn cancelGitPanel(self: *Worker) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        self.git_panel_canceled.store(true, .release);
+        self.git_panel_enabled = null;
+        self.git_panel_requested = false;
+        self.pending.clearGitPanel();
+    }
+
+    fn takeGitPanel(self: *Worker, watched: bool) ?u64 {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (self.canceled.load(.acquire) or self.scan_request.policy != null) return null;
+        const generation = self.git_panel_enabled orelse return null;
+        if (!watched and !self.git_panel_requested) return null;
+        self.git_panel_requested = false;
+        self.git_panel_canceled.store(false, .release);
+        return generation;
+    }
+
+    fn refreshGitPanel(self: *Worker, model: *project.Model, watched: bool) void {
+        const generation = self.takeGitPanel(watched) orelse return;
+        var result = git_panel.scan(model, &self.git_panel_canceled) catch return;
+        {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            if (self.canceled.load(.acquire) or self.git_panel_canceled.load(.acquire)) {
+                result.deinit();
+                return;
+            }
+            self.pending.clearGitPanel();
+            self.pending.git_panel = result;
+            self.pending.git_panel_generation = generation;
+        }
+        self.waker.wake();
     }
 
     pub fn take(self: *Worker) Update {
@@ -216,6 +262,7 @@ pub const Worker = struct {
     pub fn deinit(self: *Worker) void {
         self.canceled.store(true, .release);
         self.cancelSearch();
+        self.cancelGitPanel();
         _ = events.signal(self.request_event);
         self.thread.join();
         events.close(self.request_event);
@@ -272,54 +319,46 @@ pub const Worker = struct {
         return request;
     }
 
-    fn takeSearchRequest(self: *Worker) ?SearchRequest {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-        if (self.canceled.load(.acquire)) return null;
-        if (self.scan_request.policy != null) return null;
-        const request = self.search_request orelse return null;
-        self.search_request = null;
-        // Only this thread clears the flag, after finishing the previous request.
-        self.search_canceled.store(false, .release);
-        return request;
-    }
-
-    fn publishSearch(self: *Worker, result: project.Error!project.SearchResult, generation: u64) void {
+    fn refreshSearch(self: *Worker, model: *project.Model) void {
+        const request = queued: {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            if (self.canceled.load(.acquire) or self.scan_request.policy != null) return;
+            break :queued self.search_state.take() orelse return;
+        };
+        const result = text_search.findWithOptions(model, request.query[0..request.len], &self.search_state.canceled, request.options);
         {
             self.mutex.lockUncancelable(self.io);
             defer self.mutex.unlock(self.io);
-            if (self.canceled.load(.acquire) or self.search_canceled.load(.acquire)) {
-                var stale: Update = .{ .search = result };
-                stale.clearSearch();
-                return;
-            }
-            self.pending.search = result;
-            self.pending.search_generation = generation;
+            if (!self.search_state.publish(&self.pending, result, request.generation, self.canceled.load(.acquire))) return;
         }
         self.waker.wake();
     }
 
     // Called before publishing a terminal model or wait failure, which already wakes the UI.
-    fn failSearch(self: *Worker, err: project.Error) void {
+    fn failRequests(self: *Worker, err: project.Error) void {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        self.search_failure = err;
+        self.request_failure = err;
+        if (self.git_panel_enabled) |generation| {
+            self.pending.clearGitPanel();
+            self.pending.git_panel = .unavailable;
+            self.pending.git_panel_generation = generation;
+            self.git_panel_enabled = null;
+            self.git_panel_requested = false;
+        }
         if (self.finder_requested) {
             Update.clearSnapshot(self.pending.finder);
             self.pending.finder = err;
             self.finder_requested = false;
             self.scan_request.finder = null;
         }
-        if (self.search_request) |request| {
-            self.pending.search = err;
-            self.pending.search_generation = request.generation;
-            self.search_request = null;
-        }
+        self.search_state.failQueued(&self.pending, err);
     }
 
     fn run(self: *Worker) void {
         var model = project.Model.init(self.allocator, self.io, self.path, .{}) catch |err| {
-            self.failSearch(err);
+            self.failRequests(err);
             self.publish(.{ .tree = err });
             return;
         };
@@ -350,7 +389,7 @@ pub const Worker = struct {
                 if (watcher) |*watch| watch.event() else self.request_event,
             };
             const which = events.wait(handles[0..if (watcher != null) 2 else 1], 0xffffffff) orelse {
-                self.failSearch(error.ReadFailed);
+                self.failRequests(error.ReadFailed);
                 self.publish(.{ .watch_failed = true });
                 return;
             };
@@ -392,12 +431,8 @@ pub const Worker = struct {
             }
             if (update.tree != null or update.preview != null or update.git != null or update.branch != null or update.watch_failed) self.publish(update);
             if (scan_request.finder) |epoch| self.publishFinder(epoch, self.scanFinder(&model));
-            if (self.takeSearchRequest()) |request| {
-                self.publishSearch(
-                    text_search.findWithOptions(&model, request.query[0..request.len], &self.search_canceled, request.options),
-                    request.generation,
-                );
-            }
+            self.refreshSearch(&model);
+            self.refreshGitPanel(&model, watch_ready);
         }
     }
 
@@ -418,57 +453,10 @@ pub const Worker = struct {
 
 test {
     _ = @import("worker_watch_test.zig");
+    _ = @import("worker_search.zig");
 }
 
-test "workspace search supersedes or cancels without changing the preview generation" {
-    const t = std.testing;
-    const ready = try events.create(true);
-    defer events.close(ready);
-    const Wake = struct {
-        fn wake(_: *anyopaque) void {}
-    };
-    // Advance the worker's request/publication boundary directly; no timing assumption.
-    var worker: Worker = .{
-        .allocator = t.allocator,
-        .io = t.io,
-        .waker = .{ .ptr = ready, .wakeFn = Wake.wake },
-        .path = "",
-        .thread = undefined,
-        .request_event = ready,
-    };
-    defer worker.pending.deinit(t.allocator);
-    try worker.search("first", 1, .{});
-    const first = worker.takeSearchRequest().?;
-    try t.expectEqualStrings("first", first.query[0..first.len]);
-    var query: [6]u8 = "second".*;
-    try worker.search(&query, 2, .{ .context_lines = 4 });
-    @memset(&query, 'x');
-    try t.expect(worker.search_canceled.load(.acquire));
-    var stale: project.SearchResult = .{ .arena = .init(t.allocator) };
-    _ = try stale.arena.allocator().dupe(u8, "old result");
-    worker.publishSearch(stale, first.generation);
-    try t.expect(worker.pending.search == null);
-
-    const newest = worker.takeSearchRequest().?;
-    try t.expectEqualStrings("second", newest.query[0..newest.len]);
-    try t.expectEqual(@as(usize, 4), newest.options.context_lines);
-    try t.expect(!worker.search_canceled.load(.acquire));
-    worker.publish(.{ .preview = .{ .failure = error.NotFile }, .generation = 7 });
-    var pending: project.SearchResult = .{ .arena = .init(t.allocator) };
-    _ = try pending.arena.allocator().dupe(u8, "pending result");
-    worker.publishSearch(pending, newest.generation);
-    try t.expectEqual(@as(u64, 2), worker.pending.search_generation);
-    worker.cancelSearch();
-    try t.expect(worker.pending.search == null);
-    try t.expectEqual(@as(u64, 7), worker.pending.generation);
-    try t.expect(worker.pending.preview != null);
-
-    try worker.search("third", 3, .{});
-    worker.cancelSearch();
-    try t.expect(worker.takeSearchRequest() == null);
-}
-
-test "workspace scan requests own inputs and discard superseded finder results" {
+test "workspace worker scan requests own inputs and discard superseded finder results" {
     const t = std.testing;
     const ready = try events.create(true);
     defer events.close(ready);
