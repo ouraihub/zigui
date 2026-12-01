@@ -8,6 +8,9 @@ const Update = @FieldType(Worker, "pending");
 pub const State = struct {
     generation: Generation = .{},
     request: ?struct { graph: bool, blame: bool, selection: u64 } = null,
+    files_generation: Generation = .{},
+    /// The commit whose changed files are in flight.
+    files_request: ?[20]u8 = null,
 
     pub fn invalidate(self: *State, app: *Workbench) void {
         if (self.request != null) if (app.worker) |worker| worker.history.request(worker, null);
@@ -15,10 +18,22 @@ pub const State = struct {
         _ = self.generation.next();
         clearGraph(app);
         app.shell.workspace.clearBlame();
+        self.cancelFiles(app);
+        // Keep the expansion and open file; both resolve again when the new snapshot arrives.
+        const list = &app.shell.git_history_list;
+        if (list.files) |*old| old.deinit();
+        list.files = null;
+    }
+
+    fn cancelFiles(self: *State, app: *Workbench) void {
+        if (self.files_request != null) if (app.worker) |worker| worker.commit_files.request(worker, null);
+        self.files_request = null;
+        _ = self.files_generation.next();
     }
 
     pub fn reset(self: *State, app: *Workbench) void {
         self.invalidate(app);
+        app.shell.git_history_list = .{};
         app.shell.git_history.open = false;
         app.shell.git_dock = .{};
     }
@@ -41,6 +56,30 @@ pub const State = struct {
         if (!graph) clearGraph(app);
         if (!blame) app.shell.workspace.clearBlame();
         worker.history.request(worker, if (next != null) .{ .generation = generation, .graph = graph, .blame = blame } else null);
+    }
+
+    /// Loads the expanded commit's files once; collapsing cancels the read.
+    pub fn refreshFiles(self: *State, app: *Workbench) void {
+        const worker = app.worker orelse return;
+        const wanted = if (@import("workspace_trust.zig").executionRoot(app) != null and !app.config.editor.flag(.git_disable_git, null))
+            app.shell.git_history_list.wanted()
+        else
+            null;
+        if (std.meta.eql(wanted, self.files_request)) return;
+        self.cancelFiles(app);
+        const commit = wanted orelse return;
+        self.files_request = commit;
+        worker.commit_files.request(worker, .{ .generation = self.files_generation.value, .commit = commit });
+    }
+
+    pub fn receiveFiles(self: *State, app: *Workbench, update: *@FieldType(Update, "commit_files")) void {
+        const result = if (update.*) |*value| value else return;
+        if (!self.files_generation.isCurrent(result.generation) or self.files_request == null) return;
+        self.files_request = null;
+        const list = &app.shell.git_history_list;
+        if (list.files) |*old| old.deinit();
+        list.files = result.files;
+        update.* = null;
     }
 
     pub fn receive(self: *State, app: *Workbench, update: *@FieldType(Update, "history")) void {

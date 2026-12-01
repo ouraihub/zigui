@@ -123,6 +123,12 @@ pub fn scrollArea(c: *context.Context, label: []const u8, height: f32) ScrollAre
     return .{ .row = row, .viewport = viewport, .height = visible };
 }
 
+/// The current vertical offset, clamped to the last layout's range. For lists with mixed row heights.
+pub fn scrollOffset(c: *context.Context, area: ScrollArea) f32 {
+    const state = c.useState(context.ScrollState, area.viewport.id());
+    return @min(state.offset.y, state.max.y);
+}
+
 pub const VirtualList = struct {
     area: ScrollArea,
     first: usize,

@@ -105,6 +105,7 @@ pub const virtualList = @import("containers.zig").virtualList;
 pub const virtualListReveal = @import("containers.zig").virtualListReveal;
 pub const ListReveal = @import("containers.zig").ListReveal;
 pub const virtualListScroll = @import("containers.zig").virtualListScroll;
+pub const scrollOffset = @import("containers.zig").scrollOffset;
 pub const menu = @import("popups.zig").menu;
 pub const menuAboveEnd = @import("popups.zig").menuAboveEnd;
 pub const menuBelow = @import("popups.zig").menuBelow;

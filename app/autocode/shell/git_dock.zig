@@ -43,12 +43,7 @@ pub fn draw(s: *Shell, c: *ui.Context, height: f32) void {
     const available = @max(0, height - row_h - m.inset);
     if (s.git_dock.tab == .history) {
         if (trusted) {
-            if (history_view.drawList(c, locale, history, s.git_dock.now, available)) |oid| {
-                s.git_history.show(.graph);
-                s.git_history.selected = oid;
-                s.git_history.reveal = true;
-                c.changed = true;
-            }
+            @import("git_history_list.zig").draw(&s.git_history_list, c, locale, prefs, history, s.git_dock.now, available);
         } else ui.text(c, tr(locale, "Trust this project to read its Git history.", "信任此项目后才能读取 Git 历史。"), .{ .wrap = true, .color = c.theme.muted });
         return;
     }

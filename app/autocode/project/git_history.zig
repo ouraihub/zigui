@@ -343,4 +343,5 @@ pub fn resolveDefaultMergeBase(a: Allocator, io: Io, gitdir: Dir, head: Oid, can
 
 test {
     _ = @import("git_history_test.zig");
+    _ = @import("git_commit_files.zig");
 }

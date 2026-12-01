@@ -34,6 +34,7 @@ pub const Update = struct {
     git_panel: ?contract.GitPanelResult = null,
     git_panel_generation: u64 = 0,
     history: ?History = null,
+    commit_files: ?@import("worker_commit_files.zig").Result = null,
     search: ?project.Error!project.SearchResult = null,
     search_generation: u64 = 0,
     watch_failed: bool = false,
@@ -49,6 +50,7 @@ pub const Update = struct {
         self.clearSearch();
         self.clearGitPanel();
         self.clearHistory();
+        self.clearCommitFiles();
         self.* = .{};
     }
 
@@ -68,6 +70,11 @@ pub const Update = struct {
     pub fn clearHistory(self: *Update) void {
         if (self.history) |*result| result.deinit();
         self.history = null;
+    }
+
+    pub fn clearCommitFiles(self: *Update) void {
+        if (self.commit_files) |*result| result.deinit();
+        self.commit_files = null;
     }
 
     pub fn clearSearch(self: *Update) void {

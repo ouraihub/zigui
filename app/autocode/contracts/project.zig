@@ -101,6 +101,29 @@ pub const GitHistory = struct {
     }
 };
 
+/// Files one commit changed against its first parent. Move the result and deinit once.
+pub const GitCommitFiles = struct {
+    arena: std.heap.ArenaAllocator,
+    commit: GitOid,
+    status: GitReadStatus = .ready,
+    /// Sorted by path. Excluded and private paths are omitted.
+    files: []const File = &.{},
+    /// The commit changed more files than this snapshot lists.
+    limited: bool = false,
+
+    pub const File = struct {
+        path: []const u8,
+        status: GitChange.Status,
+        /// Bounded text of both sides; null for binary, large, or non-regular entries.
+        diff: ?GitChange.Diff = null,
+    };
+
+    pub fn deinit(self: *GitCommitFiles) void {
+        self.arena.deinit();
+        self.* = undefined;
+    }
+};
+
 /// Owned attribution for an exact captured buffer that matches the HEAD blob.
 pub const GitBlame = struct {
     arena: std.heap.ArenaAllocator,

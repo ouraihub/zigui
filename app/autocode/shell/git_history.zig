@@ -204,43 +204,7 @@ pub fn headCommit(history: *const History) ?*const History.Commit {
     return &history.commits[commitIndex(history.commits, head) orelse return null];
 }
 
-pub fn drawList(c: *ui.Context, locale: Locale, state: ?*const History, now: i64, height: f32) ?Oid {
-    const history = state orelse {
-        note(c, tr(locale, "Reading local history…", "正在读取本地历史…"));
-        return null;
-    };
-    const m = c.theme.controls;
-    const line = c.text.lineHeight(.{ .size = c.theme.font_size });
-    const row_h = 2 * line + 2 * m.inset;
-    const available = availableHeight(c, locale, history.status, line, height) orelse return null;
-    const commits = headHistory(c.alloc(), history) catch @panic("Git history list");
-    if (commits.len == 0) {
-        const empty = ui.div(c).wFull().h(available).center().clip();
-        defer empty.end();
-        note(c, if (history.head == null) tr(locale, "No commits yet", "还没有提交") else tr(locale, "Current HEAD is not available locally", "本地无法读取当前 HEAD"));
-        return null;
-    }
-    const list = ui.virtualList(c, "git-dock-history", commits.len, row_h, available);
-    defer list.end();
-    var selected: ?Oid = null;
-    for (commits[list.first..list.stop]) |commit| {
-        const key = oidLabel(c, commit.oid, false);
-        c.key(key);
-        const row = ui.div(c).wFull().h(row_h).shrink(0).px(m.inset).justifyCenter().clip();
-        defer row.end();
-        const summary = commitSummary(c, locale, commit);
-        if (buttonRow(c, row, summary, false)) selected = commit.oid;
-        ui.text(c, summary, .{ .truncate = true });
-        ui.textf(c, .{ .size = c.theme.font_size * 0.83, .color = c.theme.muted, .truncate = true }, "{s}  ·  {s}  ·  {s}", .{
-            if (commit.author.len != 0) commit.author else tr(locale, "Unknown author", "未知作者"),
-            date.relative(c.alloc(), locale, commit.timestamp, now),
-            key[0..7],
-        });
-    }
-    return selected;
-}
-
-fn headHistory(a: std.mem.Allocator, history: *const History) ![]const *const History.Commit {
+pub fn headHistory(a: std.mem.Allocator, history: *const History) ![]const *const History.Commit {
     const head = history.head orelse return &.{};
     var reachable: std.AutoHashMapUnmanaged(Oid, void) = .empty;
     defer reachable.deinit(a);
@@ -256,7 +220,7 @@ fn headHistory(a: std.mem.Allocator, history: *const History) ![]const *const Hi
     return try result.toOwnedSlice(a);
 }
 
-fn availableHeight(c: *ui.Context, locale: Locale, status: project.GitReadStatus, row_h: f32, height: f32) ?f32 {
+pub fn availableHeight(c: *ui.Context, locale: Locale, status: project.GitReadStatus, row_h: f32, height: f32) ?f32 {
     const msg = switch (status) {
         .ready => return height,
         .partial => tr(locale, "Partial local history: some commits, branches or attribution could not be read.", "部分本地历史：无法读取某些提交、分支或归属信息。"),
@@ -299,7 +263,7 @@ fn note(c: *ui.Context, text: []const u8) void {
     ui.text(c, text, .{ .color = c.theme.muted, .truncate = true });
 }
 
-fn commitSummary(c: *ui.Context, locale: Locale, commit: *const History.Commit) []const u8 {
+pub fn commitSummary(c: *ui.Context, locale: Locale, commit: *const History.Commit) []const u8 {
     return if (commit.summary.len == 0) tr(locale, "No commit subject", "无提交主题") else frameText(c, commit.summary);
 }
 
@@ -317,7 +281,7 @@ fn oidText(c: *ui.Context, oid: Oid) void {
     ui.text(c, oidLabel(c, oid, true), .{ .color = c.theme.muted, .mono = true });
 }
 
-fn oidLabel(c: *ui.Context, oid: Oid, short: bool) []const u8 {
+pub fn oidLabel(c: *ui.Context, oid: Oid, short: bool) []const u8 {
     const hex = std.fmt.bytesToHex(oid, .lower);
     return frameText(c, if (short) hex[0..7] else &hex);
 }
@@ -343,6 +307,8 @@ test {
     _ = @import("git_history_date.zig");
     _ = @import("git_history_graph.zig");
     _ = @import("git_history_inline.zig");
+    _ = @import("git_history_list.zig");
+    _ = @import("git_commit_diff.zig");
 }
 
 test "Git branch picker reveals the graph without changing the current branch" {
@@ -438,35 +404,4 @@ test "Git blame uses only supplied avatars and preserves unresolved lines" {
     try tester.click("Line 1: Ada, 0404040");
     try t.expectEqual(State.View.graph, model.state.view);
     try t.expectEqual(@as(?Oid, oid), model.state.selected);
-}
-
-test "Git dock history includes HEAD ancestry but not unrelated branch tips" {
-    const t = std.testing;
-    const Model = struct {
-        history: History,
-        selected: ?Oid = null,
-
-        fn draw(self: *@This(), c: *ui.Context) void {
-            if (drawList(c, .en, &self.history, 604900, 240)) |oid| self.selected = oid;
-        }
-    };
-    const head: Oid = @splat(1);
-    const base: Oid = @splat(2);
-    var model: Model = .{ .history = .{
-        .arena = .init(t.allocator),
-        .head = head,
-        .commits = &.{
-            .{ .oid = @splat(3), .parents = &.{}, .author = "B", .timestamp = 100, .summary = "Other branch" },
-            .{ .oid = head, .parents = &.{base}, .author = "Ada", .timestamp = 100, .summary = "Current tip" },
-            .{ .oid = base, .parents = &.{}, .author = "Ada", .timestamp = 1, .summary = "Base" },
-        },
-    } };
-    defer model.history.deinit();
-    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 390, .h = 280 } });
-    defer tester.deinit();
-    tester.frame(ui.View.init(&model, Model.draw));
-    try tester.expectText("Ada  ·  1 week ago  ·  0101010");
-    try t.expect(!tester.has("Other branch"));
-    try tester.click("Current tip");
-    try t.expectEqual(@as(?Oid, head), model.selected);
 }

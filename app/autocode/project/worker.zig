@@ -32,6 +32,7 @@ pub const Worker = struct {
     git_panel_enabled: ?u64 = null,
     git_panel_requested: bool = false,
     history: @import("worker_git_history.zig").State = .{},
+    commit_files: @import("worker_commit_files.zig").State = .{},
     // Protects request slots and coalesced results; no I/O under this lock.
     mutex: std.Io.Mutex = .init,
     request: ?Request = null,
@@ -78,6 +79,10 @@ pub const Worker = struct {
             self.scan_request.policy = policy;
             self.history.canceled.store(true, .release);
             self.pending.clearHistory();
+            // The UI resets expansions with every reconfiguration and asks again.
+            self.commit_files.canceled.store(true, .release);
+            self.commit_files.queued = null;
+            self.pending.clearCommitFiles();
             self.git_panel_canceled.store(true, .release);
             self.search_state.refresh(&self.pending);
             self.pending.clearGitPanel();
@@ -248,6 +253,7 @@ pub const Worker = struct {
         self.cancelSearch();
         self.cancelGitPanel();
         self.history.canceled.store(true, .release);
+        self.commit_files.canceled.store(true, .release);
         _ = events.signal(self.request_event);
         self.thread.join();
         events.close(self.request_event);
@@ -326,6 +332,7 @@ pub const Worker = struct {
         defer self.mutex.unlock(self.io);
         self.request_failure = err;
         self.history.fail(self);
+        self.commit_files.fail(self);
         if (self.git_panel_enabled) |generation| {
             self.pending.clearGitPanel();
             self.pending.git_panel = .unavailable;
@@ -427,6 +434,7 @@ pub const Worker = struct {
             self.refreshSearch(&model);
             if (policy.git_enabled and policy.git_status) self.refreshGitPanel(&model, watch_ready);
             self.history.refresh(self, &model, if (selected) |item| item.path else null, refresh_preview);
+            self.commit_files.refresh(self, &model);
         }
     }
 

@@ -68,6 +68,15 @@ pub const Store = struct {
         return (try commitHeaders(git.payload(raw), id, parents, self.cancel)).parents;
     }
 
+    /// Verified tree and first parent: the base Git uses for a commit's own changes.
+    pub fn commitBase(self: *Store, id: Oid) Error!struct { tree: Oid, parent: ?Oid } {
+        const raw = try self.read(id, "commit", 256 * 1024);
+        defer self.a.free(raw);
+        var parents: [max_parents]Oid = undefined;
+        const headers = try commitHeaders(git.payload(raw), id, &parents, self.cancel);
+        return .{ .tree = headers.tree, .parent = if (headers.parents.len != 0) headers.parents[0] else null };
+    }
+
     /// Null means absent from a verified tree. Non-regular entries are unsupported.
     pub fn fileOid(self: *Store, tree: Oid, relative: []const u8) Error!?Oid {
         if (!editor.validRelative(relative)) return error.Unsupported;
@@ -119,14 +128,18 @@ fn commitHeaders(body: []const u8, id: Oid, parents: *[max_parents]Oid, cancel: 
     return .{ .tree = tree, .parents = parents[0..count], .author = author orelse return error.Invalid, .message = tail[separator + 2 ..] };
 }
 
-const TreeEntry = struct { name: []const u8, mode: u32, oid: Oid };
+pub const TreeEntry = struct { name: []const u8, mode: u32, oid: Oid };
 
-fn findTreeEntry(tree: []const u8, wanted: []const u8, cancel: Cancel) Error!?TreeEntry {
-    var body = tree;
-    var previous: ?TreeEntry = null;
-    var found: ?TreeEntry = null;
-    while (body.len != 0) {
-        try check(cancel);
+/// Yields one tree's entries, rejecting malformed records and non-canonical order.
+pub const TreeIterator = struct {
+    body: []const u8,
+    cancel: Cancel,
+    previous: ?TreeEntry = null,
+
+    pub fn next(self: *TreeIterator) Error!?TreeEntry {
+        const body = self.body;
+        if (body.len == 0) return null;
+        try check(self.cancel);
         const mode_end = std.mem.indexOfScalar(u8, body[0..@min(7, body.len)], ' ') orelse return error.Invalid;
         const name_end = std.mem.indexOfScalarPos(u8, body, mode_end + 1, 0) orelse return error.Invalid;
         if (body.len - name_end - 1 < 20) return error.Invalid;
@@ -141,13 +154,19 @@ fn findTreeEntry(tree: []const u8, wanted: []const u8, cancel: Cancel) Error!?Tr
             std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) return error.Invalid;
         const entry: TreeEntry = .{ .name = name, .mode = mode, .oid = body[name_end + 1 ..][0..20].* };
         if (std.mem.allEqual(u8, &entry.oid, 0)) return error.Invalid;
-        if (previous) |prev| if (!treeLess(prev, entry)) return error.Invalid;
-        if (std.mem.eql(u8, wanted, name)) {
-            if (found != null) return error.Invalid;
-            found = entry;
-        }
-        previous = entry;
-        body = body[name_end + 21 ..];
+        // Strict order also rules out duplicate names.
+        if (self.previous) |prev| if (!treeLess(prev, entry)) return error.Invalid;
+        self.previous = entry;
+        self.body = body[name_end + 21 ..];
+        return entry;
+    }
+};
+
+fn findTreeEntry(tree: []const u8, wanted: []const u8, cancel: Cancel) Error!?TreeEntry {
+    var entries: TreeIterator = .{ .body = tree, .cancel = cancel };
+    var found: ?TreeEntry = null;
+    while (try entries.next()) |entry| {
+        if (std.mem.eql(u8, wanted, entry.name)) found = entry;
     }
     return found;
 }

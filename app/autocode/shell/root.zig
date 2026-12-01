@@ -87,6 +87,7 @@ pub const Shell = struct {
     git_dock: @import("git_dock.zig").State = .{},
     git_history: @import("git_history.zig").State = .{},
     git_history_data: ?@import("autocode_project_contract").GitHistory = null,
+    git_history_list: @import("git_history_list.zig").State = .{},
     document_nav: document_nav.Panel = .{},
     recent_projects: []const []const u8 = &.{},
     recent_request: ?[]const u8 = null,
@@ -193,6 +194,7 @@ pub const Shell = struct {
         s.panel_search.deinit();
         if (s.git_panel) |*result| result.deinit();
         if (s.git_history_data) |*result| result.deinit();
+        s.git_history_list.deinit();
         s.git_actions.reset();
         s.document_nav.deinit();
         s.debugger.deinit();
@@ -298,7 +300,11 @@ pub const Shell = struct {
         s.drawPathDialog(c);
         s.git_diff.draw(c, s.locale, &s.workspace.editor_settings, if (s.git_panel) |*result| result else null, &s.git_actions, s.security.mode == .trusted or s.security.mode == .blanket);
         s.git_actions.drawReview(c, s.locale, &s.workspace.editor_settings, if (s.git_panel) |*result| result else null);
-        if (s.security.mode != .trusted and s.security.mode != .blanket) s.git_history.open = false;
+        if (s.security.mode != .trusted and s.security.mode != .blanket) {
+            s.git_history.open = false;
+            s.git_history_list.open = null;
+        }
+        @import("git_commit_diff.zig").draw(&s.git_history_list, c, s.locale, &s.workspace.editor_settings);
         s.git_history.draw(c, s.locale, &s.workspace.editor_settings, if (s.git_history_data) |*result| result else null, s.workspace.currentBlame(), null);
         if (!s.preferences.detached or s.security.prompt.kind != .blanket)
             s.security.prompt.draw(c, s.locale);

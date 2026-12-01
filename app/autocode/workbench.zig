@@ -175,6 +175,7 @@ pub const Workbench = struct {
         search_host.receive(self, &update.search, update.search_generation);
         file_scan.receive(self, &update.finder);
         defer self.git_history_request.receive(self, &update.history);
+        self.git_history_request.receiveFiles(self, &update.commit_files);
         if (update.git_panel) |result| {
             if (self.git_panel_requested and self.git_panel_generation.isCurrent(update.git_panel_generation)) {
                 self.shell.git_diff.restore_review = null;
@@ -353,6 +354,7 @@ pub const Workbench = struct {
         if (refresh_git) self.git_history_request.invalidate(self);
         if (self.shell.panelSelected(.git)) self.shell.git_dock.now = std.Io.Timestamp.now(self.io, .real).toSeconds();
         self.git_history_request.refresh(self);
+        self.git_history_request.refreshFiles(self);
         if (self.worker) |worker| {
             const prefs = &self.config.editor;
             const visible = !prefs.flag(.git_disable_git, null) and prefs.flag(.git_enable_status, null) and
