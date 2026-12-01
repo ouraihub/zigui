@@ -32,6 +32,7 @@ pub const Command = enum {
     open_coding_partners,
     open_model_services,
     debugger_panel,
+    centered_layout,
 
     /// Stable action names used by persisted global/workspace keymaps.
     pub fn keymapAction(command: Command) []const u8 {
@@ -66,6 +67,7 @@ pub const Command = enum {
             .open_coding_partners => "assistant::Open",
             .open_model_services => "model_selector::Open",
             .debugger_panel => "debugger_panel::ToggleFocus",
+            .centered_layout => "workspace::ToggleCenteredLayout",
         };
     }
 
@@ -123,6 +125,7 @@ pub const Command = enum {
             .open_coding_partners => .coding_partners,
             .open_model_services => .model_services,
             .debugger_panel => .debugger_panel,
+            .centered_layout => .centered_layout,
         };
     }
 };
@@ -259,6 +262,7 @@ pub const Group = enum(u8) {
                 run(.sidebar, ""),
                 unavailable("切换右侧栏", "Toggle Right Dock", ""),
                 run(.terminal, ""),
+                run(.centered_layout, ""),
                 unavailable("切换所有侧栏", "Toggle All Docks", ""),
                 unavailable("向上拆分", "Split Up", ""),
                 unavailable("向下拆分", "Split Down", ""),

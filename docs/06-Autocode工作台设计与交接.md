@@ -109,6 +109,12 @@ Rust 证据：`workspace/src/dock.rs::panel_button_action` 对已打开入口返
 
 Rust 参考：`editor/src/editor.rs::register_visible_buffers` 注册文档，`autocode/src/autocode.rs::initialize_pane` 组装文档工具栏，`editor/src/navigation.rs::go_to_definition` 负责跳转。
 
+### 搜索和文件
+
+「设置 → 搜索和文件」分为搜索、文件查找器、文件扫描三组。`Ctrl+F` 和 `Ctrl+Shift+F` 使用同一套搜索匹配规则；项目搜索是否随输入运行可单独设置。`Ctrl+P` 使用文件查找器自己的忽略规则和图标设置，「跳过活动文件」只改变初始选中项，不移除结果。
+
+扫描排除项和包含项在 `settings.json` 中维护：排除优先，包含可覆盖 Git 忽略。打开「文件扫描」可设置按需扫描深度和符号链接策略；链接目标必须留在工作区内。重开文件可恢复本窗口中的编辑位置；启用「删除时关闭文件」仅自动关闭已确认删除且没有未保存修改的文档。
+
 ## 7. 相邻入口与验收顺序
 
 | 区域 | Rust 源码入口 | 产品动作与交付归属 |

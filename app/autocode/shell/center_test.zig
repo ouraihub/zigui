@@ -156,3 +156,24 @@ test "source fills the document pane while language service failures stay in the
     };
     return error.MissingLineNumber;
 }
+
+test "window layout moves and hides the rail without hiding the document" {
+    const E = @import("autocode_settings_contract").editor;
+    var app: shell.Shell = .{ .locale = .en };
+    defer app.deinit(t.allocator);
+    app.workspace.status = .ready;
+    preview(&app, "layout.txt", &.{"layout source"});
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 960, .h = 660 } });
+    defer tester.deinit();
+    const view = ui.View.init(&app, shell.Shell.view);
+    tester.frame(view);
+    const rail = try tester.find("Manage");
+    app.workspace.editor_settings.global[@backingInt(E.Id.activity_bar_position)] = .{ .choice = 1 };
+    tester.frame(view);
+    try t.expect((try tester.find("Manage")).x > rail.x + 500);
+    app.workspace.editor_settings.global[@backingInt(E.Id.activity_bar_show)] = .{ .flag = false };
+    app.workspace.editor_settings.global[@backingInt(E.Id.tab_bar_show)] = .{ .flag = false };
+    tester.frame(view);
+    try t.expect(!tester.has("Manage") and !tester.has("Go back"));
+    try t.expect(tester.has("Document pane"));
+}

@@ -10,10 +10,10 @@ pub const max_file_bytes = 16 * 1024 * 1024;
 pub const max_object_bytes = 16 * 1024 * 1024;
 pub const max_mark_lines = 4096;
 
-pub const Kind = enum { added, modified, deleted };
-pub const Mark = struct { line: usize, kind: Kind };
+pub const Mark = @import("autocode_project_contract").GitMark;
+pub const Kind = Mark.Kind;
 
-pub const Error = error{Unsupported, Invalid, TooLarge, ReadFailed} || Allocator.Error;
+pub const Error = error{ Unsupported, Invalid, TooLarge, ReadFailed } || Allocator.Error;
 
 /// Computes the working-tree versus HEAD markers for one normalized relative path.
 /// Unsupported repository layouts fail closed as `error.Unsupported`.
@@ -33,7 +33,9 @@ pub fn marks(allocator: Allocator, io: Io, root_path: []const u8, relative: []co
     return diff(allocator, if (baseline) |bytes| bytes else "", current);
 }
 
-fn empty(allocator: Allocator) Error![]Mark { return allocator.alloc(Mark, 0); }
+fn empty(allocator: Allocator) Error![]Mark {
+    return allocator.alloc(Mark, 0);
+}
 
 fn validRelative(path: []const u8) bool {
     if (path.len == 0 or path.len > 4096 or !std.unicode.utf8ValidateSlice(path)) return false;
@@ -58,7 +60,31 @@ fn validHeadOid(bytes: []const u8) ?Oid {
     return if (bytes.len == 40) parseHexOid(bytes) else null;
 }
 
+/// Display-only HEAD, including packed and unborn branches. Do not resolve the ref.
+pub const Branch = struct {
+    data: [256]u8 = undefined,
+    len: usize = 0,
 
+    pub fn name(self: *const Branch) ?[]const u8 {
+        return if (self.len == 0) null else self.data[0..self.len];
+    }
+};
+
+pub fn branch(allocator: Allocator, io: Io, root: Dir) Branch {
+    const git = root.openDir(io, ".git", .{ .follow_symlinks = false }) catch return .{};
+    defer git.close(io);
+    const text = readBounded(allocator, io, git, "HEAD", 256) catch return .{};
+    defer allocator.free(text);
+    const line = std.mem.trim(u8, text, " \t\r\n");
+    const prefix = "ref: refs/heads/";
+    const label = if (std.mem.startsWith(u8, line, prefix) and validRef(line[5..]) and line.len > prefix.len)
+        line[prefix.len..]
+    else if (validHeadOid(line) != null) line[0..7] else return .{};
+    if (!std.unicode.utf8ValidateSlice(label)) return .{};
+    var result: Branch = .{ .len = label.len };
+    @memcpy(result.data[0..label.len], label);
+    return result;
+}
 
 fn readBounded(allocator: Allocator, io: Io, dir: Dir, path: []const u8, limit: usize) Error![]u8 {
     const file = dir.openFile(io, path, .{ .allow_directory = false, .follow_symlinks = false }) catch return error.ReadFailed;
@@ -162,7 +188,9 @@ fn treeWalk(allocator: Allocator, io: Io, git: Dir, oid: Oid, wanted: []const u8
     return null;
 }
 
-fn lineCount(bytes: []const u8) usize { return 1 + std.mem.count(u8, bytes, "\n"); }
+fn lineCount(bytes: []const u8) usize {
+    return 1 + std.mem.count(u8, bytes, "\n");
+}
 
 fn diff(allocator: Allocator, old: []const u8, current: []const u8) Error![]Mark {
     const new_count = lineCount(current);

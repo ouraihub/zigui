@@ -1,0 +1,80 @@
+const std = @import("std");
+const Worker = @import("worker.zig").Worker;
+const Update = @import("worker.zig").Update;
+const events = @import("platform/windows/watcher.zig").events;
+const Handle = std.os.windows.HANDLE;
+
+test "workspace worker refreshes the tree and selected preview on nested changes" {
+    const t = std.testing;
+    const io = t.io;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "src");
+    try tmp.dir.createDirPath(io, ".git");
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/note.txt", .data = "before" });
+    var path: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const path_len = try tmp.dir.realPath(io, &path);
+    const ready = try events.create(true);
+    defer events.close(ready);
+    const Wake = struct {
+        fn wake(ptr: *anyopaque) void {
+            _ = events.signal(ptr);
+        }
+
+        fn take(worker: *Worker, signal: Handle) !Update {
+            if (events.wait(&.{signal}, 5000) == null) return error.WorkspaceUpdateTimedOut;
+            return worker.take();
+        }
+    };
+    var worker: Worker = undefined;
+    try worker.start(t.allocator, io, path[0..path_len], .{ .ptr = ready, .wakeFn = Wake.wake });
+    defer worker.deinit();
+    {
+        var initial = try Wake.take(&worker, ready);
+        defer initial.deinit(t.allocator);
+        try t.expect(!initial.watch_failed);
+        const tree = try initial.tree.?;
+        try t.expectEqualStrings("src/note.txt", tree.items()[2].id);
+    }
+    try worker.select("src/note.txt", 7);
+    {
+        var opened = try Wake.take(&worker, ready);
+        defer opened.deinit(t.allocator);
+        try t.expectEqual(@as(u64, 7), opened.generation);
+        try t.expectEqualStrings("before", opened.preview.?.bytes);
+    }
+    try worker.search("BEfoRe", 11, .{});
+    {
+        var found = try Wake.take(&worker, ready);
+        defer found.deinit(t.allocator);
+        try t.expectEqual(@as(u64, 11), found.search_generation);
+        var result = try (found.search orelse return error.WorkspaceSearchMissing);
+        found.search = null; // Transfer just as the UI does.
+        found.deinit(t.allocator);
+        defer result.deinit();
+        try t.expectEqual(@as(usize, 1), result.hits.len);
+        try t.expectEqualStrings("src/note.txt", result.hits[0].path);
+        try t.expectEqual(@as(usize, 0), result.hits[0].line);
+        try t.expectEqualStrings("before", result.hits[0].excerpt);
+    }
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/note.txt", .data = "updated text" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/added.txt", .data = "new file" });
+    // A single write can issue multiple notifications; wait for both effects, not an event count.
+    var refreshed_preview = false;
+    for (0..8) |_| {
+        var update = try Wake.take(&worker, ready);
+        defer update.deinit(t.allocator);
+        try t.expect(!update.watch_failed);
+        if (update.preview) |preview| {
+            try t.expectEqual(@as(u64, 7), update.generation);
+            refreshed_preview = preview == .bytes and std.mem.eql(u8, preview.bytes, "updated text");
+        }
+        if (update.tree) |result| {
+            const tree = try result;
+            for (tree.items()) |entry| {
+                if (refreshed_preview and std.mem.eql(u8, entry.id, "src/added.txt")) return;
+            }
+        }
+    }
+    return error.WorkspaceNotRefreshed;
+}

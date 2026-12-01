@@ -59,6 +59,8 @@ pub const Content = enum {
     /// The whole editor page; a topic index selects one generated group.
     editor,
     languages_tools,
+    search_files,
+    window_layout,
     agent_chat,
     partners,
     services,
@@ -112,23 +114,8 @@ const categories = std.EnumArray(Section, Category).init(.{
     } },
     .editor = .{ .title = title("Editor", "编辑器"), .content = .editor, .topics = &editor_topics },
     .languages_tools = .{ .title = title("Languages & Tools", "语言和工具"), .content = .languages_tools, .topics = &language_tools_topics },
-    .search_files = .{ .title = title("Search & Files", "搜索和文件"), .topics = &.{
-        topic("Search", "搜索"),
-        topic("File Finder", "文件查找器"),
-        topic("File Scan", "文件扫描"),
-    } },
-    .window_layout = .{ .title = title("Window & Layout", "窗口和布局"), .topics = &.{
-        topic("Activity Bar", "活动栏"),
-        topic("Status Bar", "状态栏"),
-        topic("Title Bar", "标题栏"),
-        topic("Tab Bar", "标签栏"),
-        topic("Tab Settings", "标签页设置"),
-        topic("Preview Tabs", "预览标签页"),
-        topic("Layout", "布局"),
-        topic("Window", "窗口"),
-        topic("Pane Modifiers", "窗格修饰"),
-        topic("Pane Split Direction", "窗格拆分方向"),
-    } },
+    .search_files = .{ .title = title("Search & Files", "搜索和文件"), .content = .search_files, .topics = &search_files_topics },
+    .window_layout = .{ .title = title("Window & Layout", "窗口和布局"), .content = .window_layout, .topics = &window_layout_topics },
     .panels = .{ .title = title("Panels", "面板"), .topics = &.{
         topic("Project Panel", "项目面板"),
         topic("Search Panel", "搜索面板"),
@@ -200,6 +187,18 @@ const language_tools_topics = blk: {
     break :blk items;
 };
 
+const search_files_topics = blk: {
+    var items: [E.search_files.groups.len]Topic = undefined;
+    for (E.search_files.groups, &items) |group, *item| item.* = .{ .title = title(group.en, group.zh), .content = .search_files };
+    break :blk items;
+};
+
+const window_layout_topics = blk: {
+    var items: [E.window_layout.groups.len]Topic = undefined;
+    for (E.window_layout.groups, &items) |group, *item| item.* = .{ .title = title(group.en, group.zh), .content = .window_layout };
+    break :blk items;
+};
+
 fn title(en: []const u8, zh: []const u8) Title {
     return .{ .en = en, .zh = zh };
 }
@@ -207,7 +206,6 @@ fn title(en: []const u8, zh: []const u8) Title {
 fn topic(en: []const u8, zh: []const u8) Topic {
     return .{ .title = title(en, zh) };
 }
-
 pub const Entry = struct {
     section: Section,
     topic_index: ?usize = null,
@@ -234,6 +232,8 @@ pub const Entry = struct {
             if (category.title.matches(word) or category.terms.matches(word)) continue;
             if (child) |item| if (item.title.matches(word) or item.terms.matches(word)) continue;
             if (self.section == .languages_tools and languageToolFieldMatches(self.topic_index, word)) continue;
+            if (self.section == .search_files and searchFilesFieldMatches(self.topic_index, word)) continue;
+            if (self.section == .window_layout and windowLayoutFieldMatches(self.topic_index, word)) continue;
             return false;
         }
         return true;
@@ -242,8 +242,26 @@ pub const Entry = struct {
 
 fn languageToolFieldMatches(group: ?usize, word: []const u8) bool {
     for (E.fields, 0..) |f, i| {
+        if (E.search_files.groupIndex(&f) != null or E.window_layout.groupIndex(&f) != null) continue;
         if (f.group < E.groups.len and i != @backingInt(E.Id.debuggers)) continue;
         if (group) |g| if (!E.language_tools.inGroup(@fromBackingInt(@intCast(i)), g)) continue;
+        if (title(f.title.en, f.title.zh).matches(word) or title(f.path, "").matches(word)) return true;
+    }
+    return false;
+}
+
+fn searchFilesFieldMatches(topic_index: ?usize, word: []const u8) bool {
+    for (&E.search_files.fields) |*f| {
+        const index = E.search_files.groupIndex(f).?;
+        if (topic_index) |selected| if (selected != index) continue;
+        if (title(f.title.en, f.title.zh).matches(word) or title(f.path, "").matches(word)) return true;
+    }
+    return false;
+}
+
+fn windowLayoutFieldMatches(topic_index: ?usize, word: []const u8) bool {
+    for (&E.window_layout.fields) |*f| {
+        if (topic_index) |selected| if (selected != E.window_layout.groupIndex(f).?) continue;
         if (title(f.title.en, f.title.zh).matches(word) or title(f.path, "").matches(word)) return true;
     }
     return false;
@@ -478,4 +496,9 @@ fn drawRow(c: *ui.Context, locale: Locale, entry: Entry, selected: Entry, height
     }
     ui.text(c, label, .{ .truncate = true });
     return .{ .entry = entry, .id = hit.id, .disclose = disclose, .activate = hit.clicked };
+}
+
+test "Search & Files terms are indexed under their own topics" {
+    const scan: Entry = .{ .section = .search_files, .topic_index = 2 };
+    try std.testing.expect(scan.matches("文件扫描排除项") and !scan.matches("search.center_on_match"));
 }

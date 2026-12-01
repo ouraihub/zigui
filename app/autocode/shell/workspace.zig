@@ -26,6 +26,7 @@ pub const Workspace = struct {
     const Target = struct {
         editor_range: ?ui.EditRange = null,
         focus_editor: bool = false,
+        center: bool = false,
         snapshot: Snapshot,
         line: usize,
         start: usize,
@@ -49,13 +50,18 @@ pub const Workspace = struct {
     edit_enabled: bool = false,
     edit_dirty: bool = false,
     edit_private: bool = false,
+    linked_preview: bool = false,
     edit_memory_only: bool = false,
     edit_read_only: bool = false,
     edit_generation: usize = 0,
     compare_draft: bool = false,
-    git_markers: ?[]const struct { line: usize, kind: enum { added, modified, deleted } } = null,
+    git_markers: ?[]const project.GitMark = null,
     edit_field_id: ui.Id = 0,
     edit_composing: bool = false,
+    view_state: ui.TextFieldViewState = .{},
+    view_revision: ?u64 = null,
+    restore_view: ?ui.TextFieldViewState = null,
+    view_epoch: usize = 0,
     autosave_wait: ?u32 = null,
     confirm_discard: bool = false,
     masked: bool = false,
@@ -64,8 +70,13 @@ pub const Workspace = struct {
 
     status: enum { absent, loading, ready, failed } = .absent,
     entries: []const project.Entry = &.{},
+    finder_entries: ?[]const project.Entry = null,
+    expand_request: ?[]const u8 = null,
+    search_seed: project.SearchSeed = .{},
     selection: ?[]const u8 = null,
     open_request: ?[]const u8 = null,
+    open_source: @import("document_tabs.zig").Source = .direct,
+    crlf: bool = false,
     watch_failed: bool = false,
     preview: union(enum) {
         none,
@@ -210,7 +221,7 @@ pub const Workspace = struct {
                 hidden_below = null;
             }
             self.visible.appendAssumeCapacity(index);
-            if (self.collapsed.contains(entry.id)) hidden_below = entry.depth;
+            if (entry.lazy or self.collapsed.contains(entry.id)) hidden_below = entry.depth;
         }
         self.dirty = false;
     }
@@ -237,7 +248,7 @@ pub const Workspace = struct {
         for (self.visible.items[list.first..list.stop], list.first..) |index, visible_index| {
             const entry = self.entries[index];
             const folder = entry.kind == .directory;
-            const closed = folder and self.collapsed.contains(entry.id);
+            const closed = folder and (entry.lazy or self.collapsed.contains(entry.id));
             var unsaved = false;
             if (!folder) for (self.drafts) |draft| {
                 if (std.mem.eql(u8, draft, entry.id)) {
@@ -269,6 +280,10 @@ pub const Workspace = struct {
             if (unsaved) ui.textf(c, .{ .truncate = true }, "{s} •", .{entry.name}) else ui.text(c, entry.name, .{ .truncate = true });
             if (!it.clicked) continue;
             if (folder) {
+                if (entry.lazy) {
+                    self.expand_request = entry.id;
+                    continue;
+                }
                 if (self.collapsed.fetchRemove(entry.id)) |old| {
                     c.gpa.free(old.key);
                 } else {
@@ -278,6 +293,7 @@ pub const Workspace = struct {
                 self.dirty = true;
             } else {
                 self.open_request = entry.id;
+                self.open_source = if (c.input.double_click) .direct else .project_panel;
             }
         }
     }
@@ -339,12 +355,19 @@ pub const Workspace = struct {
         self.navigation_revision +%= 1;
         self.navigation = null;
         self.definition_jump = null;
+        self.search_seed.len = 0;
+        self.restore_view = null;
+        self.view_revision = null;
         self.lsp.target = null;
         self.lsp.reveal = null;
     }
 
     /// Reveal a zero-based line / UTF-8 scalar column, clamped to the document.
     pub fn jumpTo(self: *Workspace, line: usize, column: usize) void {
+        self.jumpToWithCenter(line, column, false);
+    }
+
+    pub fn jumpToWithCenter(self: *Workspace, line: usize, column: usize, center: bool) void {
         var rows = self.documentLines() orelse return;
         var bytes = rows.next() orelse return;
         var index: usize = 0;
@@ -354,22 +377,26 @@ pub const Workspace = struct {
         while (remaining != 0 and start < bytes.len) : (remaining -= 1) {
             start += @min(bytes.len - start, std.unicode.utf8ByteSequenceLength(bytes[start]) catch 1);
         }
-        self.setTarget(index, bytes, start, start, true);
+        self.setTarget(index, bytes, start, start, true, center);
     }
 
     /// Mark byte boundaries in a logical source row, independently of LSP state.
     pub fn markSource(self: *Workspace, line: usize, start: usize, end: usize) void {
-        var rows = self.documentLines() orelse return;
-        for (0..line) |_| _ = rows.next() orelse return;
-        self.setTarget(line, rows.next() orelse return, start, end, false);
+        self.markSourceWithCenter(line, start, end, false);
     }
 
-    fn setTarget(self: *Workspace, line: usize, bytes: []const u8, start: usize, end: usize, focus_editor: bool) void {
+    pub fn markSourceWithCenter(self: *Workspace, line: usize, start: usize, end: usize, center: bool) void {
+        var rows = self.documentLines() orelse return;
+        for (0..line) |_| _ = rows.next() orelse return;
+        self.setTarget(line, rows.next() orelse return, start, end, false, center);
+    }
+
+    fn setTarget(self: *Workspace, line: usize, bytes: []const u8, start: usize, end: usize, focus_editor: bool, center: bool) void {
         if (start > end or end > bytes.len or
             (start < bytes.len and bytes[start] & 0xc0 == 0x80) or
             (end < bytes.len and bytes[end] & 0xc0 == 0x80)) return;
         const snapshot = self.documentSnapshot() orelse return;
-        self.navigation = .{ .snapshot = snapshot, .line = line, .start = start, .end = end, .focus_editor = focus_editor };
+        self.navigation = .{ .snapshot = snapshot, .line = line, .start = start, .end = end, .focus_editor = focus_editor, .center = center };
         if (self.edit) |edit| {
             const offset = @intFromPtr(bytes.ptr) - @intFromPtr(edit.text().ptr);
             self.navigation.?.editor_range = .{ .start = offset + start, .end = offset + end };
@@ -386,7 +413,7 @@ pub const Workspace = struct {
         if (self.status == .absent) return ui.text(c, lang.text(.no_project), opts);
         if (self.definition_results) |*results| {
             results.update(c, lang, &self.editor_settings, height);
-            if (results.mode == .multi_buffer and results.open) return;
+            if (results.mode == .multi_buffer and results.open and results.active) return;
         }
         const selection = self.selection orelse {
             _ = self.draftBar(c, lang);
@@ -446,6 +473,9 @@ pub const Workspace = struct {
             c.key(selection);
             const slot = ui.div(c).wFull();
             defer slot.end();
+            c.keyInt(self.view_epoch);
+            const view_scope = ui.div(c).wFull();
+            defer view_scope.end();
             c.keyInt(self.edit_generation);
             const field = ui.div(c).wFull();
             defer field.end();
@@ -509,12 +539,24 @@ pub const Workspace = struct {
                         c.changed = true;
                     } else {
                         field_options.jump_to = range.start;
+                        field_options.jump_alignment = if (target.center) .center else .minimum;
                         field_options.jump_focus = target.focus_editor;
                         target.reveal = false;
                     }
                 }
             };
+            if (!input_composing and !self.edit_read_only) {
+                if (self.restore_view) |*saved| if (field_options.jump_to == null) {
+                    field_options.restore_view = saved;
+                };
+                field_options.capture_view = &self.view_state;
+            }
             const reply = ui.textField(c, translated(lang, "文档编辑器", "Document editor"), edit, field_options);
+            if (field_options.capture_view != null and !reply.composing) {
+                self.restore_view = null;
+                self.view_revision = edit.revision;
+                if (self.edit_private) self.search_seed.len = 0 else @import("search_seed.zig").capture(&self.search_seed, edit.text(), self.view_state.selection);
+            }
             if (allowed) {
                 doc_lsp.afterField(c, outline_label, field.id(), reply, edit, prefs, self.language_name, &self.lsp);
                 linked_lsp.afterField(c, field.id(), reply, edit, prefs.flag(.linked_edits, self.language_name), &self.lsp);
@@ -578,11 +620,11 @@ pub const Workspace = struct {
                 c.key(selection);
                 const slot = ui.div(c).wFull();
                 defer slot.end();
-                const nav_reveal = if (self.navigation) |target| if (target.reveal) target.line else null else null;
+                const nav_reveal: ?ui.ListReveal = if (self.navigation) |target| if (target.reveal) .{ .index = target.line, .alignment = if (target.center) .center else .minimum } else null else null;
                 const reveal: ?ui.ListReveal = if (self.lsp.reveal) |index| .{
                     .index = index,
                     .alignment = self.editor_settings.choice(ui.ListReveal.Alignment, .go_to_definition_scroll_strategy, null),
-                } else if (nav_reveal) |index| .{ .index = index } else null;
+                } else nav_reveal;
                 const list = ui.virtualListScroll(c, "workspace-preview", lines.len, row_h, viewport, reveal);
                 if (list.stop != 0) {
                     if (self.lsp.reveal == null) {

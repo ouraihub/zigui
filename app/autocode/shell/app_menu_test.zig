@@ -129,6 +129,33 @@ test "pointer menus switch groups, dismiss without click-through and preserve wo
     try t.expectEqual(@as(?bool, true), (try tester.node("Workspace")).semantic.button.selected);
 }
 
+test "system decoration keeps application menus without client caption controls" {
+    var shell: shell_module.Shell = .{ .locale = .en, .native_caption = true };
+    defer shell.deinit(t.allocator);
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 900, .h = 600 } });
+    defer tester.deinit();
+    tester.frame(ui.View.init(&shell, shell_module.Shell.view));
+    try t.expect(!tester.has("Minimize") and !tester.has("Maximize") and !tester.has("Close"));
+    try t.expectEqual(@as(usize, 0), tester.ctx.regions.items.len);
+    try tester.click("Application menu");
+    try tester.click("Settings…");
+    try t.expect(shell.preferences.open);
+}
+
+test "client decoration gives the project caption room beside custom controls" {
+    const E = settings.editor;
+    var app: shell_module.Shell = .{ .locale = .en, .project_name = "layout-fixture" };
+    defer app.deinit(t.allocator);
+    app.workspace.editor_settings.global[@backingInt(E.Id.title_bar_button_layout)] =
+        .{ .text = "close:minimize,maximize" };
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 900, .h = 600 } });
+    defer tester.deinit();
+    tester.frame(ui.View.init(&app, shell_module.Shell.view));
+    const caption = try tester.find("Autocode  /  layout-fixture");
+    const menu_button = try tester.find("Application menu");
+    try t.expect(caption.x >= menu_button.x + menu_button.w and caption.w > 100);
+}
+
 test "theme picker restores the composer or gear and preserves the draft" {
     const gpa = t.allocator;
     const catalog: []const settings.ThemeInfo = &.{

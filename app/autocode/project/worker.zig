@@ -14,50 +14,9 @@ fn imagePath(path: []const u8) bool {
     return std.ascii.eqlIgnoreCase(std.Io.Dir.path.extension(path), ".png");
 }
 
-pub const Preview = union(enum) {
-    bytes: []u8,
-    binary: []u8,
-    failure: project.Error,
-};
-
-/// Results transfer ownership to the UI in `take`.
-pub const Update = struct {
-    tree: ?project.Error!project.Snapshot = null,
-    preview: ?Preview = null,
-    generation: u64 = 0,
-    git: ?git.Error![]git.Mark = null,
-    git_generation: u64 = 0,
-    search: ?project.Error!project.SearchResult = null,
-    search_generation: u64 = 0,
-    watch_failed: bool = false,
-
-    pub fn deinit(self: *Update, allocator: Allocator) void {
-        if (self.tree) |tree| {
-            if (tree) |value| {
-                var snapshot = value;
-                snapshot.deinit();
-            } else |_| {}
-        }
-        if (self.preview) |p| switch (p) {
-            .bytes, .binary => |bytes| allocator.free(bytes),
-            .failure => {},
-        };
-        if (self.git) |result| if (result) |marks| allocator.free(marks) else |_| {};
-        self.clearSearch();
-        self.* = .{};
-    }
-
-    fn clearSearch(self: *Update) void {
-        if (self.search) |result| {
-            if (result) |value| {
-                var owned = value;
-                owned.deinit();
-            } else |_| {}
-            self.search = null;
-            self.search_generation = 0;
-        }
-    }
-};
+const results = @import("worker_update.zig");
+pub const Preview = results.Preview;
+pub const Update = results.Update;
 
 pub const Worker = struct {
     allocator: Allocator,
@@ -72,7 +31,11 @@ pub const Worker = struct {
     mutex: std.Io.Mutex = .init,
     request: ?Request = null,
     search_request: ?SearchRequest = null,
+    latest_search: ?SearchRequest = null,
     search_failure: ?project.Error = null,
+    scan_request: ScanRequest = .{},
+    finder_epoch: u64 = 0,
+    finder_requested: bool = false,
     pending: Update = .{},
 
     const Request = struct { path: []u8, generation: u64 };
@@ -81,6 +44,27 @@ pub const Worker = struct {
         len: usize,
         generation: u64,
         options: text_search.SearchOptions,
+    };
+
+    const ScanRequest = struct {
+        policy: ?project.ScanPolicy.Owned = null,
+        paths: std.StringHashMapUnmanaged(void) = .empty,
+        finder: ?u64 = null,
+
+        fn deinit(self: *ScanRequest, allocator: Allocator) void {
+            if (self.policy) |*policy| policy.deinit();
+            var keys = self.paths.keyIterator();
+            while (keys.next()) |key| allocator.free(key.*);
+            self.paths.deinit(allocator);
+        }
+
+        fn apply(self: *ScanRequest, model: *project.Model) Allocator.Error!bool {
+            const changed = self.policy != null or self.paths.count() != 0;
+            if (self.policy) |policy| model.adoptPolicy(policy);
+            self.policy = null;
+            try model.adoptExpansions(&self.paths);
+            return changed;
+        }
     };
 
     /// The absolute workspace path is borrowed until shutdown; keep `self` pinned.
@@ -102,6 +86,85 @@ pub const Worker = struct {
             .thread = undefined,
         };
         self.thread = try std.Thread.spawn(.{}, run, .{self});
+    }
+
+    /// Own the settings immediately, independently of the UI config's lifetime.
+    pub fn configure(self: *Worker, options: project.ScanPolicy) !void {
+        var policy = try options.clone(self.allocator);
+        errdefer policy.deinit();
+        {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            if (self.search_failure) |err| return err;
+            if (self.scan_request.policy) |*old| old.deinit();
+            self.scan_request.policy = policy;
+            self.search_canceled.store(true, .release);
+            self.pending.clearSearch();
+            self.search_request = self.latest_search;
+            Update.clearSnapshot(self.pending.tree);
+            self.pending.tree = null;
+            var old: Update = .{ .preview = self.pending.preview, .git = self.pending.git };
+            self.pending.preview = null;
+            self.pending.git = null;
+            old.deinit(self.allocator);
+            const refresh_finder = self.finder_requested;
+            self.invalidateFinder();
+            if (refresh_finder) self.scan_request.finder = self.finder_epoch;
+        }
+        _ = events.signal(self.request_event);
+    }
+
+    /// Index a directory on demand without recursively expanding all its descendants.
+    pub fn expand(self: *Worker, path: []const u8) !void {
+        try project.validateRelative(path);
+        const owned = try self.allocator.dupe(u8, path);
+        errdefer self.allocator.free(owned);
+        {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            if (self.search_failure) |err| return err;
+            const entry = try self.scan_request.paths.getOrPut(self.allocator, owned);
+            if (entry.found_existing) self.allocator.free(owned);
+        }
+        _ = events.signal(self.request_event);
+    }
+
+    /// Request an independent finder snapshot without expanding the regular tree.
+    pub fn expandAll(self: *Worker) void {
+        {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            self.invalidateFinder();
+            if (self.search_failure) |err| {
+                self.pending.finder = err;
+            } else {
+                self.finder_requested = true;
+                self.scan_request.finder = self.finder_epoch;
+            }
+        }
+        self.waker.wake();
+        _ = events.signal(self.request_event);
+    }
+
+    fn invalidateFinder(self: *Worker) void {
+        self.finder_epoch +%= 1;
+        Update.clearSnapshot(self.pending.finder);
+        self.pending.finder = null;
+    }
+
+    fn publishFinder(self: *Worker, epoch: u64, result: project.Error!project.Snapshot) void {
+        {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            if (self.finder_epoch != epoch or self.canceled.load(.acquire)) {
+                Update.clearSnapshot(result);
+                return;
+            }
+            self.finder_requested = false;
+            Update.clearSnapshot(self.pending.finder);
+            self.pending.finder = result;
+        }
+        self.waker.wake();
     }
 
     /// Copies the latest selection. Work already in flight carries its original generation.
@@ -127,6 +190,7 @@ pub const Worker = struct {
             self.pending.clearSearch();
             self.search_request = .{ .len = query.len, .generation = generation, .options = options };
             @memcpy(self.search_request.?.query[0..query.len], query);
+            self.latest_search = self.search_request;
         }
         _ = events.signal(self.request_event);
     }
@@ -137,6 +201,7 @@ pub const Worker = struct {
         defer self.mutex.unlock(self.io);
         self.search_canceled.store(true, .release);
         self.search_request = null;
+        self.latest_search = null;
         self.pending.clearSearch();
     }
 
@@ -155,6 +220,7 @@ pub const Worker = struct {
         self.thread.join();
         events.close(self.request_event);
         if (self.request) |old| self.allocator.free(old.path);
+        self.scan_request.deinit(self.allocator);
         self.pending.deinit(self.allocator);
         self.* = undefined;
     }
@@ -164,19 +230,25 @@ pub const Worker = struct {
             self.mutex.lockUncancelable(self.io);
             defer self.mutex.unlock(self.io);
             var old: Update = .{};
-            if (update.tree) |tree| {
-                old.tree = self.pending.tree;
-                self.pending.tree = tree;
-            }
-            if (update.preview) |p| {
-                old.preview = self.pending.preview;
-                self.pending.preview = p;
-                self.pending.generation = update.generation;
-            }
-            if (update.git) |marks| {
-                old.git = self.pending.git;
-                self.pending.git = marks;
-                self.pending.git_generation = update.git_generation;
+            if (update.branch) |branch| self.pending.branch = branch;
+            if (self.scan_request.policy != null) {
+                old = update;
+            } else {
+                if (update.tree) |tree| {
+                    old.tree = self.pending.tree;
+                    self.pending.tree = tree;
+                }
+                if (update.preview) |p| {
+                    old.preview = self.pending.preview;
+                    self.pending.preview = p;
+                    self.pending.generation = update.generation;
+                    self.pending.preview_linked = update.preview_linked;
+                }
+                if (update.git) |marks| {
+                    old.git = self.pending.git;
+                    self.pending.git = marks;
+                    self.pending.git_generation = update.git_generation;
+                }
             }
             self.pending.watch_failed = self.pending.watch_failed or update.watch_failed;
             old.deinit(self.allocator);
@@ -192,10 +264,19 @@ pub const Worker = struct {
         return request;
     }
 
+    fn takeScanRequest(self: *Worker) ScanRequest {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        const request = self.scan_request;
+        self.scan_request = .{};
+        return request;
+    }
+
     fn takeSearchRequest(self: *Worker) ?SearchRequest {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         if (self.canceled.load(.acquire)) return null;
+        if (self.scan_request.policy != null) return null;
         const request = self.search_request orelse return null;
         self.search_request = null;
         // Only this thread clears the flag, after finishing the previous request.
@@ -223,6 +304,12 @@ pub const Worker = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         self.search_failure = err;
+        if (self.finder_requested) {
+            Update.clearSnapshot(self.pending.finder);
+            self.pending.finder = err;
+            self.finder_requested = false;
+            self.scan_request.finder = null;
+        }
         if (self.search_request) |request| {
             self.pending.search = err;
             self.pending.search_generation = request.generation;
@@ -244,10 +331,17 @@ pub const Worker = struct {
             watch.deinit();
             watcher = null;
         };
-        self.publish(.{
-            .tree = model.scan(.{ .cancel = &self.canceled }),
-            .watch_failed = watcher == null,
-        });
+        {
+            var request = self.takeScanRequest();
+            defer request.deinit(self.allocator);
+            const applied = request.apply(&model);
+            self.publish(.{
+                .tree = if (applied) |_| model.scan(.{ .cancel = &self.canceled }) else |err| err,
+                .watch_failed = watcher == null,
+                .branch = git.branch(self.allocator, self.io, model.root),
+            });
+            if (request.finder) |epoch| self.publishFinder(epoch, if (applied) |_| self.scanFinder(&model) else |err| err);
+        }
         var selected: ?Request = null;
         defer if (selected) |item| self.allocator.free(item.path);
         while (!self.canceled.load(.acquire)) {
@@ -264,15 +358,21 @@ pub const Worker = struct {
             var update: Update = .{};
             const watch_ready = which == 1 or (watcher != null and events.wait(&.{watcher.?.event()}, 0) != null);
             if (watch_ready) {
+                update.branch = git.branch(self.allocator, self.io, model.root);
                 const watch = &watcher.?;
                 rearm(watch) catch {
                     watch.deinit();
                     watcher = null;
                     update.watch_failed = true;
                 };
-                update.tree = model.scan(.{ .cancel = &self.canceled });
             }
-            var refresh_preview = watch_ready;
+            var scan_request = self.takeScanRequest();
+            defer scan_request.deinit(self.allocator);
+            const configured = scan_request.policy != null;
+            if (scan_request.apply(&model)) |rescan| {
+                if (rescan or watch_ready) update.tree = model.scan(.{ .cancel = &self.canceled });
+            } else |err| update.tree = err;
+            var refresh_preview = watch_ready or configured;
             if (self.takeRequest()) |request| {
                 if (selected) |old| self.allocator.free(old.path);
                 selected = request;
@@ -281,25 +381,17 @@ pub const Worker = struct {
             if (refresh_preview and selected != null) {
                 const item = selected.?;
                 update.generation = item.generation;
-                if (imagePath(item.path)) {
-                    update.preview = if (model.readBinaryPreview(item.path, max_image_bytes)) |bytes|
-                        .{ .binary = bytes }
-                    else |err|
-                        .{ .failure = err };
-                    update.git_generation = item.generation;
-                    update.git = error.Unsupported;
-                } else if (model.readPreview(item.path, 256 * 1024)) |bytes| {
-                    update.preview = .{ .bytes = bytes };
-                    update.git_generation = item.generation;
-                    update.git = git.marks(self.allocator, self.io, self.path, item.path, bytes);
-                } else |err| {
-                    update.preview = .{ .failure = err };
-                    update.git_generation = item.generation;
-                    update.git = error.Unsupported;
-                }
+                const image = imagePath(item.path);
+                update.git_generation = item.generation;
+                update.git = error.Unsupported;
+                if (model.readCheckedPreview(item.path, if (image) max_image_bytes else 256 * 1024, !image)) |preview| {
+                    update.preview = if (image) .{ .binary = preview.bytes } else .{ .bytes = preview.bytes };
+                    update.preview_linked = preview.linked;
+                    if (!image and !preview.linked) update.git = git.marks(self.allocator, self.io, self.path, item.path, preview.bytes);
+                } else |err| update.preview = .{ .failure = err };
             }
-            if (update.tree != null or update.preview != null or update.git != null or update.watch_failed) self.publish(update);
-            // Git is deliberately published separately so stale selections can be rejected by the host.
+            if (update.tree != null or update.preview != null or update.git != null or update.branch != null or update.watch_failed) self.publish(update);
+            if (scan_request.finder) |epoch| self.publishFinder(epoch, self.scanFinder(&model));
             if (self.takeSearchRequest()) |request| {
                 self.publishSearch(
                     text_search.findWithOptions(&model, request.query[0..request.len], &self.search_canceled, request.options),
@@ -309,84 +401,23 @@ pub const Worker = struct {
         }
     }
 
+    fn scanFinder(self: *Worker, model: *project.Model) project.Error!project.Snapshot {
+        return model.scan(.{
+            .complete = true,
+            .max_visited_entries = 40_000,
+            .max_path_bytes = 8 * 1024 * 1024,
+            .cancel = &self.canceled,
+        });
+    }
+
     fn rearm(watch: *native.Watcher) error{WatchFailed}!void {
         try watch.complete();
         try watch.arm();
     }
 };
 
-test "workspace worker refreshes the tree and selected preview on nested changes" {
-    const t = std.testing;
-    const io = t.io;
-    var tmp = t.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(io, "src");
-    try tmp.dir.writeFile(io, .{ .sub_path = "src/note.txt", .data = "before" });
-    var path: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    const path_len = try tmp.dir.realPath(io, &path);
-    const ready = try events.create(true);
-    defer events.close(ready);
-    const Wake = struct {
-        fn wake(ptr: *anyopaque) void {
-            _ = events.signal(ptr);
-        }
-
-        fn take(worker: *Worker, signal: Handle) !Update {
-            if (events.wait(&.{signal}, 5000) == null) return error.WorkspaceUpdateTimedOut;
-            return worker.take();
-        }
-    };
-    var worker: Worker = undefined;
-    try worker.start(t.allocator, io, path[0..path_len], .{ .ptr = ready, .wakeFn = Wake.wake });
-    defer worker.deinit();
-    {
-        var initial = try Wake.take(&worker, ready);
-        defer initial.deinit(t.allocator);
-        try t.expect(!initial.watch_failed);
-        const tree = try initial.tree.?;
-        try t.expectEqualStrings("src/note.txt", tree.items()[2].id);
-    }
-    try worker.select("src/note.txt", 7);
-    {
-        var opened = try Wake.take(&worker, ready);
-        defer opened.deinit(t.allocator);
-        try t.expectEqual(@as(u64, 7), opened.generation);
-        try t.expectEqualStrings("before", opened.preview.?.bytes);
-    }
-    try worker.search("BEfoRe", 11, .{});
-    {
-        var found = try Wake.take(&worker, ready);
-        defer found.deinit(t.allocator);
-        try t.expectEqual(@as(u64, 11), found.search_generation);
-        var result = try (found.search orelse return error.WorkspaceSearchMissing);
-        found.search = null; // Transfer just as the UI does.
-        found.deinit(t.allocator);
-        defer result.deinit();
-        try t.expectEqual(@as(usize, 1), result.hits.len);
-        try t.expectEqualStrings("src/note.txt", result.hits[0].path);
-        try t.expectEqual(@as(usize, 0), result.hits[0].line);
-        try t.expectEqualStrings("before", result.hits[0].excerpt);
-    }
-    try tmp.dir.writeFile(io, .{ .sub_path = "src/note.txt", .data = "updated text" });
-    try tmp.dir.writeFile(io, .{ .sub_path = "src/added.txt", .data = "new file" });
-    // A single write can issue multiple notifications; wait for both effects, not an event count.
-    var refreshed_preview = false;
-    for (0..8) |_| {
-        var update = try Wake.take(&worker, ready);
-        defer update.deinit(t.allocator);
-        try t.expect(!update.watch_failed);
-        if (update.preview) |preview| {
-            try t.expectEqual(@as(u64, 7), update.generation);
-            refreshed_preview = preview == .bytes and std.mem.eql(u8, preview.bytes, "updated text");
-        }
-        if (update.tree) |result| {
-            const tree = try result;
-            for (tree.items()) |entry| {
-                if (refreshed_preview and std.mem.eql(u8, entry.id, "src/added.txt")) return;
-            }
-        }
-    }
-    return error.WorkspaceNotRefreshed;
+test {
+    _ = @import("worker_watch_test.zig");
 }
 
 test "workspace search supersedes or cancels without changing the preview generation" {
@@ -435,4 +466,40 @@ test "workspace search supersedes or cancels without changing the preview genera
     try worker.search("third", 3, .{});
     worker.cancelSearch();
     try t.expect(worker.takeSearchRequest() == null);
+}
+
+test "workspace scan requests own inputs and discard superseded finder results" {
+    const t = std.testing;
+    const ready = try events.create(true);
+    defer events.close(ready);
+    const Wake = struct {
+        fn wake(_: *anyopaque) void {}
+    };
+    var worker: Worker = .{
+        .allocator = t.allocator,
+        .io = t.io,
+        .waker = .{ .ptr = ready, .wakeFn = Wake.wake },
+        .path = "",
+        .thread = undefined,
+        .request_event = ready,
+    };
+    defer worker.pending.deinit(t.allocator);
+    defer worker.scan_request.deinit(t.allocator);
+    worker.expandAll();
+    var superseded = worker.takeScanRequest();
+    defer superseded.deinit(t.allocator);
+    var pattern = "**/*.tmp".*;
+    try worker.configure(.{ .exclusions = &.{&pattern}, .depth = 2 });
+    @memset(&pattern, 'x');
+    var path = "docs".*;
+    try worker.expand(&path);
+    @memset(&path, 'x');
+    worker.publishFinder(superseded.finder.?, error.ReadFailed);
+    try t.expect(worker.pending.finder == null);
+    var current = worker.takeScanRequest();
+    defer current.deinit(t.allocator);
+    try t.expectEqualStrings("**/*.tmp", current.policy.?.value.exclusions[0]);
+    try t.expect(current.paths.contains("docs"));
+    worker.publishFinder(current.finder.?, error.EntryLimitExceeded);
+    try t.expectError(error.EntryLimitExceeded, worker.pending.finder.?);
 }

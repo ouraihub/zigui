@@ -116,13 +116,13 @@ pub fn svgIcon(
     const side: u32 = @intFromFloat(std.math.clamp(@ceil(size * c.scale), 1, svg.max_side));
     const current = opts.tint orelse c.theme.text;
     const image = cache.get(c.frame_no, source, side, opts.tint, current) orelse blk: {
-        const bytes = opts.fallback_svg orelse return media.icon(c, fallback, opts.label);
+        const bytes = opts.fallback_svg orelse return media.iconColorSized(c, fallback, opts.label, current, size);
         break :blk cache.get(c.frame_no, bytes, side, opts.tint, current) orelse
-            return media.icon(c, fallback, opts.label);
+            return media.iconColorSized(c, fallback, opts.label, current, size);
     };
     media.image(c, image, opts.label, .{
         .width = .{ .px = size },
         .height = .{ .px = size },
         .shrink = 0,
-    }) catch media.icon(c, fallback, opts.label);
+    }) catch media.iconColorSized(c, fallback, opts.label, current, size);
 }

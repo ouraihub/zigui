@@ -263,6 +263,72 @@ test "workspace drafts survive switching and crash recovery; private drafts veto
     try t.expectEqualStrings("external edit", conflict_disk.bytes);
 }
 
+test "reopening restores a selection and deletion closes only clean documents" {
+    const t = std.testing;
+    const io = t.io;
+    const gpa = t.allocator;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "first.txt", .data = "alpha\nbeta\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "other.txt", .data = "other" });
+    var root_bytes: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const root = root_bytes[0..try tmp.dir.realPath(io, &root_bytes)];
+    var cfg = try @import("autocode_settings").Config.load(gpa, io, null);
+    defer cfg.deinit();
+    cfg.general.trust_all_worktrees = true;
+    cfg.editor.global[@backingInt(settings.editor.Id.close_on_file_delete)] = .{ .flag = true };
+    var text = try ui.FakeText.init(gpa);
+    defer text.deinit();
+    var window: ui.platform.Window = undefined;
+    var app: Workbench = .{ .allocator = gpa, .config = &cfg, .window = &window, .io = io, .log = .disabled };
+    try window.init(gpa, text.system(), ui.View.init(&app.shell, @TypeOf(app.shell).view), .{ .visible = false, .gpu = null });
+    defer window.deinit();
+    defer app.deinit();
+    app.open(root);
+    app.openPreview("first.txt", null);
+    try waitForPreview(&app);
+    var tester = try ui.Tester.init(gpa, .{ .size = .{ .w = 600, .h = 320 } });
+    defer tester.deinit();
+    const space = &app.shell.workspace;
+    const view = ui.View.init(space, struct {
+        fn draw(model: *Workspace, c: *ui.Context) void {
+            model.document(c, .en, 200);
+        }
+    }.draw);
+    tester.frame(view);
+    try tester.click("Document editor");
+    tester.key(.a, .{ .ctrl = true });
+    app.openPreview("other.txt", null);
+    try waitForPreview(&app);
+    app.openPreview("first.txt", null);
+    try waitForPreview(&app);
+    tester.frame(view);
+    try t.expectEqual(ui.EditRange{ .start = 0, .end = 11 }, space.view_state.selection);
+
+    try tmp.dir.deleteFile(io, "first.txt");
+    try waitForDelete(&app, false);
+    try t.expect(app.selected == null);
+    try t.expectEqualStrings("other.txt", space.open_request.?);
+    Workbench.afterFrame(&app);
+    try waitForPreview(&app);
+    try t.expectEqualStrings("other.txt", app.selected.?);
+    try space.edit.?.setText("unsaved");
+    try tmp.dir.deleteFile(io, "other.txt");
+    try waitForDelete(&app, true);
+    try t.expect(app.shell.workspace_open);
+    try t.expectEqualStrings("unsaved", space.edit.?.text());
+}
+
+fn waitForDelete(app: *Workbench, dirty: bool) !void {
+    const deadline = std.Io.Timestamp.now(app.io, .awake).addDuration(.fromSeconds(3));
+    while (true) {
+        Workbench.beforeFrame(app);
+        if (if (dirty) app.shell.workspace.preview == .failed else app.selected == null) return;
+        if (std.Io.Timestamp.now(app.io, .awake).nanoseconds >= deadline.nanoseconds) return error.DeleteTimedOut;
+        try app.io.sleep(.fromMilliseconds(5), .awake);
+    }
+}
+
 fn waitForPreview(app: *Workbench) !void {
     const io = app.io;
     const deadline = std.Io.Timestamp.now(io, .awake).addDuration(.fromSeconds(3));

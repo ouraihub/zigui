@@ -98,6 +98,7 @@ pub fn main(init: std.process.Init) !void {
             .exe = exe_dir,
         } },
         .shell = .{
+            .native_caption = config.editor.choice(settings.editor.WindowDecorations, .window_decorations, null) == .server,
             .locale = settings_window.displayLocale(&config, options.locale),
             .recent_projects = if (recent) |*history| history.items() else &.{},
         },
@@ -163,7 +164,7 @@ pub fn main(init: std.process.Init) !void {
         else
             .{ .w = 1280, .h = 840 },
         .theme = prefs.theme,
-        .frameless = true,
+        .frameless = !app.shell.native_caption,
         .visible = !smoke,
         .gpu = if (smoke) null else .auto,
         .io = io,

@@ -79,6 +79,7 @@ pub fn addWorkbench(
         .imports = &.{ .{ .name = "zigui_base", .module = base }, .{ .name = "autocode_project_contract", .module = project_contract } },
     });
     const syntax = @import("build_syntax.zig").createModule(b, target, optimize);
+    project.addImport("autocode_syntax", syntax);
     const highlight_span = b.createModule(.{
         .root_source_file = b.path("app/autocode/syntax/span.zig"),
         .target = target,
@@ -143,6 +144,7 @@ pub fn addWorkbench(
             .{ .name = "zigui_model_services_view", .module = model_services_view },
             .{ .name = "zigui_package_install_view", .module = package_install_view },
             .{ .name = "autocode_terminal_contract", .module = terminal_contract },
+            .{ .name = "autocode_syntax", .module = syntax },
         },
     });
     const test_workbench = b.step(
@@ -162,6 +164,14 @@ pub fn addWorkbench(
         all.dependOn(&tests.step);
     }
     b.step("test-autocode-shell", "Test the shell without backend implementations").dependOn(&shell_tests.step);
+    const search_tests = b.step("test-autocode-search", "Test search matching, document navigation, and file finder policies");
+    search_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = syntax, .filters = &.{"search matcher"} })).step);
+    search_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = project, .filters = &.{ "workspace search", "search context", "scan policy", "workspace worker" } })).step);
+    search_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shell, .filters = &.{ "file finder", "project search waits", "document search", "search seeds", "Markdown find", "live Markdown navigation", "search excerpt" } })).step);
+    search_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = settings, .filters = &.{"Search & Files settings"} })).step);
+    const decoration_tests = b.step("test-autocode-window-decorations", "Check window decoration settings and caption controls");
+    decoration_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shell, .filters = &.{"system decoration"} })).step);
+    decoration_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = settings, .filters = &.{"window decoration preference"} })).step);
     if (target.result.os.tag != .windows) return;
     const provider_tests = b.addRunArtifact(b.addTest(.{ .root_module = provider }));
     b.step("test-model-services", "Run model service configuration and discovery tests").dependOn(&provider_tests.step);

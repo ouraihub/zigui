@@ -174,7 +174,7 @@ pub const Host = struct {
 
 fn sourcePath(app: *const Workbench) ?[]const u8 {
     const path = app.selected orelse return null;
-    if (app.shell.workspace.preview != .lines or app.shell.workspace.edit_dirty or privacy.private(app.config.general, path) or
+    if (app.shell.workspace.preview != .lines or app.shell.workspace.linked_preview or app.shell.workspace.edit_dirty or privacy.private(app.config.general, path) or
         !files.validRelative(path) or app.config.matchLanguage(path) == null) return null;
     return path;
 }

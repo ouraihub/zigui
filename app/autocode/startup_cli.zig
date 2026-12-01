@@ -14,6 +14,8 @@ pub const CaptureView = enum {
     appearance_settings,
     editor_settings,
     languages_tools_settings,
+    search_files_settings,
+    window_layout_settings,
     keymap_settings,
     extensions,
     model_services,
@@ -76,6 +78,8 @@ pub const Options = struct {
                 std.mem.eql(u8, args[i], "--capture-appearance-settings") or
                 std.mem.eql(u8, args[i], "--capture-editor-settings") or
                 std.mem.eql(u8, args[i], "--capture-languages-tools-settings") or
+                std.mem.eql(u8, args[i], "--capture-search-files-settings") or
+                std.mem.eql(u8, args[i], "--capture-window-layout-settings") or
                 std.mem.eql(u8, args[i], "--capture-keymap-settings") or
                 std.mem.eql(u8, args[i], "--capture-model-services") or
                 std.mem.eql(u8, args[i], "--capture-model-picker") or
@@ -122,6 +126,10 @@ pub const Options = struct {
                     .editor_settings
                 else if (std.mem.eql(u8, args[i], "--capture-languages-tools-settings"))
                     .languages_tools_settings
+                else if (std.mem.eql(u8, args[i], "--capture-search-files-settings"))
+                    .search_files_settings
+                else if (std.mem.eql(u8, args[i], "--capture-window-layout-settings"))
+                    .window_layout_settings
                 else if (std.mem.eql(u8, args[i], "--capture-keymap-settings"))
                     .keymap_settings
                 else if (std.mem.eql(u8, args[i], "--capture-extensions"))
@@ -187,6 +195,8 @@ test "capture flags select one view and require a path" {
         .{ "--capture-appearance-settings", .appearance_settings },
         .{ "--capture-editor-settings", .editor_settings },
         .{ "--capture-languages-tools-settings", .languages_tools_settings },
+        .{ "--capture-search-files-settings", .search_files_settings },
+        .{ "--capture-window-layout-settings", .window_layout_settings },
         .{ "--capture-keymap-settings", .keymap_settings },
         .{ "--capture-extensions", .extensions },
         .{ "--capture-model-services", .model_services },

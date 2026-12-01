@@ -86,3 +86,30 @@ test "language tools settings survive JSONC writes and change server and file ty
     defer excluded.deinit();
     try t.expect(excluded.languageServer("Zig") == null);
 }
+
+test "window decoration preference roundtrips without rewriting other settings" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "settings.json", .data = "// Keep\n{\"search_wrap\": false}\n" });
+    var native = try save(&tmp, .{ .id = .window_decorations, .value = .{ .choice = @backingInt(E.WindowDecorations.server) } });
+    defer native.deinit();
+    var loaded = try settings.Config.load(t.allocator, t.io, tmp.dir);
+    defer loaded.deinit();
+    try t.expectEqual(E.WindowDecorations.server, loaded.editor.choice(E.WindowDecorations, .window_decorations, null));
+    try t.expect(!loaded.editor.flag(.search_wrap, null));
+}
+
+test "window decoration preference preserves custom buttons and nested layout settings" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(t.io, .{
+        .sub_path = "settings.json",
+        .data = "{\"title_bar\":{\"button_layout\":\"close:minimize,maximize\"}," ++
+            "\"centered_layout\":{\"left_padding\":0.1}}",
+    });
+    var edited = try save(&tmp, .{ .id = .centered_layout_right_padding, .value = .{ .number = 0.3 } });
+    defer edited.deinit();
+    try t.expectEqualStrings("close:minimize,maximize", edited.editor.get(.title_bar_button_layout, null).?.text);
+    try t.expectEqual(@as(f32, 0.1), edited.editor.number(.centered_layout_left_padding, null));
+    try t.expectEqual(@as(f32, 0.3), edited.editor.number(.centered_layout_right_padding, null));
+}

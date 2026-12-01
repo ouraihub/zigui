@@ -1,6 +1,9 @@
 const c = @import("syntax_c");
 const Budget = @import("budget.zig").Budget;
 
+pub const Range = struct { start: usize, end: usize };
+pub const Callout = *const fn ([*c]c.pcre2_callout_block_8, ?*anyopaque) callconv(.c) c_int;
+
 pub const Code = *c.pcre2_code_8;
 pub const CompileError = error{ OutOfMemory, InvalidRegex, RegexLimit };
 pub const MatchError = error{ OutOfMemory, RegexLimit, RegexMatchFailed, Timeout };
@@ -9,6 +12,10 @@ pub const Compiler = struct {
     context: ?*c.pcre2_compile_context_8 = null,
 
     pub fn compile(self: *Compiler, pattern: []const u8) CompileError!Code {
+        return self.compileFlags(pattern, c.PCRE2_UCP | c.PCRE2_NEVER_BACKSLASH_C);
+    }
+
+    pub fn compileFlags(self: *Compiler, pattern: []const u8, flags: u32) CompileError!Code {
         const max_length = 4096;
         if (pattern.len > max_length) return error.RegexLimit;
         const ctx = self.context orelse blk: {
@@ -21,8 +28,8 @@ pub const Compiler = struct {
         };
         var code: c_int = undefined;
         var offset: usize = undefined;
-        const flags = c.PCRE2_UTF | c.PCRE2_UCP | c.PCRE2_NEVER_BACKSLASH_C | c.PCRE2_AUTO_CALLOUT;
-        return c.pcre2_compile_8(pattern.ptr, pattern.len, flags, &code, &offset, ctx) orelse
+        const opts = c.PCRE2_UTF | c.PCRE2_AUTO_CALLOUT | flags;
+        return c.pcre2_compile_8(pattern.ptr, pattern.len, opts, &code, &offset, ctx) orelse
             switch (code) {
                 c.PCRE2_ERROR_HEAP_FAILED => error.OutOfMemory,
                 c.PCRE2_ERROR_PARENTHESES_NEST_TOO_DEEP,
@@ -50,15 +57,24 @@ pub const Matcher = struct {
     data: *c.pcre2_match_data_8,
 
     pub fn init(budget: *Budget) error{OutOfMemory}!Matcher {
+        return initWithCallout(callout, budget);
+    }
+
+    pub fn initWithCallout(hook: Callout, payload: ?*anyopaque) error{OutOfMemory}!Matcher {
         const ctx = c.pcre2_match_context_create_8(null) orelse return error.OutOfMemory;
         errdefer c.pcre2_match_context_free_8(ctx);
-        // Only the existence of a hit matters, so a single ovector slot is enough.
+        // The full match range occupies the first ovector slot; captures aren't needed.
         const data = c.pcre2_match_data_create_8(1, null) orelse return error.OutOfMemory;
         _ = c.pcre2_set_match_limit_8(ctx, 50_000);
         _ = c.pcre2_set_depth_limit_8(ctx, 256);
         _ = c.pcre2_set_heap_limit_8(ctx, 1024); // KiB
-        _ = c.pcre2_set_callout_8(ctx, callout, budget);
-        return .{ .context = ctx, .data = data };
+        const result: Matcher = .{ .context = ctx, .data = data };
+        result.setCallout(hook, payload);
+        return result;
+    }
+
+    pub fn setCallout(self: Matcher, hook: Callout, payload: ?*anyopaque) void {
+        _ = c.pcre2_set_callout_8(self.context, hook, payload);
     }
 
     pub fn deinit(self: Matcher) void {
@@ -68,18 +84,25 @@ pub const Matcher = struct {
 
     /// The caller has already validated the UTF-8 subject and both slice boundaries.
     pub fn matches(self: Matcher, code: Code, subject: []const u8) MatchError!bool {
+        return (try self.find(code, subject, 0)) != null;
+    }
+
+    pub fn find(self: Matcher, code: Code, subject: []const u8, start: usize) MatchError!?Range {
         const rc = c.pcre2_match_8(
             code,
             subject.ptr,
             subject.len,
-            0,
+            start,
             c.PCRE2_NO_JIT | c.PCRE2_NO_UTF_CHECK,
             self.data,
             self.context,
         );
-        if (rc >= 0) return true;
+        if (rc >= 0) {
+            const match = c.pcre2_get_ovector_pointer_8(self.data);
+            return .{ .start = match[0], .end = match[1] };
+        }
         return switch (rc) {
-            c.PCRE2_ERROR_NOMATCH => false,
+            c.PCRE2_ERROR_NOMATCH => null,
             c.PCRE2_ERROR_NOMEMORY => error.OutOfMemory,
             c.PCRE2_ERROR_MATCHLIMIT, c.PCRE2_ERROR_DEPTHLIMIT, c.PCRE2_ERROR_HEAPLIMIT => error.RegexLimit,
             c.PCRE2_ERROR_CALLOUT => error.Timeout,

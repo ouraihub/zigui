@@ -103,7 +103,7 @@ fn projectView(app: *Workbench) void {
     space.masked = protected(app, path);
     space.edit_private = private(app.config.general, path);
     space.language_name = if (app.config.matchLanguage(path)) |entry| entry.definition.name else null;
-    space.edit_enabled = trust.executionAllowed(app) and files.validRelative(path) and app.workspace_path != null and !space.masked;
+    space.edit_enabled = trust.executionAllowed(app) and files.validRelative(path) and app.workspace_path != null and !space.masked and !space.linked_preview;
     space.edit_read_only = !space.edit_enabled;
     if (state.find(path)) |i| {
         const buffer = &state.buffers.items[i];
@@ -141,7 +141,7 @@ fn openSource(app: *Workbench) !void {
     const space = &app.shell.workspace;
     const path = app.selected orelse return;
     const root = app.workspace_path orelse return;
-    if (space.preview != .lines or !sourceView(app) or protected(app, path) or
+    if (space.preview != .lines or space.linked_preview or !sourceView(app) or protected(app, path) or
         !files.validRelative(path) or !trust.executionAllowed(app)) return;
     const bytes = app.bytes orelse return;
     state.open_attempted = true;
@@ -314,6 +314,12 @@ pub fn selected(app: *Workbench) void {
     space.edit_note = null;
     projectView(app);
     session.remember(app);
+}
+
+pub fn hasUnsavedSelection(app: *const Workbench) bool {
+    const i = app.editor.find(app.selected orelse return false) orelse return false;
+    const buffer = &app.editor.buffers.items[i];
+    return buffer.dirty or buffer.value.revision != buffer.revision;
 }
 
 /// A recoverable draft can be left behind; private, memory-only or failed

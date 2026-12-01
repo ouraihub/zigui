@@ -5,6 +5,8 @@ const i18n = @import("autocode_i18n");
 const settings = @import("autocode_settings_contract");
 const Shortcut = settings.Shortcut;
 
+const Shell = @import("root.zig").Shell;
+const workbench_title = @import("workbench_title.zig");
 const catalog = @import("menu_catalog.zig");
 pub const Command = catalog.Command;
 pub const Commands = std.EnumSet(Command);
@@ -142,54 +144,54 @@ pub const Menu = struct {
     pub fn draw(
         self: *Menu,
         c: *ui.Context,
-        locale: i18n.Locale,
-        title: []const u8,
+        s: *Shell,
         height: f32,
         sidebar_open: bool,
         terminal_open: bool,
         enabled_commands: Commands,
         blocked: bool,
+        layout: ui.TitleBarButtonLayout,
     ) ?Command {
         const was_open = self.open;
         const moved = self.pointer.x != c.input.pointer.x or self.pointer.y != c.input.pointer.y;
         self.pointer = c.input.pointer;
         const keys = c.input.preedit == null;
+        const locale = s.locale;
+        const show_menus = s.workspace.editor_settings.flag(.title_bar_show_menus, null);
         const th = c.theme;
         const m = th.controls;
         const font = th.font_size * 0.8125;
         var select_first = false;
         var x: f32 = 0;
         {
-            const caption = ui.beginTitleBar(c, height);
+            const caption = if (s.native_caption) ui.beginMenuBar(c, height) else ui.beginTitleBarWithLayout(c, height, layout);
             defer caption.end();
-            const leading = ui.div(c).row().wFull().hFull().itemsCenter().clip();
+            const leading = ui.div(c).row().w(caption.contentWidth()).hFull().itemsCenter().clip();
             defer leading.end();
-            if (!self.open) {
-                const side = @min(caption.contentWidth(), height);
+            const start = caption.contentStart();
+            x = start;
+            const keyboard_open = !self.open and !blocked and keys and c.keyboard_target == 0 and c.input.keyPressed(.f10, .{});
+            if (!was_open and !((c.input.pressed or c.input.released) and self.inCaption(height))) self.closed_focus = c.focus;
+            if (keyboard_open) {
+                self.open = true;
+                self.group = .app;
+                select_first = true;
+            }
+            if (!show_menus and !self.open) {
                 const trigger = ui.iconButton(c, "app-menu-trigger", locale.text(.application_menu), .menu, .{
-                    .size = side,
+                    .size = @min(caption.contentWidth(), height),
                     .disabled = blocked,
                 });
-                const trigger_id = trigger.id;
-                // Pointer-down focuses the trigger before the click is delivered on release.
-                if (!(c.input.pressed and c.focus == trigger_id) and
-                    !(c.input.released and c.focus == trigger_id)) self.closed_focus = c.focus;
-                const keyboard_open = !blocked and keys and c.keyboard_target == 0 and
-                    c.input.keyPressed(.f10, .{});
-                if (trigger.clicked or keyboard_open) {
+                if (trigger.clicked) {
                     if (c.input.released) c.focus = self.closed_focus;
                     self.open = true;
                     self.group = .app;
                     select_first = true;
-                    c.changed = true;
                 }
-                const label = ui.div(c).row().wFull().px(m.inset).itemsCenter().clip();
-                defer label.end();
-                ui.text(c, title, .{ .size = font, .truncate = true });
             } else {
                 const before = self.group;
-                if (keys and c.input.keyPressed(.left, .{})) self.moveGroup(false);
-                if (keys and c.input.keyPressed(.right, .{})) self.moveGroup(true);
+                if (was_open and keys and c.input.keyPressed(.left, .{})) self.moveGroup(false);
+                if (was_open and keys and c.input.keyPressed(.right, .{})) self.moveGroup(true);
                 var widths: [groups.len]f32 = undefined;
                 var total: f32 = 0;
                 for (groups, &widths) |group, *width| {
@@ -197,26 +199,41 @@ pub const Menu = struct {
                     total += width.*;
                 }
                 const scale = @min(1, caption.contentWidth() / total);
-                var offset: f32 = 0;
+                var offset = start;
                 for (groups, widths) |group, width| {
                     const w = width * scale;
                     c.key(@tagName(group));
-                    const box = ui.div(c).size(w, height).center().clip();
+                    const box = ui.div(c).size(w, height).shrink(0).center().clip();
                     defer box.end();
-                    const it = box.interact(.{ .name = group.title(locale), .focusable = false });
-                    c.node(box.index).semantic = .{ .button = .{ .selected = group == self.group } };
-                    if (it.clicked or (moved and it.hovered)) self.group = group;
-                    if (group == self.group) {
+                    const title = group.title(locale);
+                    const it = box.interact(.{ .name = title, .focusable = !blocked and !was_open });
+                    if (!blocked and (it.clicked or (was_open and moved and it.hovered))) {
+                        if (!self.open) {
+                            if (c.input.released) c.focus = self.closed_focus;
+                            self.open = true;
+                            select_first = true;
+                        }
+                        self.group = group;
+                    }
+                    const selected = self.open and group == self.group;
+                    c.node(box.index).semantic = .{ .button = .{ .selected = selected, .disabled = blocked } };
+                    if (selected) {
                         x = offset;
                         _ = box.bg(th.tab_selected_background orelse th.surface);
+                    } else if (!blocked and (it.hovered or it.focused)) {
+                        _ = box.bg(th.surface_hover);
                     }
                     offset += w;
-                    ui.text(c, group.title(locale), .{ .size = font, .truncate = true });
+                    ui.text(c, title, .{ .size = font, .truncate = true });
                 }
-                select_first = before != self.group;
-                // Caption space outside the menu groups dismisses without invoking a row.
-                if (c.input.pressed and self.pointer.y >= 0 and self.pointer.y < height and
-                    self.pointer.x >= offset) self.open = false;
+                select_first = select_first or before != self.group;
+                // A press in the title content dismisses without activating it.
+                if (was_open and c.input.pressed and self.inCaption(height) and
+                    self.pointer.x >= offset and self.pointer.x < start + caption.contentWidth()) self.open = false;
+            }
+            if (self.open != was_open) c.changed = true;
+            if (!self.open and !was_open) {
+                if (workbench_title.drawItems(s, c, height, blocked)) |cmd| return cmd;
             }
         }
         defer if (was_open or self.open) {
@@ -323,6 +340,10 @@ pub const Menu = struct {
                 area.scrollBy(target.y + row_height - offset - visible_h);
         }
         return null;
+    }
+
+    fn inCaption(self: *const Menu, height: f32) bool {
+        return self.pointer.y >= 0 and self.pointer.y < height;
     }
 
     fn moveGroup(self: *Menu, forward: bool) void {

@@ -39,6 +39,7 @@ pub const Icon = enum {
     bolt,
     undo,
     ibeam,
+    pin,
 };
 
 /// Draws a vector icon at the theme size. Pass null for a decorative icon.
@@ -48,7 +49,10 @@ pub fn icon(c: *Context, kind: Icon, name: ?[]const u8) void {
 
 /// Draws an icon with the caller's semantic foreground.
 pub fn iconColor(c: *Context, kind: Icon, name: ?[]const u8, ink: types.Color) void {
-    const size = c.theme.controls.icon_size;
+    iconColorSized(c, kind, name, ink, c.theme.controls.icon_size);
+}
+
+pub fn iconColorSized(c: *Context, kind: Icon, name: ?[]const u8, ink: types.Color, size: f32) void {
     const box = c.open(.{ .width = .{ .px = size }, .height = .{ .px = size } });
     defer c.end();
     if (name) |label| {
@@ -58,6 +62,18 @@ pub fn iconColor(c: *Context, kind: Icon, name: ?[]const u8, ink: types.Color) v
     const cv = drawing.canvas(c, .{ .width = .{ .px = size }, .height = .{ .px = size } });
     const stroke: drawing.Stroke = .{ .width = c.theme.controls.focus_width, .color = ink };
     switch (kind) {
+        .pin => {
+            cv.polyline(&.{
+                .{ .x = size * 0.30, .y = size * 0.2 },
+                .{ .x = size * 0.70, .y = size * 0.2 },
+                .{ .x = size * 0.63, .y = size * 0.43 },
+                .{ .x = size * 0.75, .y = size * 0.62 },
+                .{ .x = size * 0.25, .y = size * 0.62 },
+                .{ .x = size * 0.37, .y = size * 0.43 },
+                .{ .x = size * 0.30, .y = size * 0.2 },
+            }, stroke);
+            cv.line(.{ .x = size * 0.5, .y = size * 0.62 }, .{ .x = size * 0.5, .y = size * 0.88 }, stroke);
+        },
         .ibeam => {
             cv.line(.{ .x = size * 0.5, .y = size * 0.2 }, .{ .x = size * 0.5, .y = size * 0.8 }, stroke);
             for ([_]f32{ 0.2, 0.8 }) |y|

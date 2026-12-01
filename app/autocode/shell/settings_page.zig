@@ -10,6 +10,7 @@ const keymap_view = @import("settings_keymap.zig");
 const appearance_view = @import("settings_appearance.zig");
 const editor_view = @import("settings_editor.zig");
 const languages_tools_view = @import("settings_language_tools.zig");
+const search_files_view = @import("settings_search_files.zig");
 const ThemeChoice = settings.ThemeChoice;
 pub const ModelServices = @import("zigui_model_services_view").Page;
 pub const CodingPartners = @import("coding_partners.zig").Page;
@@ -53,6 +54,7 @@ pub const Page = struct {
     detached: bool = false,
     /// The native host renders this page in its own window, never in the workbench frame.
     native: bool = false,
+    native_caption: bool = false,
     density: Density = .standard,
     requested: ?Change = null,
     /// Installed icon theme metadata and the confirmed choice, borrowed from config.
@@ -210,10 +212,14 @@ pub const Page = struct {
     }
 
     pub fn drawWindow(self: *Page, c: *ui.Context, locale: i18n.Locale, _: ThemeChoice, theme_name: []const u8) void {
-        const title_h = 26;
-        ui.titleBarSized(c, "", title_h);
-        ui.divider(c);
-        self.drawContent(c, locale, theme_name, null, .{ .w = c.size.w, .h = @max(0, c.size.h - title_h - c.theme.controls.stroke) });
+        const title_h: f32 = 26;
+        var content_height = c.size.h;
+        if (!self.native_caption) {
+            ui.titleBarSized(c, "", title_h);
+            ui.divider(c);
+            content_height -= title_h + c.theme.controls.stroke;
+        }
+        self.drawContent(c, locale, theme_name, null, .{ .w = c.size.w, .h = @max(0, content_height) });
     }
 
     fn drawContent(self: *Page, c: *ui.Context, locale: i18n.Locale, theme_name: []const u8, fallback: ?ui.Id, tree_size: ?ui.Size) void {
@@ -254,6 +260,8 @@ pub const Page = struct {
             .keymap, .keybindings, .base_keymap => keymap_view.draw(self, c, locale, page, entry, pane_width),
             .editor => editor_view.draw(self, c, locale, page, entry, pane_width),
             .languages_tools => languages_tools_view.draw(self, c, locale, page, entry, pane_width),
+            .search_files => search_files_view.draw(self, c, locale, page, entry, pane_width),
+            .window_layout => @import("settings_window_layout.zig").draw(self, c, locale, page, entry, pane_width),
             .terminal, .terminal_environment, .terminal_font, .terminal_display, .terminal_behavior, .terminal_layout, .terminal_advanced, .terminal_toolbar, .terminal_scrollbar => terminal_view.drawTerminal(self, c, locale, page, entry, pane_width),
             .agent_chat => self.drawAgentSettings(c, locale, page, entry),
             .unavailable => drawUnavailable(c, locale, page, entry),

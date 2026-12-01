@@ -26,6 +26,8 @@ pub const Results = struct {
     references: bool,
     rows: []const Row,
     open: bool = true,
+    active: bool = true,
+    preview: bool = false,
     picked: ?usize = null,
     selected: usize = 0,
     last_click: ?usize = null,
@@ -38,12 +40,13 @@ pub const Results = struct {
             defer popup.end();
             popup.setName(self.title(locale));
             self.draw(c, locale, prefs, @min(365, c.size.h) - 3 * c.theme.controls.gap, popup);
-        } else if (self.open) {
+        } else if (self.open and self.active) {
             self.draw(c, locale, prefs, height, null);
         }
     }
 
-    fn title(self: Results, locale: Locale) []const u8 {
+    /// A short label shared by the result tab and result pane.
+    pub fn title(self: Results, locale: Locale) []const u8 {
         return if (self.references) local(locale, "References", "引用") else local(locale, "Definitions", "定义");
     }
 

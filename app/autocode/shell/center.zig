@@ -3,6 +3,11 @@ const std = @import("std");
 const ui = @import("zigui_ui");
 const shell = @import("root.zig");
 const Message = @import("autocode_i18n").Message;
+const docs = @import("document_tabs.zig");
+const tab_strip = @import("document_tab_strip.zig");
+const pane_layout = @import("pane_layout.zig");
+
+pub const PreviewSource = docs.Source;
 
 pub const Tab = enum { overview, workspace, chat, extensions };
 const Target = union(Tab) {
@@ -57,11 +62,62 @@ pub const Center = struct {
     split: ?struct { moved: Tab, direction: Direction } = null,
     zoomed: bool = false,
     split_menu: bool = false,
+    tabs: docs.Tabs = .{},
 
     /// Releases path snapshots kept for navigation. Use the frame's long-lived allocator.
     pub fn deinit(self: *Center, gpa: std.mem.Allocator) void {
         for (self.entries[0..self.count]) |target| target.deinit(gpa);
+        self.tabs.deinit(gpa);
         self.* = .{};
+    }
+
+    pub fn openDocument(self: *Center, app: *const shell.Shell, gpa: std.mem.Allocator, path: []const u8, source: PreviewSource) void {
+        const space = &app.workspace;
+        self.tabs.open(gpa, &space.editor_settings, path, space.selection, source, space.drafts) catch {};
+    }
+
+    pub fn setGitStatus(self: *Center, path: ?[]const u8, status: ?docs.GitStatus) void {
+        if (self.tabs.find(path orelse return)) |i| self.tabs.list.items[i].git = status;
+    }
+
+    /// Returns true if the selection was handled, including refusing to close a draft.
+    pub fn closeDocument(self: *Center, app: *shell.Shell, c: *ui.Context) bool {
+        if (app.workspace.definition_results) |*results| {
+            if (results.mode == .multi_buffer and results.open and results.active) {
+                results.open = false;
+                app.focus_request = .center;
+                return true;
+            }
+        }
+        const path = app.workspace.selection orelse return false;
+        if (app.workspace.edit_dirty or docs.isDraft(path, app.workspace.drafts)) return true;
+        const i = self.tabs.find(path) orelse return false;
+        self.removeDocument(app, c.gpa, i, true);
+        return true;
+    }
+
+    pub fn closeDeleted(self: *Center, app: *shell.Shell, gpa: std.mem.Allocator) void {
+        const i = self.tabs.find(app.workspace.selection orelse return) orelse {
+            app.hideWorkspace();
+            return;
+        };
+        self.removeDocument(app, gpa, i, true);
+    }
+
+    pub fn removeDocument(self: *Center, app: *shell.Shell, gpa: std.mem.Allocator, i: usize, selected: bool) void {
+        // A queued activation may borrow this tab's owned path.
+        if (app.workspace.open_request) |path| {
+            if (path.ptr == self.tabs.list.items[i].path.ptr) app.workspace.open_request = null;
+        }
+        if (selected) {
+            const policy = app.workspace.editor_settings.choice(docs.ClosePolicy, .tabs_activate_on_close, null);
+            if (app.workspace.open_request == null) {
+                if (self.tabs.replacement(i, policy)) |path| {
+                    stageTab(app, path, .tab);
+                } else app.hideWorkspace();
+            }
+        }
+        self.tabs.remove(gpa, i);
     }
 
     fn record(self: *Center, gpa: std.mem.Allocator, target: Target) std.mem.Allocator.Error!void {
@@ -124,6 +180,7 @@ pub const Center = struct {
                         !std.mem.eql(u8, app.workspace.selection.?, p))
                     {
                         app.workspace.open_request = p;
+                        app.workspace.open_source = .tab;
                         app.workspace.preview = .loading;
                     }
                 } else {
@@ -134,6 +191,12 @@ pub const Center = struct {
         }
     }
 };
+
+pub fn stageTab(app: *shell.Shell, path: []const u8, source: PreviewSource) void {
+    app.workspace.open_request = path;
+    app.workspace.open_source = source;
+    app.preview_position = null;
+}
 
 /// Draws the central strip and one or two real content panes; returns its focus target.
 pub fn draw(app: *shell.Shell, c: *ui.Context, extent: ui.Size) ?ui.Id {
@@ -147,19 +210,26 @@ pub fn draw(app: *shell.Shell, c: *ui.Context, extent: ui.Size) ?ui.Id {
     defer center.end();
     const companion: Tab = if (app.conversation != null) .chat else .overview;
     const horizontal = extent.w >= 2 * pane_min_width + m.inset;
-    const vertical = extent.h >= tabs_height + 2 * pane_min_height + m.inset;
-    const tabs_id = blk: {
+    const prefs = &app.workspace.editor_settings;
+    if (!prefs.flag(.preview_tabs_enabled, null)) {
+        for (state.tabs.list.items) |*item| item.preview = false;
+    }
+    if (app.workspace.open_request == null)
+        state.tabs.trim(c.gpa, prefs, app.workspace.selection, app.workspace.drafts);
+    const show_tabs = prefs.flag(.tab_bar_show, null);
+    const show_buttons = prefs.flag(.tab_bar_show_tab_bar_buttons, null);
+    const pinned_row = show_tabs and state.tabs.pinned != 0 and prefs.flag(.tab_bar_show_pinned_tabs_in_separate_row, null);
+    const chrome_height: f32 = if (!show_tabs) 0 else tabs_height * (if (pinned_row) @as(f32, 2) else 1) + m.stroke;
+    const vertical = extent.h >= chrome_height + 2 * pane_min_height + m.inset;
+    const tabs_id = if (show_tabs) blk: {
+        if (pinned_row) tab_strip.pinned(app, c, tabs_height);
         c.key("central-tabs");
         const tabs = ui.div(c).row().wFull().h(tabs_height).shrink(0).px(m.inset)
             .gap(m.inset).itemsCenter().bg(th.title_background orelse th.surface).clip();
         defer tabs.end();
-        const back = state.canStep(false);
-        const forward = state.canStep(true);
-        if (icon(c, "go-back", locale.text(.go_back), .chevron_left, !back)) {
-            state.step(app, false);
-        }
-        if (icon(c, "go-forward", locale.text(.go_forward), .chevron_right, !forward)) {
-            state.step(app, true);
+        if (prefs.flag(.tab_bar_show_nav_history_buttons, null)) {
+            if (icon(c, "go-back", locale.text(.go_back), .chevron_left, !state.canStep(false))) state.step(app, false);
+            if (icon(c, "go-forward", locale.text(.go_forward), .chevron_right, !state.canStep(true))) state.step(app, true);
         }
         {
             const items = ui.div(c).row().wFull().hFull().gap(m.inset).itemsCenter().scrollX();
@@ -168,37 +238,17 @@ pub fn draw(app: *shell.Shell, c: *ui.Context, extent: ui.Size) ?ui.Id {
             if (ui.tabButton(c, "companion", name, app.active_tab == companion).clicked) {
                 app.active_tab = companion;
             }
-            if (app.conversation) |chat| {
+            if (show_buttons) if (app.conversation) |chat| {
                 if (chat.newMenu(c, locale, false)) {
                     app.active_tab = .chat;
                     app.focus_request = .center;
                 }
-            }
-            if (app.workspace_open) {
-                if (app.workspace.selection) |path| {
-                    const name_only = std.Io.Dir.path.basename(path);
-                    // Opening another file after this frame may release the selected path.
-                    const label = c.alloc().dupe(u8, name_only) catch @panic("file tab label");
-                    const tab = ui.workbench_controls.tabContent(
-                        c,
-                        "workspace",
-                        label,
-                        app.active_tab == .workspace,
-                    );
-                    defer tab.box.end();
-                    app.workspace.icons.file(c, label);
-                    ui.text(c, label, .{ .truncate = true });
-                    if (app.workspace.edit_dirty) {
-                        const dot = ui.canvas(c, .{ .width = .{ .px = 8 }, .height = .{ .px = 8 } });
-                        dot.circle(.{ .x = 4, .y = 4 }, 2.5, th.muted);
-                    }
-                    if (tab.response.clicked) app.active_tab = .workspace;
-                } else if (ui.tabButton(c, "workspace", locale.text(.workspace), app.active_tab == .workspace).clicked) {
-                    app.active_tab = .workspace;
-                }
-                if (!app.general.accessible_mode and icon(c, "close-workspace", locale.text(.close_tab), .close, false))
-                    app.hideWorkspace();
-            } else if (app.conversation == null) {
+            };
+            tab_strip.draw(app, c, if (pinned_row) state.tabs.pinned else 0, state.tabs.list.items.len);
+            tab_strip.resultsTab(app, c);
+            if (app.workspace_open and state.tabs.list.items.len == 0) {
+                if (tab_strip.fallback(app, c)) app.hideWorkspace();
+            } else if (show_buttons and app.conversation == null and !app.workspace_open) {
                 if (icon(c, "open-workspace", locale.text(.open_tab), .plus, false)) app.revealWorkspace();
             }
             if (app.extensions_open) {
@@ -211,17 +261,18 @@ pub fn draw(app: *shell.Shell, c: *ui.Context, extent: ui.Size) ?ui.Id {
         }
         if (app.general.accessible_mode) {
             // The scrollable tab strip can hide these even when its tab is still open.
-            if (app.workspace_open and icon(c, "close-workspace", locale.text(.close_tab), .close, false))
-                app.hideWorkspace();
+            if (app.workspace_open and icon(c, "close-workspace-accessible", locale.text(.close_tab), .close, false)) {
+                if (!state.closeDocument(app, c)) app.hideWorkspace();
+            }
             if (app.extensions_open and icon(c, "close-extensions", locale.text(.ext_close_tab), .close, false))
                 app.hideExtensions();
         }
-        if (state.split != null) {
+        if (show_buttons and state.split != null) {
             if (icon(c, "join-panes", locale.text(.join_panes), .merge_panes, false)) {
                 state.split = null;
                 app.focus_request = .center;
             }
-        } else {
+        } else if (show_buttons) {
             // Moving a tab needs a second real item; no blank pane or cloned composer.
             const enabled = app.workspace_open and app.workspace.selection != null and
                 (app.active_tab == companion or app.active_tab == .workspace) and !state.zoomed and !app.settingsOpen() and
@@ -230,18 +281,18 @@ pub fn draw(app: *shell.Shell, c: *ui.Context, extent: ui.Size) ?ui.Id {
         }
         const zoom_label: Message = if (state.zoomed) .restore_panes else .zoom_pane;
         const zoom_icon: ui.Icon = if (state.zoomed) .shrink_pane else .expand_pane;
-        if (icon(c, "zoom-pane", locale.text(zoom_label), zoom_icon, false)) {
+        if (show_buttons and icon(c, "zoom-pane", locale.text(zoom_label), zoom_icon, false)) {
             state.zoomed = !state.zoomed;
             app.focus_request = .center;
         }
         break :blk tabs.id();
-    };
-    ui.divider(c);
+    } else 0;
+    if (show_tabs) ui.divider(c) else state.split_menu = false;
     // The container and each tab keep the same IDs across split, join, and zoom.
     c.key("pane-content");
     const body = ui.div(c).wFull().h(0).grow(1).gap(m.inset).bg(th.border).clip();
     defer body.end();
-    const pane_height = @max(0, extent.h - tabs_height - m.stroke);
+    const pane_height = @max(0, extent.h - chrome_height);
     if (state.split) |split| {
         const across = split.direction == .left or split.direction == .right;
         if (!state.zoomed and (if (across) horizontal else vertical)) {
@@ -274,10 +325,27 @@ fn splitButton(app: *shell.Shell, c: *ui.Context, enabled: bool, h: bool, v: boo
     });
     if (trigger.clicked) state.split_menu = true;
     if (!enabled) state.split_menu = false;
-    const size: ui.Size = .{ .w = 174, .h = 4 * 28 + 2 * m.gap };
+    const size: ui.Size = .{ .w = 220, .h = 6 * 28 + 2 * m.gap };
     const popup = ui.menu(c, "split-directions", &state.split_menu, trigger.id, size) orelse return;
     defer popup.end();
     _ = popup.panel.gap(0).scrollY();
+    const prefs = &app.workspace.editor_settings;
+    const locale = app.locale;
+    const tr = @import("settings_content.zig").localized;
+    const defaults = [_]struct { label: []const u8, direction: Direction, allowed: bool }{
+        .{ .label = tr(locale, "Split vertically", "垂直拆分"), .allowed = h, .direction = if (prefs.choice(enum { left, right }, .pane_split_direction_vertical, null) == .left) .left else .right },
+        .{ .label = tr(locale, "Split horizontally", "水平拆分"), .allowed = v, .direction = if (prefs.choice(enum { up, down }, .pane_split_direction_horizontal, null) == .up) .up else .down },
+    };
+    for (defaults, 0..) |option, i| {
+        c.keyInt(i);
+        const row = ui.div(c).wFull().h(28);
+        defer row.end();
+        if (ui.button(c, option.label, .{ .variant = .ghost, .disabled = !option.allowed }).clicked) {
+            state.split = .{ .moved = app.active_tab, .direction = option.direction };
+            app.focus_request = .center;
+            popup.dismiss();
+        }
+    }
     for ([_]Direction{ .left, .right, .up, .down }) |direction| {
         const allowed = if (direction == .left or direction == .right) h else v;
         c.key(@tagName(direction));
@@ -356,12 +424,14 @@ fn pane(app: *shell.Shell, c: *ui.Context, tab: Tab, across: bool, split: bool, 
             }
         }
     }
+    pane_layout.hover(app, c, body.id());
     if (split and app.focus_request == null and !app.menu.open and !app.center.split_menu and
         c.focusWithin(body.id()) and app.active_tab != tab)
     {
         app.active_tab = tab;
         c.changed = true;
     }
+    pane_layout.decorate(c, body, &app.workspace.editor_settings, !split or app.active_tab == tab);
     if (tab == .workspace and !split and !app.workspace.edit_enabled and app.workspace.edit == null) return null;
     return c.preferredFocusWithin(body.id());
 }

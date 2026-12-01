@@ -235,7 +235,9 @@ fn open(app: *Workbench, kind: Kind, location: []const u8) !void {
     close(app);
     app.workspace_path = owned;
     app.worker = worker;
+    @import("workspace_scan_host.zig").configure(app, worker);
     app.shell.project_name = path.basename(owned);
+    app.shell.absolute_root = owned;
     app.shell.workspace.status = .loading;
     app.shell.showProjectSidebar();
     trust.opened(app, dir);
@@ -277,6 +279,9 @@ pub fn close(app: *Workbench) void {
         app.allocator.destroy(worker);
     }
     app.worker = null;
+    @import("workspace_scan_host.zig").clearFinder(app);
+    app.finder_requested = false;
+    app.file_views.clear(app.allocator);
     app.shell.navigation.deinit();
     app.shell.document_nav.open = false;
     app.shell.center.deinit(app.allocator);
@@ -292,6 +297,8 @@ pub fn close(app: *Workbench) void {
     app.shell.preview_position = null;
     app.shell.path_notice = null;
     app.shell.project_name = null;
+    app.shell.absolute_root = null;
+    app.shell.git_branch = null;
     if (app.workspace_path) |value| app.allocator.free(value);
     app.workspace_path = null;
     app.shell.open_failed = false;
@@ -315,6 +322,8 @@ test "file selection reuses a project; switching and canceling do not mix previe
     defer tmp.cleanup();
     try tmp.dir.createDirPath(io, "first/src");
     try tmp.dir.createDirPath(io, "second");
+    try tmp.dir.createDirPath(io, "first/.git");
+    try tmp.dir.createDirPath(io, "second/.git");
     try tmp.dir.writeFile(io, .{ .sub_path = "first/src/甲.txt", .data = "first preview" });
     try tmp.dir.writeFile(io, .{ .sub_path = "second/乙.txt", .data = "second preview" });
     var root_storage: [std.Io.Dir.max_path_bytes]u8 = undefined;

@@ -130,12 +130,13 @@ pub fn open(self: *Workbench, visible: bool, size: ?ui.Size) !void {
     const window = try self.allocator.create(ui.platform.Window);
     errdefer self.allocator.destroy(window);
     page.detached = true;
+    page.native_caption = !self.window.frameless;
     errdefer page.detached = false;
     try window.init(self.allocator, self.window.ctx.text, ui.View.init(self, drawSettingsWindow), .{
         .title = "Autocode — Settings",
         .size = size orelse .{ .w = 900, .h = 743 },
         .visible = visible,
-        .frameless = true,
+        .frameless = !page.native_caption,
         .owner = self.window,
         .center_on_owner = visible, // Offscreen captures keep their requested dimensions.
         .gpu = if (visible) .auto else null,
@@ -373,7 +374,7 @@ fn applyAppearanceJson(self: *Workbench, reload: bool) void {
     const page = &self.shell.preferences;
     const failed = if (applyTerminalSettingsChecked(self, if (reload) .reload_terminal_json else .edit_settings_json)) false else |_| true;
     switch (page.section) {
-        .editor, .languages_tools => page.editor_save_failed = failed,
+        .editor, .languages_tools, .search_files, .window_layout => page.editor_save_failed = failed,
         else => page.appearance_save_failed = failed,
     }
 }

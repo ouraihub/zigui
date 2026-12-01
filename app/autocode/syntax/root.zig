@@ -7,6 +7,7 @@ const Budget = @import("budget.zig").Budget;
 const Allocator = std.mem.Allocator;
 
 pub const Grammar = enum { zig };
+pub const search = @import("search.zig");
 pub const Span = spans.Span;
 pub const Error = predicates.CompileError || predicates.MatchError || error{
     QueryTooLarge,
@@ -248,4 +249,5 @@ test "oversized regex is a typed compile failure" {
 
 test {
     _ = spans;
+    _ = search;
 }

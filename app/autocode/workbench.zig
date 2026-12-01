@@ -23,6 +23,8 @@ const managed = @import("agents/managed.zig");
 const engines = @import("agents/engine_manager.zig");
 const trust = @import("workspace_trust.zig");
 const editor = @import("workspace_editor.zig");
+const file_view = @import("file_view_state.zig");
+const file_scan = @import("workspace_scan_host.zig");
 const definitions = @import("workspace_definition.zig");
 const definition_position = @import("definition_position.zig");
 const update_check = @import("autocode_update");
@@ -66,10 +68,14 @@ pub const Workbench = struct {
     generation: base.Generation = .{},
     search_generation: base.Generation = .{},
     snapshot: ?project.Snapshot = null,
+    finder_snapshot: ?project.Snapshot = null,
+    finder_requested: bool = false,
+    file_views: file_view.History = .{},
     selected: ?[]u8 = null,
     bytes: ?[]u8 = null,
     lines: ?[][]const u8 = null,
     git_marks: ?[]@import("autocode_project").git.Mark = null,
+    git_branch: @import("autocode_project").git.Branch = .{},
     image: ?ui.Pixmap = null,
     markdown_doc: ?markdown.Document = null,
     highlights: ?[]settings.HighlightSpan = null,
@@ -164,6 +170,11 @@ pub const Workbench = struct {
         var update = worker.take();
         defer update.deinit(self.allocator);
         search_host.receive(self, &update.search, update.search_generation);
+        file_scan.receive(self, &update.finder);
+        if (update.branch) |branch| {
+            self.git_branch = branch;
+            self.shell.git_branch = self.git_branch.name();
+        }
         if (update.tree) |tree| {
             if (tree) |snapshot| {
                 if (self.snapshot) |*old| old.deinit();
@@ -180,21 +191,43 @@ pub const Workbench = struct {
             }
         }
         const space = &self.shell.workspace;
-        if (update.git) |markers| {
-            if (update.git_generation == update.generation and self.generation.isCurrent(update.generation)) {
+        defer if (update.git) |markers| {
+            if (space.selection != null and self.generation.isCurrent(update.git_generation)) {
                 if (self.git_marks) |old| self.allocator.free(old);
                 self.git_marks = markers catch null;
                 update.git = null;
-                space.git_markers = null;
+                space.git_markers = self.git_marks;
+                self.shell.center.setGitStatus(space.selection, if (self.git_marks) |marks|
+                    if (marks.len == 0) null else .modified
+                else
+                    null);
             }
-        }
+        };
         if (update.watch_failed) space.watch_failed = true;
         if (update.preview) |preview| {
             if (!self.generation.isCurrent(update.generation) or space.selection == null) return;
-            if (preview == .bytes and space.preview == .lines and self.bytes != null and
+            if (preview == .bytes and space.preview == .lines and self.bytes != null and update.preview_linked == space.linked_preview and
                 std.mem.eql(u8, preview.bytes, self.bytes.?)) return;
+            if (preview == .failure and preview.failure == error.FileNotFound and
+                space.preview != .loading and self.config.editor.flag(.close_on_file_delete, null) and !editor.hasUnsavedSelection(self))
+            {
+                self.language.deselect(&space.lsp);
+                self.definition_target = null;
+                self.preview_position = null;
+                _ = self.document_generation.next();
+                self.shell.center.closeDeleted(&self.shell, self.allocator);
+                if (self.selected) |path| self.allocator.free(path);
+                self.selected = null;
+                space.selection = null;
+                self.clearPreview();
+                space.preview = .none;
+                editor.selected(self);
+                return;
+            }
             _ = self.document_generation.next();
             self.clearPreview();
+            space.linked_preview = update.preview_linked;
+            space.crlf = preview == .bytes and std.mem.indexOf(u8, preview.bytes, "\r\n") != null;
             const position = self.preview_position;
             self.preview_position = null;
             switch (preview) {
@@ -256,7 +289,9 @@ pub const Workbench = struct {
                     };
                     editor.openSelected(self);
                     self.draft_syntax.update(self);
-                    if (position) |point| space.jumpTo(point.line, point.column);
+                    if (position) |point| {
+                        space.jumpToWithCenter(point.line, point.column, point.center);
+                    } else if (self.definition_target == null) file_view.restore(self);
                 },
             }
         }
@@ -264,6 +299,10 @@ pub const Workbench = struct {
 
     pub fn afterFrame(ptr: *anyopaque) void {
         const self: *Workbench = @ptrCast(@alignCast(ptr));
+        defer {
+            var title: [1024]u8 = undefined;
+            self.window.setTitle(self.shell.windowTitle(&title));
+        }
         if (self.retired_config) |*old| old.deinit();
         self.retired_config = null;
         settings_window.afterFrame(self);
@@ -291,6 +330,7 @@ pub const Workbench = struct {
         terminal_host.applyIntents(self);
         self.applyExtensionRequest();
         search_host.handle(self);
+        file_scan.handle(self);
         const space = &self.shell.workspace;
         if (space.open_request == null) {
             const ctx = self.languageContext();
@@ -306,13 +346,15 @@ pub const Workbench = struct {
         }
         const requested = space.open_request orelse return;
         space.open_request = null;
+        const source = space.open_source;
+        space.open_source = .direct;
         const position = self.shell.preview_position;
         self.shell.preview_position = null;
-        self.openPreview(requested, null);
+        self.openPreviewFrom(requested, null, source);
         if (space.preview == .loading) {
             self.preview_position = position;
         } else if (position) |point| {
-            if (space.preview == .lines) space.jumpTo(point.line, point.column);
+            if (space.preview == .lines) space.jumpToWithCenter(point.line, point.column, point.center);
         }
     }
 
@@ -338,7 +380,7 @@ pub const Workbench = struct {
 
     fn languageContext(self: *Workbench) lsp.Controller.Context {
         const space = &self.shell.workspace;
-        const private = space.edit_private;
+        const private = space.edit_private or space.linked_preview;
         const draft = if (!private and !space.edit_read_only) space.edit else null;
         const stamp: @TypeOf(self.language_edit) = if (draft) |edit|
             .{ .generation = space.edit_generation, .revision = edit.revision }
@@ -388,8 +430,13 @@ pub const Workbench = struct {
 
     /// Queues a workspace-relative preview on the current worker; copies the path.
     pub fn openPreview(self: *Workbench, requested: []const u8, target: ?definitions.Pending) void {
+        self.openPreviewFrom(requested, target, .direct);
+    }
+
+    pub fn openPreviewFrom(self: *Workbench, requested: []const u8, target: ?definitions.Pending, source: @import("autocode_shell").PreviewSource) void {
         const space = &self.shell.workspace;
         const worker = self.worker orelse return;
+        file_view.remember(self);
         if (target == null) {
             space.clearDefinitionResults();
             self.definition_target = null;
@@ -397,7 +444,13 @@ pub const Workbench = struct {
         if (target == null and self.config.general.reveal_if_open and space.preview == .lines and
             self.selected != null and std.mem.eql(u8, self.selected.?, requested))
         {
+            self.shell.center.openDocument(&self.shell, self.allocator, requested, source);
             if (space.lsp.status == .failed) self.language.reset(&space.lsp, self.allocator);
+            if (!self.shell.workspace_open) {
+                space.view_epoch +%= 1;
+                space.view_revision = null;
+                file_view.restore(self);
+            }
             self.shell.center.zoomed = false;
             self.shell.revealWorkspace();
             self.window.waker().wake();
@@ -412,6 +465,7 @@ pub const Workbench = struct {
             self.window.waker().wake();
             return;
         };
+        self.shell.center.openDocument(&self.shell, self.allocator, path, source);
         const generation = self.generation.next();
         self.language.deselect(&space.lsp);
         self.definition_target = target;
@@ -525,7 +579,16 @@ pub const Workbench = struct {
         } else {
             old.deinit();
         }
+        const linked = self.shell.workspace.linked_preview;
         old.* = next;
+        if (!next.editor.flag(.restore_on_file_reopen, null)) self.file_views.clear(self.allocator);
+        if (self.worker) |worker| {
+            worker.cancelSearch();
+            _ = self.search_generation.next();
+            self.shell.navigation.clearSearch();
+            file_scan.configure(self, worker);
+            if (linked) if (self.selected) |path| editor.refreshPreview(self, path);
+        }
         self.refreshHighlights();
         settings_window.settingsChanged(self);
         editor.beforeFrame(self);
@@ -564,6 +627,7 @@ pub const Workbench = struct {
     pub fn clearPreview(self: *Workbench) void {
         self.clearHighlights();
         self.shell.workspace.clearNavigation();
+        self.shell.workspace.linked_preview = false;
         if (self.git_marks) |marks| self.allocator.free(marks);
         self.git_marks = null;
         self.shell.workspace.git_markers = null;

@@ -1,7 +1,9 @@
 //! UI-thread handoff for asynchronous project search and result navigation.
+const std = @import("std");
 const project = @import("autocode_project");
 const Workbench = @import("workbench.zig").Workbench;
 const editor = @import("workspace_editor.zig");
+const navigation = @import("autocode_shell").navigation_search_options;
 
 /// Takes ownership only of a result for the current query and workspace.
 pub fn receive(
@@ -31,7 +33,11 @@ pub fn receive(
             }
             picker.search = .{ .result = visible };
             result.* = null;
-        } else |_| {
+        } else |err| {
+            if (err == error.InvalidRegex) {
+                picker.search = .invalid_regex;
+                return;
+            }
             picker.search = .failed;
             app.log.warn("app.project_search.failed", .{});
         }
@@ -44,12 +50,16 @@ pub fn handle(app: *Workbench) void {
     const worker = app.worker orelse return;
     if (picker.picked_hit) |hit| {
         picker.picked_hit = null;
-        if (editor.protected(app, hit.path)) return;
-        app.openPreview(hit.path, null);
-        if (app.shell.workspace.preview == .loading) app.preview_position = .{
-            .line = hit.line,
-            .column = 0,
-        };
+        if (!editor.protected(app, hit.path)) {
+            const space = &app.shell.workspace;
+            const center = space.editor_settings.flag(.search_center_on_match, null);
+            app.openPreviewFrom(hit.path, null, .excerpt);
+            if (space.preview == .loading) {
+                app.preview_position = .{ .line = hit.line, .column = hit.column, .center = center };
+            } else if (space.preview == .lines and std.mem.eql(u8, space.selection orelse "", hit.path)) {
+                space.jumpToWithCenter(hit.line, hit.column, center);
+            }
+        }
     }
     if (!picker.open or picker.mode != .project or
         picker.search_revision != picker.query.?.revision)
@@ -72,7 +82,11 @@ pub fn handle(app: *Workbench) void {
     const generation = app.search_generation.next();
     const prefs = &app.config.editor;
     const count: usize = @intFromFloat(prefs.number(.excerpt_context_lines, null) + prefs.number(.expand_excerpt_lines, null));
-    if (worker.search(query.text(), generation, .{ .context_lines = count })) {
+    if (worker.search(query.text(), generation, .{
+        .context_lines = count,
+        .match = navigation(prefs),
+        .include_ignored = prefs.flag(.search_include_ignored, null),
+    })) {
         picker.search = .running;
     } else |_| {
         worker.cancelSearch();

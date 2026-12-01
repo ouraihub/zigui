@@ -202,6 +202,7 @@ pub extern "user32" fn CreateWindowExW(
 pub extern "user32" fn DestroyWindow(HWND) callconv(.winapi) BOOL;
 pub extern "user32" fn DefWindowProcW(HWND, u32, WPARAM, LPARAM) callconv(.winapi) LRESULT;
 pub extern "user32" fn ShowWindow(HWND, i32) callconv(.winapi) BOOL;
+pub extern "user32" fn SetWindowTextW(HWND, [*:0]const u16) callconv(.winapi) BOOL;
 pub extern "user32" fn IsIconic(HWND) callconv(.winapi) BOOL;
 pub extern "user32" fn SetForegroundWindow(HWND) callconv(.winapi) BOOL;
 pub extern "user32" fn GetMessageW(*MSG, ?HWND, u32, u32) callconv(.winapi) BOOL;

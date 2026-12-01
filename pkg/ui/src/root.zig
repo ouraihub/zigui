@@ -39,6 +39,9 @@ pub const MemoryClipboard = intent.MemoryClipboard;
 pub const titleBar = @import("chrome.zig").titleBar;
 pub const titleBarSized = @import("chrome.zig").titleBarSized;
 pub const beginTitleBar = @import("chrome.zig").beginTitleBar;
+pub const beginTitleBarWithLayout = @import("chrome.zig").beginTitleBarWithLayout;
+pub const TitleBarButtonLayout = @import("chrome.zig").ButtonLayout;
+pub const beginMenuBar = @import("chrome.zig").beginMenuBar;
 
 test {
     _ = intent;
@@ -87,6 +90,7 @@ pub const EditBuffer = @import("edit_buffer.zig").EditBuffer;
 pub const textField = @import("text_field.zig").textField;
 pub const TextFieldOptions = @import("text_field.zig").Options;
 pub const TextFieldResponse = @import("text_field.zig").Response;
+pub const TextFieldViewState = @import("text_field.zig").ViewState;
 pub const TextFieldSubmit = @import("text_field.zig").Submit;
 pub const EditRange = @import("edit_buffer.zig").Range;
 pub const replaceCompletion = @import("text_field.zig").replaceCompletion;

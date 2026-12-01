@@ -238,10 +238,26 @@ pub fn patchEditor(arena: Allocator, source: []const u8, change: contract.editor
         else
             "\"default\"",
         .git_gutter_custom_width => try std.fmt.allocPrint(arena, "{{\"custom\": {d}}}", .{value.number}),
+        .title_bar_button_layout => switch (value) {
+            .choice => |i| switch (i) {
+                0, 1 => try std.json.Stringify.valueAlloc(arena, f.kind.choice[i].json, .{}),
+                2 => try std.json.Stringify.valueAlloc(arena, E.window_layout.default_custom_button_layout, .{}),
+                else => return error.InvalidSettings,
+            },
+            .text => |text| try std.json.Stringify.valueAlloc(arena, text, .{}),
+            else => return error.InvalidSettings,
+        },
+        .window_title_format, .window_title_separator => switch (value) {
+            .text => |text| if (change.id == .window_title_format and text.len == 0)
+                "null"
+            else
+                try std.json.Stringify.valueAlloc(arena, text, .{}),
+            else => return error.InvalidSettings,
+        },
         else => switch (value) {
             .flag => |b| if (b) "true" else "false",
             .choice => |i| try std.json.Stringify.valueAlloc(arena, f.kind.choice[i].json, .{}),
-            .number => |n| try std.fmt.allocPrint(arena, "{d}", .{n}),
+            .number => |n| if (n == 0 and (change.id == .max_tabs or change.id == .activity_bar_icon_size)) "null" else try std.fmt.allocPrint(arena, "{d}", .{n}),
             .names => |names| if (change.id == .debuggers)
                 try std.json.Stringify.valueAlloc(arena, names, .{})
             else

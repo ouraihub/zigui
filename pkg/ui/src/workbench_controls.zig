@@ -10,6 +10,7 @@ const svg_icon = @import("svg_icon.zig");
 pub const IconButtonOptions = struct {
     selected: ?bool = null,
     size: f32 = 32,
+    icon_size: ?f32 = null,
     disabled: bool = false,
     /// Draw this SVG through a caller-owned cache, with `kind` as the fallback.
     svg: ?struct { cache: *svg_icon.SvgCache, source: []const u8 } = null,
@@ -73,8 +74,8 @@ pub fn iconButton(
     }
     const ink = if (opts.disabled) th.muted else th.text;
     if (opts.svg) |asset| {
-        svg_icon.svgIcon(c, asset.cache, asset.source, kind, .{ .tint = ink });
-    } else media.iconColor(c, kind, null, ink);
+        svg_icon.svgIcon(c, asset.cache, asset.source, kind, .{ .tint = ink, .size = opts.icon_size });
+    } else media.iconColorSized(c, kind, null, ink, opts.icon_size orelse m.icon_size);
     return .{
         .id = it.id,
         .clicked = it.clicked and !opts.disabled,

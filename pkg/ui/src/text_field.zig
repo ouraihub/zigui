@@ -58,6 +58,8 @@ pub const Options = struct {
     jump_alignment: @import("containers.zig").ListReveal.Alignment = .minimum,
     /// A reveal can leave focus with another widget, e.g. a Find dialog.
     jump_focus: bool = true,
+    restore_view: ?*const ViewState = null,
+    capture_view: ?*ViewState = null,
     /// A committed UTF-8 range highlighted independently of keyboard focus.
     navigation_highlight: ?editor.Range = null,
     submit: Submit = .standard,
@@ -93,6 +95,12 @@ pub const Options = struct {
 pub const Submit = enum { standard, enter, modifier_enter };
 
 pub const CompletionKey = enum { up, down, accept, dismiss };
+
+pub const ViewState = struct {
+    selection: editor.Range = .{ .start = 0, .end = 0 },
+    scroll: types.Point = .{},
+    folds: Folds = .{},
+};
 
 pub const Response = struct {
     id: types.Id = 0,
@@ -187,6 +195,8 @@ pub fn textField(c: *Context, label: []const u8, value: *editor.EditBuffer, opts
     s.preedit_signature = signature;
     if (!focused or !multi or marked != null or c.input.ime_commit != null) s.cursors.len = 1;
     if (!focused or !c.window_active or opts.read_only or marked != null or c.input.ime_commit != null or c.input.keys().len != 0) s.drag = .none;
+    const restored = if (multiline and !opts.read_only and marked == null and c.input.ime_commit == null) opts.restore_view else null;
+    if (restored) |view| restoreView(s, value.text(), view);
     const primary = s.cursors.primary();
     const previous = primary.*;
     var reply: Response = .{ .id = hit.id, .composing = marked != null or c.input.ime_commit != null, .editable = !opts.read_only and !opts.password };
@@ -316,7 +326,7 @@ pub fn textField(c: *Context, label: []const u8, value: *editor.EditBuffer, opts
     const size: types.Size = .{ .w = width, .h = height };
     const reset = !std.meta.eql(previous, primary.*) or reply.changed or reply.composing;
     if (display_opts.scroll) |prefs| {
-        const reveal = jumped or (focused and (!s.was_focused or reply.changed or reply.composing or
+        const reveal = jumped or (restored == null and focused and (!s.was_focused or reply.changed or reply.composing or
             zoomed or
             (reset and (!c.input.pressed or prefs.click_reveal)) or
             (prefs.click_reveal and hit.hovered and c.input.pressed)));
@@ -376,6 +386,9 @@ pub fn textField(c: *Context, label: []const u8, value: *editor.EditBuffer, opts
     };
     if (multiline and hit.hovered and !reply.composing)
         reply.hover_offset = visual.pointerOffset(metrics, map, .{ .x = c.input.pointer.x - rect.x - pad - gutter, .y = c.input.pointer.y - rect.y - pad }, size, s.scroll);
+    if (multiline and !opts.password and !opts.read_only and !reply.composing) if (opts.capture_view) |view| {
+        view.* = .{ .selection = .{ .start = primary.anchor, .end = primary.caret }, .scroll = s.scroll, .folds = s.folds };
+    };
     if (c.pointer_hidden_owner == hit.id and (appearance.hide_mouse == .never or !hit.focused)) c.pointer_hidden_owner = 0;
     // Password fields take committed Unicode only and never render raw preedit.
     if (focused and !opts.password and !opts.read_only) c.reportCaret(field.index, .{
@@ -385,6 +398,18 @@ pub fn textField(c: *Context, label: []const u8, value: *editor.EditBuffer, opts
         .h = metrics.lineHeight(),
     });
     return reply;
+}
+
+fn restoreView(s: *State, text: []const u8, view: *const ViewState) void {
+    s.cursors.reset(grapheme.floor(text, @min(view.selection.start, text.len)));
+    s.cursors.primary().move(grapheme.floor(text, @min(view.selection.end, text.len)), true);
+    s.scroll = view.scroll;
+    s.folds.len = 0;
+    for (view.folds.items[0..@min(view.folds.len, view.folds.items.len)]) |fold| {
+        if (fold.start == 0 or fold.start >= fold.end or fold.end > text.len + 1 or text[fold.start - 1] != '\n') continue;
+        s.folds.items[s.folds.len] = fold;
+        s.folds.len += 1;
+    }
 }
 
 fn byteBoundary(text: []const u8, at: usize) bool {

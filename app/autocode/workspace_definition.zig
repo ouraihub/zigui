@@ -116,13 +116,18 @@ fn collectResults(app: *Workbench, generation: u64, navigation: transport.Naviga
         space.lsp.notice = .outside;
         return;
     }
-    if (rows.items.len == 1) return jump(app, rows.items[0]);
+    if (rows.items.len == 1) return jump(app, rows.items[0], .code_navigation);
+    if (mode == .multi_buffer) if (app.selected) |path| {
+        app.shell.center.tabs.leaveForNavigation(&app.config.editor, path);
+    };
     space.definition_results = .{
         .arena = arena,
         .mode = mode,
         .generation = generation,
         .references = navigation.references,
         .rows = rows.items,
+        .preview = app.config.editor.flag(.preview_tabs_enabled, null) and
+            app.config.editor.flag(.preview_tabs_enable_preview_multibuffer_from_code_navigation, null),
     };
     transferred = true;
     app.shell.center.zoomed = false;
@@ -137,13 +142,13 @@ pub fn pick(app: *Workbench, ctx: Controller.Context) void {
     if (results.generation != generation) {
         space.lsp.notice = .changed;
     } else if (sourceCurrent(app, ctx)) {
-        jump(app, results.rows[index]);
+        jump(app, results.rows[index], if (results.mode == .multi_buffer) .excerpt else .code_navigation);
     } else space.lsp.notice = .changed;
     space.clearDefinitionResults();
     app.window.waker().wake();
 }
 
-fn jump(app: *Workbench, row: Workspace.DefinitionRow) void {
+fn jump(app: *Workbench, row: Workspace.DefinitionRow, source: @import("autocode_shell").PreviewSource) void {
     const space = &app.shell.workspace;
     if (privacy.private(app.config.general, row.path) or !trust.executionAllowed(app)) {
         space.lsp.notice = .outside;
@@ -173,7 +178,7 @@ fn jump(app: *Workbench, row: Workspace.DefinitionRow) void {
         return;
     }
     app.shell.center.zoomed = false;
-    app.openPreview(row.path, target);
+    app.openPreviewFrom(row.path, target, source);
 }
 
 pub fn apply(app: *Workbench, target: Pending) void {

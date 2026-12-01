@@ -106,3 +106,44 @@ test "a long draft leaves the send button visible in a short pane" {
     try tester.click("Add message");
     try t.expectEqual(@as(usize, 1), chat.first.transcript.transcript().len);
 }
+
+test "close active on Windows closes a tab before honoring the empty-window policy" {
+    const t = std.testing;
+    var app: shell.Shell = .{ .locale = .en };
+    defer app.deinit(t.allocator);
+    var tester = try ui.Tester.init(t.allocator, .{});
+    defer tester.deinit();
+    app.general.when_closing_with_no_tabs = .close_window;
+    app.revealWorkspace();
+    tester.frame(ui.View.init(&app, shell.Shell.view));
+    tester.key(.w, .{ .ctrl = true });
+    try t.expect(!app.workspace_open);
+    try t.expect(tester.ctx.action == null);
+    app.general.when_closing_with_no_tabs = .keep_window_open;
+    tester.key(.w, .{ .ctrl = true });
+    try t.expect(tester.ctx.action == null);
+    app.general.when_closing_with_no_tabs = .platform_default;
+    tester.key(.w, .{ .ctrl = true });
+    try t.expectEqual(@import("builtin").os.tag == .windows, tester.ctx.action == .close);
+}
+
+test "accessible navigation can be invoked with the project dock folded" {
+    const t = std.testing;
+    var app: shell.Shell = .{ .locale = .en };
+    defer app.deinit(t.allocator);
+    app.left.panel.open = false;
+    app.workspace.status = .ready;
+    var tester = try ui.Tester.init(t.allocator, .{});
+    defer tester.deinit();
+    const view = ui.View.init(&app, shell.Shell.view);
+    const name = app.locale.text(.go_to_file);
+    tester.frame(view);
+    try t.expect(!tester.has(name));
+    app.general.accessible_mode = true;
+    tester.frame(view);
+    const button = try tester.node(name);
+    try t.expect(button.focusable and button.rect.w > 0);
+    tester.ctx.setFocus(button.id);
+    tester.key(.enter, .{});
+    try t.expect(app.navigation.open);
+}

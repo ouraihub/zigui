@@ -93,7 +93,8 @@ pub const Grid = struct {
                 break;
             }
         }
-        if (!available and (f.kind != .json or id == .debuggers or f.group >= E.groups.len))
+        if (!available and id != .use_system_window_tabs and id != .fullscreen_mode and
+            (f.kind != .json or id == .debuggers or f.group >= E.groups.len))
             rows.detail(g.c, tr(g.l, "Not yet supported in this build; settings only.", "当前版本尚不支持，仅保留设置值。"));
         label.end();
         const scope = if (f.scope == .language) g.language() else null;
@@ -104,6 +105,7 @@ pub const Grid = struct {
         if (overridden and g.reset(f)) return g.change(id, null);
         const value = g.p.editor_settings.get(id, scope);
         switch (f.kind) {
+            .text => g.textField("text", g.text(f.title), value.?.text, id),
             .json => if (ui.button(g.c, tr(g.l, "Edit in settings.json", "在 settings.json 中编辑"), .{
                 .key = "json",
                 .accessible_name = std.fmt.allocPrint(g.c.alloc(), "{s}{s}", .{ tr(g.l, "Edit in settings.json: ", "在 settings.json 中编辑："), g.text(f.title) }) catch @panic("editor settings: out of memory"),
@@ -121,12 +123,21 @@ pub const Grid = struct {
             .choice => |choices| {
                 const labels = g.c.alloc().alloc([]const u8, choices.len) catch @panic("editor settings: out of memory");
                 for (choices, labels) |choice, *item| item.* = g.text(choice.title);
-                const current: ?usize = if (value) |v| v.choice else null;
-                if (rows.select(g.c, "choice", g.text(f.title), labels, current, tr(g.l, "Inherit", "继承"), g.width).picked) |i|
-                    g.change(id, .{ .choice = @intCast(i) });
+                const current: ?usize = if (value) |v| if (v == .text) 2 else v.choice else null;
+                if (rows.select(g.c, "choice", g.text(f.title), labels, current, tr(g.l, "Inherit", "继承"), if (id == .title_bar_button_layout and current == 2) @min(g.width, 125) else g.width).picked) |i| {
+                    if (i != current) g.change(id, .{ .choice = @intCast(i) });
+                }
+                if (id == .title_bar_button_layout and current == 2)
+                    g.textField("custom_button_layout", tr(g.l, "Custom Button Layout", "自定义按钮布局"), value.?.text, id);
             },
             .number => |n| {
-                const fmt_value = value.?.number;
+                var fmt_value = value.?.number;
+                if (id == .activity_bar_icon_size) {
+                    const automatic = fmt_value == 0;
+                    if (ui.button(g.c, tr(g.l, "Auto", "自动"), .{ .key = "auto", .height = rows.control_height, .disabled = automatic }).clicked)
+                        g.change(id, .{ .number = 0 });
+                    if (automatic) fmt_value = @min(n.max, @max(n.min, g.c.theme.font_size * 1.25));
+                }
                 const next = if (n.integer)
                     stepper(g.p, g.c, g.l, @tagName(id), g.text(f.title), fmt_value, n.step, n.min, n.max, "{d:.0}")
                 else
@@ -136,12 +147,45 @@ pub const Grid = struct {
         }
     }
 
+    fn textField(g: Grid, key: []const u8, label: []const u8, value: []const u8, id: E.Id) void {
+        const c = g.c;
+        const draft_key = @tagName(id);
+        const max_width: f32 = if (id == .title_bar_button_layout) 155 else 220;
+        const box = ui.div(c).w(@min(g.width, max_width)).h(rows.control_height).shrink(0);
+        defer box.end();
+        if (g.p.terminal_number) |*draft| {
+            if (std.mem.eql(u8, draft.key, draft_key)) {
+                const edit = ui.textField(c, label, &draft.buffer, .{ .key = key, .inset = true });
+                if (edit.submitted) {
+                    const text_value = c.alloc().dupe(u8, draft.buffer.text()) catch @panic("editor settings: out of memory");
+                    g.change(id, .{ .text = text_value });
+                }
+                if (edit.submitted or c.focus != edit.id or (!edit.composing and c.input.keyPressed(.escape, .{}))) {
+                    draft.buffer.deinit();
+                    g.p.terminal_number = null;
+                    c.changed = true;
+                }
+                return;
+            }
+        }
+        if (ui.button(c, if (value.len == 0) tr(g.l, "Edit", "编辑") else value, .{
+            .key = key,
+            .accessible_name = label,
+            .height = rows.control_height,
+            .truncate = true,
+        }).clicked) {
+            if (g.p.terminal_number) |*draft| draft.buffer.deinit();
+            g.p.terminal_number = .{ .key = draft_key, .buffer = .init(c.gpa) };
+            g.p.terminal_number.?.buffer.setText(value) catch @panic("editor settings: out of memory");
+        }
+    }
+
     fn reset(g: Grid, f: *const E.Field) bool {
         const label = std.fmt.allocPrint(g.c.alloc(), "{s}{s}", .{ tr(g.l, "Reset ", "重置"), g.text(f.title) }) catch @panic("editor settings: out of memory");
         return ui.iconButton(g.c, "reset", label, .undo, .{ .size = 18 }).clicked;
     }
 
     fn change(g: Grid, id: E.Id, value: ?E.Value) void {
-        g.p.requested = .{ .editor = .{ .id = id, .language = g.language(), .value = value } };
+        g.p.requested = .{ .editor = .{ .id = id, .language = if (E.field(id).scope == .language) g.language() else null, .value = value } };
     }
 };

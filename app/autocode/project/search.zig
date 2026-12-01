@@ -1,7 +1,8 @@
-//! Literal per-line search using only the checked project's scan and preview reads.
+//! Per-line search using only the checked project's scan and preview reads.
 const std = @import("std");
 const project = @import("root.zig");
 const contract = @import("autocode_project_contract");
+const matcher = @import("autocode_syntax").search;
 const SearchResult = contract.SearchResult;
 
 const max_context_lines = 32;
@@ -9,6 +10,8 @@ const max_context_bytes = 4096;
 pub const SearchOptions = struct {
     /// Number of lines on each side of a match to include in `Hit.context`.
     context_lines: usize = 0,
+    match: matcher.Options = .{},
+    include_ignored: bool = false,
 };
 
 const max_excerpt = 320;
@@ -40,10 +43,13 @@ pub fn findWithOptions(
     var result: SearchResult = .{ .arena = .init(model.allocator) };
     errdefer result.deinit();
     if (query.len == 0) return result;
+    const compiled = matcher.Matcher.init(query, options.match, cancel) catch |err| return matchError(err);
+    defer compiled.deinit();
 
     const scan_options: project.ScanOptions = .{
         .max_visited_entries = 40_000,
         .max_path_bytes = 8 * 1024 * 1024,
+        .complete = true,
         .cancel = cancel,
     };
     var snapshot = model.scan(scan_options) catch |err| switch (err) {
@@ -56,16 +62,19 @@ pub fn findWithOptions(
         else => return err,
     };
     defer snapshot.deinit();
+    result.limited = snapshot.limited;
 
     const allocator = result.arena.allocator();
     var hits: [max_hits]SearchResult.Hit = undefined;
     var hit_count: usize = 0;
     var files_left: usize = max_files;
     var bytes_left: usize = max_total_bytes;
+    var regex_budget: usize = 16_000_000;
     entries: for (snapshot.items()) |entry| {
         try checkCanceled(cancel);
+        if (entry.ignored and !options.include_ignored) continue;
         if (entry.kind == .directory) {
-            if (entry.depth == scan_options.max_depth) result.limited = true;
+            if (entry.lazy or entry.depth == scan_options.max_depth) result.limited = true;
             continue;
         }
         if (files_left == 0 or bytes_left == 0) {
@@ -92,7 +101,14 @@ pub fn findWithOptions(
             line_start += raw.len + 1;
         }) {
             const line = std.mem.trimEnd(u8, raw, "\r");
-            const offset = (try findLine(line, query, cancel)) orelse continue;
+            const offset = (compiled.findBounded(line, 0, &regex_budget) catch |err| switch (err) {
+                error.RegexLimit => {
+                    result.limited = true;
+                    if (regex_budget == 0) break :entries;
+                    continue;
+                },
+                else => return matchError(err),
+            } orelse continue).start;
             if (hit_count == hits.len) {
                 result.limited = true;
                 break :entries;
@@ -102,6 +118,7 @@ pub fn findWithOptions(
             hits[hit_count] = .{
                 .path = path.?,
                 .line = line_no,
+                .column = std.unicode.utf8CountCodepoints(line[0..offset]) catch unreachable,
                 .excerpt = try allocator.dupe(u8, excerpt(line, offset)),
                 .context = context.text,
                 .context_before = context.before,
@@ -118,16 +135,15 @@ fn checkCanceled(cancel: Cancel) project.Error!void {
     if (cancel) |flag| if (flag.load(.acquire)) return error.Canceled;
 }
 
-fn findLine(line: []const u8, query: []const u8, cancel: Cancel) project.Error!?usize {
-    // Overlap the windows so even a long single-line file is interruptible without losing matches.
-    const window = 4096;
-    var start: usize = 0;
-    while (true) : (start += window) {
-        try checkCanceled(cancel);
-        if (start + query.len > line.len) return null;
-        const end = @min(start + window + query.len - 1, line.len);
-        if (std.ascii.findIgnoreCase(line[start..end], query)) |offset| return start + offset;
-    }
+fn matchError(err: matcher.Error) project.Error {
+    return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.InvalidRegex => error.InvalidRegex,
+        error.InvalidUtf8 => error.InvalidUtf8,
+        error.RegexLimit, error.TooLarge => error.TooLarge,
+        error.Canceled => error.Canceled,
+        else => error.ReadFailed,
+    };
 }
 
 fn excerpt(line: []const u8, offset: usize) []const u8 {
@@ -168,6 +184,7 @@ fn contextWindow(allocator: std.mem.Allocator, content: []const u8, line_start: 
 }
 
 fn modelIn(tmp: std.testing.TmpDir, options: project.Model.InitOptions) !project.Model {
+    try tmp.dir.createDirPath(std.testing.io, ".git");
     var path: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const len = try tmp.dir.realPath(std.testing.io, &path);
     return project.Model.init(std.testing.allocator, std.testing.io, path[0..len], options);
@@ -197,7 +214,7 @@ test "literal workspace search is ordered, owned, and only reads checked UTF-8 t
     };
     defer result.deinit();
     try t.expect(!result.limited);
-    try t.expectEqual(@as(usize, 3), result.hits.len);
+    try t.expectEqual(@as(usize, 4), result.hits.len);
     try t.expectEqualStrings("a/more.txt", result.hits[0].path);
     try t.expectEqual(@as(usize, 0), result.hits[0].line);
     try t.expectEqualStrings("[ÄX]", result.hits[0].excerpt);
@@ -205,14 +222,15 @@ test "literal workspace search is ordered, owned, and only reads checked UTF-8 t
     try t.expectEqual(@as(usize, 0), result.hits[1].line);
     try t.expectEqualStrings("[Äx] [ÄX]", result.hits[1].excerpt);
     try t.expectEqualStrings("z.txt", result.hits[2].path);
-    try t.expectEqual(@as(usize, 2), result.hits[2].line);
+    try t.expectEqual(@as(usize, 1), result.hits[2].line);
+    try t.expectEqual(@as(usize, 2), result.hits[3].line);
 }
 
 test "workspace search caps hits, preserves UTF-8 excerpts, and honors cancellation" {
     const t = std.testing;
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();
-    // Match straddles a search window; the excerpt's byte bounds split multibyte characters.
+    // The excerpt's byte bounds split multibyte characters around a distant match.
     var line: [3 * 1365 + 6 + 3 * 1400 + 1 + 7 * max_hits]u8 = undefined;
     var offset: usize = 0;
     for ([_][]const u8{ "界", "Needle", "界", "\n", "needle\n" }, [_]usize{ 1365, 1, 1400, 1, max_hits }) |text, count| {
@@ -253,6 +271,27 @@ test "search context stays bounded and includes neighboring lines" {
     try t.expectEqualStrings("before\n界needle界\nafter", result.hits[0].context);
     try t.expectEqual(@as(usize, 1), result.hits[0].context_before);
     try t.expect(std.unicode.utf8ValidateSlice(result.hits[0].context));
+}
+
+test "workspace search options filter ignored paths and report Unicode match columns" {
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(t.io, .{ .sub_path = ".gitignore", .data = "ignored\n" });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "visible", .data = "préélan 😀 ÉLAN!\nÉLAN_\n" });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "ignored", .data = "élan" });
+    var model = try modelIn(tmp, .{});
+    defer model.deinit();
+    const match: matcher.Options = .{ .regex = true, .smartcase = true, .whole_word = true };
+    var indexed = try findWithOptions(&model, "él[ae]n", null, .{ .match = match });
+    defer indexed.deinit();
+    try t.expectEqual(@as(usize, 1), indexed.hits.len);
+    try t.expectEqual(@as(usize, 10), indexed.hits[0].column);
+    var all = try findWithOptions(&model, "él[ae]n", null, .{ .match = match, .include_ignored = true });
+    defer all.deinit();
+    try t.expectEqual(@as(usize, 2), all.hits.len);
+    try t.expectEqualStrings("ignored", all.hits[0].path);
+    try t.expectError(error.InvalidRegex, findWithOptions(&model, "[", null, .{ .match = match }));
 }
 
 test "workspace search skips an oversized file without losing later hits" {

@@ -6,6 +6,7 @@ const project = @import("autocode_project_contract");
 const Workspace = @import("workspace.zig").Workspace;
 const menu = @import("app_menu.zig");
 const document = @import("document_nav.zig");
+const editor = @import("autocode_settings_contract").editor;
 
 pub const Hit = project.SearchResult.Hit;
 pub const Mode = enum { files, commands, project, recent };
@@ -16,18 +17,22 @@ pub const Selection = union(enum) {
     hit: Hit,
 };
 
+const search_debounce_ms = 250;
+
 pub const Picker = struct {
     mode: Mode = .files,
     open: bool = false,
     query: ?ui.EditBuffer = null,
     selected: usize = 0,
+    initial_focus: bool = true,
     submit_search: bool = false,
+    query_changed_at: u64 = 0,
     last_hit_click: ?usize = null,
     expanded: bool = false,
     reveal_pending: bool = true,
     picked_hit: ?Hit = null,
     search_revision: ?u64 = null,
-    search: union(enum) { idle, running, failed, result: project.SearchResult } = .idle,
+    search: union(enum) { idle, running, failed, invalid_regex, result: project.SearchResult } = .idle,
 
     pub fn deinit(self: *Picker) void {
         if (self.query) |*value| value.deinit();
@@ -70,7 +75,11 @@ pub const Picker = struct {
         defer dialog.end();
         dialog.setName(title);
         const first = self.query == null;
-        if (first) self.query = .init(c.gpa);
+        if (first) {
+            self.query = .init(c.gpa);
+            if (self.mode == .project) document.seedQuery(&self.query.?, space);
+            self.query_changed_at = c.time_ms;
+        }
         const label = locale.text(switch (self.mode) {
             .files => .file_query,
             .commands => .command_query,
@@ -94,11 +103,15 @@ pub const Picker = struct {
                 return null;
             }
         };
-        if (field.changed) self.selected = 0;
+        if (field.changed) {
+            self.selected = 0;
+            self.initial_focus = true;
+            self.query_changed_at = c.time_ms;
+        }
         const results: []const Selection = switch (self.mode) {
-            .files => fileMatches(c, space.entries, filter, position),
+            .files => fileMatches(c.alloc(), space, filter, position),
             .commands => commandMatches(c, locale, available, filter),
-            .project => self.projectMatches(c, locale, query, field.changed, field.submitted),
+            .project => self.projectMatches(c, locale, query, field.changed, field.submitted, space.editor_settings.flag(.search_on_type, null)),
             .recent => recentMatches(c, recent, filter),
         };
         if (self.mode == .recent and recent.len == 0) {
@@ -113,12 +126,17 @@ pub const Picker = struct {
             }
             return null;
         }
+        if (self.mode == .files and self.initial_focus) {
+            self.selected = initialFileFocus(space, results, position);
+            self.initial_focus = false;
+        }
         self.selected = @min(self.selected, results.len - 1);
         if (field.navigation) |direction| {
             self.last_hit_click = null;
+            const wrap = self.mode != .project or space.editor_settings.flag(.search_wrap, null);
             self.selected = switch (direction) {
-                .up => (self.selected + results.len - 1) % results.len,
-                .down => (self.selected + 1) % results.len,
+                .up => if (self.selected > 0) self.selected - 1 else if (wrap) results.len - 1 else 0,
+                .down => if (self.selected + 1 < results.len) self.selected + 1 else if (wrap) 0 else self.selected,
             };
         }
         if (field.submitted and !self.submit_search) {
@@ -152,11 +170,11 @@ pub const Picker = struct {
         const radius = @min(32, context + if (self.expanded) extra else 0);
         const row_h = if (is_project) @max(base_row_h, line_h * @as(f32, @floatFromInt(2 + 2 * radius)) + 2 * m.inset) else base_row_h;
         const reserve = if (self.mode == .project) 153 else @as(f32, 58);
-        const reveal = if (self.reveal_pending or field.changed or field.navigation != null)
-            self.selected
+        const reveal: ?ui.ListReveal = if (self.reveal_pending or field.changed or field.navigation != null)
+            .{ .index = self.selected, .alignment = if (is_project and prefs.flag(.search_center_on_match, null)) .center else .minimum }
         else
             null;
-        const list = ui.virtualListReveal(c, "navigation-results", results.len, row_h, @max(base_row_h, @min(c.size.h, 365) - reserve), reveal);
+        const list = ui.virtualListScroll(c, "navigation-results", results.len, row_h, @max(base_row_h, @min(c.size.h, 365) - reserve), reveal);
         if (list.stop != 0) self.reveal_pending = false;
         defer list.end();
         for (results[list.first..list.stop], list.first..) |item, index| {
@@ -165,7 +183,6 @@ pub const Picker = struct {
                     const same_row = self.last_hit_click == index;
                     self.last_hit_click = index;
                     self.selected = index;
-                    const editor = @import("autocode_settings_contract").editor;
                     if (!same_row or !c.input.double_click or space.editor_settings.choice(editor.DoubleClick, .double_click_in_multibuffer, null) == .select) continue;
                 }
                 dialog.dismiss();
@@ -182,6 +199,7 @@ pub const Picker = struct {
         query: []const u8,
         changed: bool,
         submitted: bool,
+        on_type: bool,
     ) []const Selection {
         const valid = query.len != 0 and query.len <= project.max_search_query;
         const start = ui.button(c, locale.text(.project_search_start), .{
@@ -189,8 +207,14 @@ pub const Picker = struct {
             .disabled = !valid,
         }).clicked;
         const current = self.search_revision == self.query.?.revision;
-        if (valid and (start or (submitted and (!current or self.search != .result)))) {
+        if (valid and (start or (submitted and (!current or self.search != .result)) or
+            (on_type and !current and self.autoSearchReady(c))))
+        {
             self.submit_search = true;
+            return &.{};
+        }
+        if (current and self.search == .invalid_regex) {
+            ui.text(c, if (locale == .zh_cn) "正则表达式无效" else "Invalid regular expression", .{ .color = c.theme.muted });
             return &.{};
         }
         const notice: ?i18n.Message = if (query.len > project.max_search_query)
@@ -201,6 +225,7 @@ pub const Picker = struct {
             .idle => .project_search_prompt,
             .running => .project_search_running,
             .failed => .project_search_failed,
+            .invalid_regex => unreachable,
             .result => |result| if (result.limited) .project_search_limited else null,
         };
         if (notice) |message| ui.text(c, locale.text(message), .{ .color = c.theme.muted });
@@ -210,22 +235,46 @@ pub const Picker = struct {
         for (hits, out) |hit, *slot| slot.* = .{ .hit = hit };
         return out;
     }
+
+    fn autoSearchReady(self: *const Picker, c: *ui.Context) bool {
+        const remaining = search_debounce_ms -| (c.time_ms -| self.query_changed_at);
+        if (remaining == 0) return true;
+        const delay: u32 = @intCast(remaining);
+        c.frame_after_ms = @min(c.frame_after_ms orelse delay, delay);
+        return false;
+    }
 };
 
 fn fileMatches(
-    c: *ui.Context,
-    entries: []const project.Entry,
+    allocator: std.mem.Allocator,
+    space: *const Workspace,
     query: []const u8,
     position: ?document.Position,
 ) []const Selection {
+    const include_ignored = finderIncludesIgnored(space);
+    const entries = if (include_ignored) space.finder_entries orelse space.entries else space.entries;
     var results: std.ArrayList(Selection) = .empty;
     for (entries) |entry| {
-        if (entry.kind == .file and matches(entry.relative_path, query)) {
-            results.append(c.alloc(), .{ .file = .{ .path = entry.relative_path, .position = position } }) catch
+        if (entry.kind == .file and (include_ignored or !entry.ignored) and matches(entry.relative_path, query)) {
+            results.append(allocator, .{ .file = .{ .path = entry.relative_path, .position = position } }) catch
                 @panic("file finder rows");
         }
     }
     return results.items;
+}
+
+pub fn finderIncludesIgnored(space: *const Workspace) bool {
+    return switch (space.editor_settings.choice(editor.search_files.IncludeIgnored, .finder_include_ignored, null)) {
+        .all => true,
+        .indexed => false,
+        .smart => space.entries.len != 0 and space.entries[0].depth == 0 and space.entries[0].ignored,
+    };
+}
+
+fn initialFileFocus(space: *const Workspace, results: []const Selection, position: ?document.Position) usize {
+    if (position != null or results.len < 2 or !space.editor_settings.flag(.finder_skip_active, null)) return 0;
+    const active = space.selection orelse return 0;
+    return @intFromBool(std.mem.eql(u8, results[0].file.path, active));
 }
 
 fn recentMatches(c: *ui.Context, paths: []const []const u8, query: []const u8) []const Selection {
@@ -264,7 +313,6 @@ pub fn matches(text: []const u8, query: []const u8) bool {
     return index == query.len;
 }
 
-
 fn row(
     c: *ui.Context,
     locale: i18n.Locale,
@@ -294,7 +342,7 @@ fn row(
         .file => |file| {
             const path = file.path;
             const name = std.Io.Dir.path.basename(path);
-            space.icons.file(c, name);
+            if (space.editor_settings.flag(.finder_file_icons, null)) space.icons.file(c, name);
             ui.text(c, name, .{ .truncate = true });
             if (std.mem.lastIndexOfScalar(u8, path, '/')) |slash| {
                 ui.text(c, path[0..slash], .{ .color = c.theme.muted, .truncate = true });
@@ -316,7 +364,8 @@ fn row(
                 if (line + radius < hit.context_before or line > hit.context_before + radius) continue;
                 ui.text(c, if (line == hit.context_before)
                     c.alloc().dupe(u8, hit.excerpt) catch @panic("result excerpt")
-                else std.mem.trimEnd(u8, text, "\r"), style);
+                else
+                    std.mem.trimEnd(u8, text, "\r"), style);
             }
         },
     }
@@ -343,4 +392,72 @@ pub fn enabled(s: *const @import("root.zig").Shell) menu.Commands {
     if (!s.center.canStep(false) or s.workspace.open_request != null) commands.remove(.go_back);
     if (!s.center.canStep(true) or s.workspace.open_request != null) commands.remove(.go_forward);
     return commands;
+}
+
+test "file finder honors indexed, all and smart scopes without dropping the active row" {
+    const t = std.testing;
+    const rows = [_]project.Entry{
+        .{ .id = "", .relative_path = "", .name = "", .kind = .directory, .parent = null, .depth = 0 },
+        .{ .id = "a.txt", .relative_path = "a.txt", .name = "a.txt", .kind = .file, .parent = 0, .depth = 1 },
+        .{ .id = "b.txt", .relative_path = "b.txt", .name = "b.txt", .kind = .file, .parent = 0, .depth = 1 },
+        .{ .id = "ignored.txt", .relative_path = "ignored.txt", .name = "ignored.txt", .kind = .file, .parent = 0, .depth = 1, .ignored = true },
+    };
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    var space: Workspace = .{ .entries = &rows, .finder_entries = &rows, .selection = "a.txt" };
+    const setting = @backingInt(editor.Id.finder_include_ignored);
+    const indexed = fileMatches(arena.allocator(), &space, "txt", null);
+    try t.expectEqual(@as(usize, 2), indexed.len);
+    try t.expectEqualStrings("a.txt", indexed[0].file.path);
+    try t.expectEqual(@as(usize, 1), initialFileFocus(&space, indexed, null));
+    try t.expectEqual(@as(usize, 0), initialFileFocus(&space, indexed, .{ .line = 0, .column = 0 }));
+    const skip = @backingInt(editor.Id.finder_skip_active);
+    space.editor_settings.global[skip] = .{ .flag = false };
+    try t.expectEqual(@as(usize, 0), initialFileFocus(&space, indexed, null));
+    space.editor_settings.global[setting] = .{ .choice = @backingInt(editor.search_files.IncludeIgnored.all) };
+    try t.expectEqual(@as(usize, 3), fileMatches(arena.allocator(), &space, "txt", null).len);
+    var ignored_root = rows;
+    ignored_root[0].ignored = true;
+    space.entries = &ignored_root;
+    space.editor_settings.global[setting] = .{ .choice = @backingInt(editor.search_files.IncludeIgnored.smart) };
+    try t.expectEqual(@as(usize, 3), fileMatches(arena.allocator(), &space, "txt", null).len);
+    space.editor_settings.global[setting] = .{ .choice = @backingInt(editor.search_files.IncludeIgnored.indexed) };
+    try t.expectEqual(@as(usize, 2), fileMatches(arena.allocator(), &space, "txt", null).len);
+}
+
+test "project search waits for typing to settle but submits immediately on Enter" {
+    const t = std.testing;
+    const Model = struct {
+        picker: Picker = .{},
+        space: Workspace = .{},
+
+        fn draw(model: *@This(), c: *ui.Context) void {
+            _ = model.picker.draw(c, .en, &model.space, .full, &.{});
+        }
+    };
+    var model: Model = .{};
+    defer model.picker.deinit();
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 800, .h = 550 } });
+    defer tester.deinit();
+    const view = ui.View.init(&model, Model.draw);
+    model.picker.openFor(.project);
+    tester.frame(view);
+    tester.typeText("first");
+    try t.expect(!model.picker.submit_search);
+    tester.ctx.time_ms += search_debounce_ms - 1;
+    tester.frame(view);
+    try t.expect(!model.picker.submit_search);
+    tester.ctx.time_ms += 1;
+    tester.frame(view);
+    try t.expect(model.picker.submit_search);
+
+    model.space.editor_settings.global[@backingInt(editor.Id.search_on_type)] = .{ .flag = false };
+    model.picker.openFor(.project);
+    tester.frame(view);
+    tester.typeText("second");
+    tester.ctx.time_ms += search_debounce_ms;
+    tester.frame(view);
+    try t.expect(!model.picker.submit_search);
+    tester.key(.enter, .{});
+    try t.expect(model.picker.submit_search);
 }

@@ -1,12 +1,15 @@
-//! Literal search and position navigation through the current source document.
+//! Search and position navigation through the current source document.
 const std = @import("std");
 const ui = @import("zigui_ui");
 const Locale = @import("autocode_i18n").Locale;
 const Workspace = @import("workspace.zig").Workspace;
+const editor = @import("autocode_settings_contract").editor;
+const matcher = @import("autocode_syntax").search;
+const max_query = @import("autocode_project_contract").max_search_query;
 
 const Mode = enum { find, line };
 const Step = enum { first, next, previous };
-const Match = struct { line: usize, start: usize };
+const Match = struct { line: usize, start: usize, end: usize };
 const Results = struct {
     count: usize = 0,
     index: usize = 0,
@@ -22,6 +25,8 @@ pub const Panel = struct {
     snapshot: ?Workspace.Snapshot = null,
     results: Results = .{},
     invalid: bool = false,
+    options: matcher.Options = .{},
+    search_error: ?matcher.Error = null,
 
     pub fn openFor(self: *Panel, mode: Mode) void {
         if (!self.open or mode != self.mode) {
@@ -52,9 +57,13 @@ pub const Panel = struct {
         const title = if (finding) local(locale, "Find in File", "在文件中查找") else local(locale, "Go to Line/Column", "转到行/列");
         dialog.setName(title);
         ui.text(c, title, .{ .weight = .semibold });
-        if (self.buffer == null) self.buffer = .init(c.gpa);
+        const first = self.buffer == null;
+        if (first) {
+            self.buffer = .init(c.gpa);
+            if (finding) seedQuery(&self.buffer.?, space);
+        }
         const value = &self.buffer.?;
-        const label = if (finding) local(locale, "Literal text (case-sensitive)", "字面文本（区分大小写）") else local(locale, "Line[:Column], starting at 1", "行[:列]，从 1 开始");
+        const label = if (finding) local(locale, "Find text", "查找文本") else local(locale, "Line[:Column], starting at 1", "行[:列]，从 1 开始");
         const field = ui.textField(c, label, value, .{ .key = "document-navigation-input", .placeholder = label, .report_navigation = true });
         if (self.focus_input or c.focus == 0) {
             c.setFocus(c.preferredFocusWithin(dialog.panel.id()) orelse 0);
@@ -87,20 +96,34 @@ pub const Panel = struct {
             }
         }
         if (finding) {
-            if (changed_document or field.changed) step = .first;
+            const options = matchOptions(&space.editor_settings);
+            if (first or changed_document or field.changed or !std.meta.eql(options, self.options)) step = .first;
+            self.options = options;
             if (step) |direction| {
                 const previous = self.results;
-                self.results = search(space.documentLines().?, input, previous, direction);
+                self.search_error = null;
+                self.results = search(space.documentLines().?, input, previous, direction, options, space.editor_settings.flag(.search_wrap, null)) catch |err| blk: {
+                    self.search_error = err;
+                    break :blk .{};
+                };
                 if (self.results.hit) |hit| {
-                    space.markSource(hit.line, hit.start, hit.start + input.len);
-                    c.changed = true;
-                } else if ((field.changed or previous.hit != null) and !changed_document) {
+                    if (direction == .first or !std.meta.eql(previous.hit, self.results.hit)) {
+                        space.markSourceWithCenter(hit.line, hit.start, hit.end, space.editor_settings.flag(.search_center_on_match, null));
+                        c.changed = true;
+                    }
+                } else if (previous.hit != null and !changed_document) {
                     space.navigation = null;
                     c.changed = true;
                 }
             }
             const quiet: ui.TextOptions = .{ .color = c.theme.muted, .truncate = true };
-            if (input.len == 0) {
+            if (self.search_error) |err| {
+                ui.text(c, switch (err) {
+                    error.InvalidRegex => local(locale, "Invalid regular expression", "正则表达式无效"),
+                    error.TooLarge => locale.text(.project_search_long),
+                    else => local(locale, "Could not complete search", "未能完成搜索"),
+                }, quiet);
+            } else if (input.len == 0) {
                 ui.text(c, label, quiet);
             } else if (self.results.hit) |hit| {
                 const args = .{
@@ -132,38 +155,65 @@ fn local(locale: Locale, en: []const u8, zh: []const u8) []const u8 {
     return if (locale == .zh_cn) zh else en;
 }
 
-fn search(document: Workspace.DocumentLines, needle: []const u8, previous: Results, step: Step) Results {
+pub fn matchOptions(prefs: *const editor.Settings) matcher.Options {
+    return .{
+        .whole_word = prefs.flag(.search_whole_word, null),
+        .case_sensitive = prefs.flag(.search_case_sensitive, null),
+        .regex = prefs.flag(.search_regex, null),
+        .smartcase = prefs.flag(.use_smartcase_search, null),
+    };
+}
+
+/// Copies the last source selection/caret seed into a fresh query, not into an active search.
+pub fn seedQuery(buffer: *ui.EditBuffer, space: *const Workspace) void {
+    if (space.masked) return;
+    const seed = &space.search_seed;
+    if (seed.len == 0) return;
+    switch (space.editor_settings.choice(editor.search_files.Seed, .seed_search_query_from_cursor, null)) {
+        .never => return,
+        .selection => if (!seed.selected) return,
+        .always => {},
+    }
+    var escaped: [2 * max_query]u8 = undefined;
+    const text = if (space.editor_settings.flag(.search_regex, null)) matcher.escapeLiteral(&escaped, seed.text()) else seed.text();
+    if (text.len > max_query) return;
+    buffer.setText(text) catch return;
+}
+
+fn search(document: Workspace.DocumentLines, needle: []const u8, previous: Results, step: Step, options: matcher.Options, wrap: bool) matcher.Error!Results {
     if (needle.len == 0) return .{};
     // The count is stable when stepping within the same query and snapshot.
     const index = if (previous.count == 0) 0 else switch (step) {
         .first => 0,
-        .next => (previous.index + 1) % previous.count,
-        .previous => if (previous.index == 0) previous.count - 1 else previous.index - 1,
+        .next => if (previous.index + 1 < previous.count) previous.index + 1 else if (wrap) 0 else return previous,
+        .previous => if (previous.index > 0) previous.index - 1 else if (wrap) previous.count - 1 else return previous,
     };
+    const compiled = try matcher.Matcher.init(needle, options, null);
+    defer compiled.deinit();
     var result: Results = .{ .index = index };
     var rows = document;
+    var budget: usize = 2_000_000;
     var line_index: usize = 0;
     while (rows.next()) |line| : (line_index += 1) {
         var offset: usize = 0;
-        while (std.mem.indexOf(u8, line[offset..], needle)) |relative| {
-            const start = offset + relative;
+        while (try compiled.findBounded(line, offset, &budget)) |match| {
             if (result.count == index) {
-                result.hit = .{ .line = line_index, .start = start };
-                result.column = std.unicode.utf8CountCodepoints(line[0..start]) catch 0;
+                result.hit = .{ .line = line_index, .start = match.start, .end = match.end };
+                result.column = std.unicode.utf8CountCodepoints(line[0..match.start]) catch unreachable;
                 if (step != .first and previous.count != 0) {
                     result.count = previous.count;
                     return result;
                 }
             }
             result.count += 1;
-            offset = start + needle.len;
+            offset = matcher.nextOffset(line, match);
         }
     }
     return result;
 }
 
 /// A zero-based source position in logical lines and Unicode scalar columns.
-pub const Position = struct { line: usize, column: usize };
+pub const Position = struct { line: usize, column: usize, center: bool = false };
 
 /// Parses positive, one-based `line[:column]` input into a source position.
 pub fn parsePosition(input: []const u8) ?Position {
@@ -181,16 +231,44 @@ fn positive(input: []const u8) ?usize {
     return if (value > 0) value else null;
 }
 
-test "literal search wraps in both directions and counts Unicode matches" {
-    const lines: Workspace.DocumentLines = .{ .preview = &.{ "😀a.a.", "A. a." } };
-    const first = search(lines, "a.", .{}, .first);
-    try std.testing.expectEqual(@as(usize, 3), first.count);
-    try std.testing.expectEqual(Match{ .line = 0, .start = 4 }, first.hit.?);
-    const last = search(lines, "a.", first, .previous);
-    try std.testing.expectEqual(Match{ .line = 1, .start = 3 }, last.hit.?);
-    try std.testing.expectEqual(first, search(lines, "a.", last, .next));
-    try std.testing.expect(search(lines, "", first, .first).hit == null);
-    try std.testing.expect(search(lines, "a*", first, .first).hit == null);
+test "document search wraps in both directions when enabled and counts Unicode regex matches" {
+    const t = std.testing;
+    const lines: Workspace.DocumentLines = .{ .preview = &.{ "😀a.bb.", "A. aaa." } };
+    const options: matcher.Options = .{ .regex = true, .case_sensitive = true };
+    const input = "[ab]+\\.";
+    const first = try search(lines, input, .{}, .first, options, true);
+    try t.expectEqual(@as(usize, 3), first.count);
+    try t.expectEqual(Match{ .line = 0, .start = 4, .end = 6 }, first.hit.?);
+    try t.expectEqual(@as(usize, 1), first.column);
+    const last = try search(lines, input, first, .previous, options, true);
+    try t.expectEqual(Match{ .line = 1, .start = 3, .end = 7 }, last.hit.?);
+    try t.expectEqual(first, try search(lines, input, last, .next, options, true));
+    try t.expectEqual(first, try search(lines, input, first, .previous, options, false));
+    try t.expectEqual(last, try search(lines, input, last, .next, options, false));
+    try t.expect((try search(lines, "", first, .first, options, true)).hit == null);
+    try t.expectError(error.InvalidRegex, search(lines, "[", .{}, .first, options, true));
+}
+
+test "search seeds obey selection and regex preferences and own their query text" {
+    const t = std.testing;
+    var space: Workspace = .{};
+    var query = ui.EditBuffer.init(t.allocator);
+    defer query.deinit();
+    @memcpy(space.search_seed.bytes[0..4], "é.*");
+    space.search_seed.len = 4;
+    const setting = @backingInt(editor.Id.seed_search_query_from_cursor);
+    space.editor_settings.global[setting] = .{ .choice = @backingInt(editor.search_files.Seed.selection) };
+    seedQuery(&query, &space);
+    try t.expectEqualStrings("", query.text());
+    space.search_seed.selected = true;
+    space.editor_settings.global[@backingInt(editor.Id.search_regex)] = .{ .flag = true };
+    seedQuery(&query, &space);
+    space.search_seed.bytes[0] = 'x';
+    try t.expectEqualStrings("é\\.\\*", query.text());
+    try query.setText("");
+    space.editor_settings.global[setting] = .{ .choice = @backingInt(editor.search_files.Seed.never) };
+    seedQuery(&query, &space);
+    try t.expectEqualStrings("", query.text());
 }
 
 test "line and column input requires positive decimal positions" {
@@ -301,7 +379,7 @@ test "live Markdown navigation uses unsaved text without taking focus from Find"
     tester.frame(view);
     tester.typeText("draft");
     try tester.expectText("Match 1 of 2 · Line 1, column 2");
-    const input = try tester.node("Literal text (case-sensitive)");
+    const input = try tester.node("Find text");
     try t.expectEqual(input.id, tester.ctx.focus);
     try t.expectEqual(ui.EditRange{ .start = 4, .end = 9 }, model.space.navigation.?.editor_range.?);
     tester.key(.enter, .{});

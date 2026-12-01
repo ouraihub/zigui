@@ -25,8 +25,11 @@ pub const TerminalPane = @import("terminal_pane.zig").TerminalPane;
 pub const Debugger = @import("debugger_view.zig").State;
 /// A zero-based source position for a requested file preview.
 pub const PreviewPosition = document_nav.Position;
+pub const finderIncludesIgnored = nav.finderIncludesIgnored;
+pub const navigation_search_options = document_nav.matchOptions;
 
 pub const Tab = central.Tab;
+pub const PreviewSource = central.PreviewSource;
 pub const Command = app_menu.Command;
 pub const Shortcut = settings.Shortcut;
 
@@ -51,6 +54,7 @@ pub const Shell = struct {
     active_tab: Tab = .overview,
     workspace_open: bool = true,
     general: General = .{},
+    native_caption: bool = false,
     locale: Locale = .zh_cn,
     workspace: Workspace = .{},
     /// Borrowed for the window lifetime; independent of the active file icon theme.
@@ -59,6 +63,9 @@ pub const Shell = struct {
     terminal: ?*TerminalPane = null,
     focus_request: ?FocusDestination = null,
     project_name: ?[]const u8 = null,
+    git_branch: ?[]const u8 = null,
+    absolute_root: ?[]const u8 = null,
+    centered_layout: bool = false,
     security: WorkspaceSecurity.State = .{},
     debugger: Debugger = .{},
     menu: app_menu.Menu = .{},
@@ -95,6 +102,17 @@ pub const Shell = struct {
         s.workspace_open = false;
     }
 
+    pub fn caption(s: *const Shell, buf: []u8) []const u8 {
+        if (s.workspace.editor_settings.flag(.title_bar_show_project_items, null)) if (s.project_name) |name| {
+            return std.fmt.bufPrint(buf, "Autocode  /  {s}", .{name}) catch "Autocode";
+        };
+        return "Autocode";
+    }
+
+    pub fn windowTitle(s: *const Shell, buf: []u8) []const u8 {
+        return @import("window_title.zig").render(s, buf);
+    }
+
     /// Reveals the document tab after a file selection.
     pub fn revealWorkspace(s: *Shell) void {
         s.workspace_open = true;
@@ -107,6 +125,7 @@ pub const Shell = struct {
         s.workspace.clearDefinitionResults();
         s.workspace_open = false;
         s.center.split = null;
+        s.center.zoomed = false;
         if (s.active_tab == .workspace) s.active_tab = if (s.conversation != null) .chat else .overview;
         s.focus_request = .center;
     }
@@ -135,7 +154,7 @@ pub const Shell = struct {
     pub fn closeActive(s: *Shell, c: *ui.Context) void {
         switch (s.active_tab) {
             .workspace => if (s.workspace_open) {
-                s.hideWorkspace();
+                if (!s.center.closeDocument(s, c)) s.hideWorkspace();
                 c.changed = true;
                 return;
             },
@@ -194,37 +213,20 @@ pub const Shell = struct {
     pub fn view(s: *Shell, c: *ui.Context) void {
         s.workspace.edit_field_id = 0;
         s.workspace.edit_composing = false;
-        const th = c.theme;
-        const m = th.controls;
         if (s.security.prompt.open and (!s.preferences.detached or s.security.prompt.kind != .blanket) and
             c.input.preedit == null and c.input.ime_commit == null and c.input.keyPressed(.escape, .{}))
         {
             s.security.prompt.cancel();
             c.input.clearEvents();
         }
-        const title = if (s.project_name) |name|
-            c.alloc().print("Autocode  /  {s}", .{name}) catch
-                @panic("workbench caption: out of memory")
-        else
-            "Autocode";
         const menu_was_open = s.menu.open;
         const settings_were_open = s.settingsOpen();
         const chat_menu_open = if (s.conversation) |chat|
             chat.sidebar_menu or chat.central_menu or chat.model_popup.open
         else
             false;
-        if (s.menu.draw(
-            c,
-            s.locale,
-            title,
-            dock.caption_height,
-            !s.center.zoomed and s.left.panel.open,
-            !s.center.zoomed and s.terminalOpen(),
-            nav.enabled(s),
-            s.center.split_menu or s.settingsOpen() or chat_menu_open,
-        )) |cmd| {
+        if (@import("workbench_title.zig").draw(s, c, nav.enabled(s), s.center.split_menu or s.settingsOpen() or chat_menu_open)) |cmd|
             s.dispatchMenu(c, cmd);
-        }
         const blocked = menu_was_open or s.menu.open or s.center.split_menu or settings_were_open or
             s.settingsOpen() or chat_menu_open or s.debugger.open or c.keyboard_target != 0 or
             (c.focus != 0 and c.focus == s.terminal_focus);
@@ -237,37 +239,7 @@ pub const Shell = struct {
             s.dispatchMenu(c, command);
         }
         ui.divider(c);
-        const status = ui.div(c).row().wFull().h(dock.status_height).shrink(0).px(m.gap).gap(m.gap)
-            .itemsCenter().bg(th.title_background orelse th.surface).clip();
-        defer status.end();
-        const document_active = s.active_tab == .workspace and s.workspace.selection != null;
-        const status_label: ?Message = if (s.path_notice) |notice| notice else if (s.open_failed)
-            .open_location_failed
-        else if (document_active and (s.workspace.edit == null or s.workspace.edit_read_only or s.workspace.masked))
-            .status_read_only
-        else if (s.conversation != null)
-            .status_workspace
-        else
-            null;
-        if (status_label) |label| ui.text(c, s.locale.text(label), .{ .size = th.font_size * 0.78, .color = th.muted });
-        s.security.status(c, s.locale);
-        if (document_active and !s.workspace.masked and !s.workspace.edit_private)
-            @import("language_service.zig").drawStatus(&s.workspace.lsp, c, s.locale);
-        if (s.security.mode == .trusted or s.security.mode == .blanket)
-            c.frame_after_ms = @min(c.frame_after_ms orelse 1000, 1000);
-        if (s.workspace.autosave_wait) |delay| c.frame_after_ms = @min(c.frame_after_ms orelse delay, delay);
-        if (s.workspace.syntax_wait) |delay| c.frame_after_ms = @min(c.frame_after_ms orelse delay, delay);
-        if (s.workspace.lsp.wake_after_ms) |delay| c.frame_after_ms = @min(c.frame_after_ms orelse delay, delay);
-        ui.spacer(c);
-        if (document_active) if (s.workspace.language_name) |language| {
-            ui.text(c, language, .{ .size = th.font_size * 0.78, .color = th.muted });
-        };
-        if (s.terminal != null) {
-            if (ui.iconButton(c, "status-terminal", s.locale.text(.terminal), .terminal, .{
-                .size = dock.status_height - 2,
-                .selected = !s.center.zoomed and s.terminalOpen(),
-            }).clicked) s.toggleTerminal(c);
-        }
+        @import("workbench_status.zig").draw(s, c);
         s.center.observe(s, c);
         if (s.settings_menu.draw(c, s.locale, manage_anchor)) |cmd| s.dispatchMenu(c, cmd);
         s.theme_picker.draw(c, s.locale);
@@ -278,6 +250,7 @@ pub const Shell = struct {
         if (choice) |picked| switch (picked) {
             .file => |file| {
                 s.workspace.open_request = file.path;
+                s.workspace.open_source = .finder;
                 s.preview_position = file.position;
             },
             .recent => |path| s.recent_request = path,
@@ -386,6 +359,10 @@ pub const Shell = struct {
             .find_document => s.document_nav.openFor(.find),
             .go_to_line => s.document_nav.openFor(.line),
             .open_recent => s.navigation.openFor(.recent),
+            .centered_layout => {
+                s.centered_layout = !s.centered_layout;
+                c.changed = true;
+            },
             .reveal_file => if (s.workspace.revealSelection(c.gpa)) {
                 s.center.zoomed = false;
                 s.showProjectSidebar();
@@ -465,8 +442,11 @@ pub const Shell = struct {
     pub fn updateFocus(s: *Shell, c: *ui.Context, sidebar: ?ui.Id, center: ?ui.Id) void {
         if (s.project_focus_toggle) {
             s.project_focus_toggle = false;
-            // Focus shortcuts leave the project tree open on return to the center.
-            if (s.left.active == .project and if (sidebar) |id| c.focusWithin(id) else false) {
+            if (sidebar != null and s.left.active == .project and c.focusWithin(sidebar.?)) {
+                if (s.workspace.editor_settings.flag(.close_panel_on_toggle, null)) {
+                    s.left.panel.open = false;
+                    c.changed = true;
+                }
                 s.focus_request = .center;
             } else {
                 s.center.zoomed = false;
@@ -495,6 +475,8 @@ test {
     _ = @import("file_icons_test.zig");
     _ = @import("navigation_test.zig");
     _ = @import("root_test.zig");
+    _ = @import("document_tabs.zig");
+    _ = @import("window_title.zig");
     _ = @import("editor_assistance.zig");
     _ = @import("editor_completion.zig");
     _ = @import("editor_annotations.zig");
@@ -502,45 +484,4 @@ test {
     _ = @import("definition_results.zig");
     _ = @import("language_service.zig");
     _ = WorkspaceSecurity;
-}
-
-test "close active on Windows closes a tab before honoring the empty-window policy" {
-    const t = std.testing;
-    var app: Shell = .{ .locale = .en };
-    defer app.deinit(t.allocator);
-    var tester = try ui.Tester.init(t.allocator, .{});
-    defer tester.deinit();
-    app.general.when_closing_with_no_tabs = .close_window;
-    app.revealWorkspace();
-    tester.frame(ui.View.init(&app, Shell.view));
-    tester.key(.w, .{ .ctrl = true });
-    try t.expect(!app.workspace_open);
-    try t.expect(tester.ctx.action == null);
-    app.general.when_closing_with_no_tabs = .keep_window_open;
-    tester.key(.w, .{ .ctrl = true });
-    try t.expect(tester.ctx.action == null);
-    app.general.when_closing_with_no_tabs = .platform_default;
-    tester.key(.w, .{ .ctrl = true });
-    try t.expectEqual(@import("builtin").os.tag == .windows, tester.ctx.action == .close);
-}
-
-test "accessible navigation can be invoked with the project dock folded" {
-    const t = std.testing;
-    var app: Shell = .{ .locale = .en };
-    defer app.deinit(t.allocator);
-    app.left.panel.open = false;
-    app.workspace.status = .ready;
-    var tester = try ui.Tester.init(t.allocator, .{});
-    defer tester.deinit();
-    const view = ui.View.init(&app, Shell.view);
-    const name = app.locale.text(.go_to_file);
-    tester.frame(view);
-    try t.expect(!tester.has(name));
-    app.general.accessible_mode = true;
-    tester.frame(view);
-    const button = try tester.node(name);
-    try t.expect(button.focusable and button.rect.w > 0);
-    tester.ctx.setFocus(button.id);
-    tester.key(.enter, .{});
-    try t.expect(app.navigation.open);
 }

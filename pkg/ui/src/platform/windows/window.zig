@@ -91,6 +91,7 @@ pub const Window = struct {
     building: bool = false,
     picking_path: bool = false,
     frame_hooks: ?FrameHooks,
+    title_hash: ?u64 = null,
 
     /// Creates the window. `self` must stay at this address until `deinit` (the window
     /// procedure finds it through the HWND).
@@ -187,6 +188,15 @@ pub const Window = struct {
 
     pub fn requestClose(self: *Window) void {
         if (!self.closed) self.act(.close);
+    }
+
+    /// Updates the caption and taskbar text on the window thread.
+    pub fn setTitle(self: *Window, text: []const u8) void {
+        if (self.closed) return;
+        const hash = std.hash.Wyhash.hash(0, text);
+        if (self.title_hash == hash) return;
+        var buf: [1025]u16 = undefined;
+        if (w.SetWindowTextW(self.hwnd, window_class.utf16z(&buf, text)) != 0) self.title_hash = hash;
     }
 
     /// Requests a frame from any thread. Stop callers before destroying the window.

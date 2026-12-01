@@ -88,6 +88,7 @@ fn decode(arena: Allocator, comptime id: E.Id, raw: Value) Error!?E.Value {
     if (raw == .null) return null;
     const f = comptime E.field(id);
     switch (f.kind) {
+        .text => return if (raw == .string) .{ .text = raw.string } else error.InvalidSettings,
         .json => switch (id) {
             .wrap_guides => {
                 if (raw != .array or raw.array.items.len > 32) return error.InvalidSettings;
@@ -104,7 +105,7 @@ fn decode(arena: Allocator, comptime id: E.Id, raw: Value) Error!?E.Value {
                     (std.unicode.utf8CountCodepoints(raw.string) catch 0) != 1) return error.InvalidSettings;
                 return .{ .glyph = raw.string };
             },
-            .language_servers, .debuggers, .prettier_plugins => return .{ .names = try decodeNames(arena, raw) },
+            .language_servers, .debuggers, .prettier_plugins, .file_scan_exclusions, .file_scan_inclusions => return .{ .names = try decodeNames(arena, raw) },
             .prettier_parser => {
                 if (raw != .string or (raw.string.len != 0 and !validName(raw.string))) return error.InvalidSettings;
                 return .{ .text = raw.string };
@@ -147,11 +148,19 @@ fn decode(arena: Allocator, comptime id: E.Id, raw: Value) Error!?E.Value {
                 .float => |v| @floatCast(v),
                 else => return error.InvalidSettings,
             };
+            if (id == .activity_bar_icon_size and value == 0) return .{ .number = 0 };
             if (!(value >= n.min and value <= n.max)) return error.InvalidSettings;
             if (n.integer and value != @trunc(value)) return error.InvalidSettings;
             return .{ .number = value };
         },
         .choice => |choices| {
+            if (id == .title_bar_button_layout) {
+                if (raw != .string) return error.InvalidSettings;
+                for (choices[0..2], 0..) |choice, i| {
+                    if (std.mem.eql(u8, choice.json, raw.string)) return .{ .choice = @intCast(i) };
+                }
+                return .{ .text = raw.string };
+            }
             // Variants with payloads are objects keyed by the variant name.
             const name = switch (raw) {
                 .string => |text| text,
@@ -259,4 +268,34 @@ test "Prettier JSONC values merge by language without granting consent through p
     try t.expect(factory.finish().flag(.prettier_allowed, "JavaScript"));
     try t.expect(factory.finish().get(.prettier_options, null) == null);
     try t.expectError(error.InvalidSettings, merge.apply(a, try json.parse(a, a, "{\"prettier\":{\"executable\":{\"path\":\"prettier.exe\",\"sha256\":\"bad\"}}}")));
+}
+
+test "Search & Files settings roundtrip through the editor change path" {
+    const t = std.testing;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const patch = @import("theme_save.zig").patchEditor;
+    const initial = "{\"search\": {\"regex\": true}, \"file_scan_inclusions\": [\"**/my files/*\"]}";
+    const centered = try patch(a, initial, .{ .id = .search_center_on_match, .language = "Zig", .value = .{ .flag = true } });
+    const typed = try patch(a, centered, .{ .id = .search_on_type, .value = .{ .flag = false } });
+    const ignored = try patch(a, typed, .{ .id = .finder_include_ignored, .value = .{ .choice = @backingInt(E.search_files.IncludeIgnored.indexed) } });
+    const changed = try patch(a, ignored, .{ .id = .file_scan_depth, .value = .{ .number = 0 } });
+    var merge: Merge = .{};
+    const root = try json.parse(a, a, changed);
+    const search = json.field(root, "search").?;
+    try t.expect(json.field(search, "center_on_match").?.bool);
+    try t.expect(!json.field(search, "search_on_type").?.bool);
+    try t.expect(json.field(root, "editor") == null and json.field(root, "languages") == null);
+    try merge.apply(a, root);
+    const settings = merge.finish();
+    try t.expect(settings.flag(.search_center_on_match, null));
+    try t.expect(!settings.flag(.search_on_type, null));
+    try t.expect(settings.flag(.search_regex, null));
+    try t.expectEqual(E.search_files.IncludeIgnored.indexed, settings.choice(E.search_files.IncludeIgnored, .finder_include_ignored, null));
+    try t.expectEqual(@as(f32, 0), settings.number(.file_scan_depth, null));
+    try t.expectEqualStrings("**/my files/*", settings.get(.file_scan_inclusions, null).?.names[0]);
+    try t.expectEqualStrings("**/.git", settings.get(.file_scan_exclusions, null).?.names[0]);
+    const invalid = try json.parse(a, a, "{\"file_scan_exclusions\": [42]}");
+    try t.expectError(error.InvalidSettings, merge.apply(a, invalid));
 }
