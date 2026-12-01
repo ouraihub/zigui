@@ -62,6 +62,7 @@ pub const Content = enum {
     search_files,
     window_layout,
     panels,
+    debugger,
     agent_chat,
     partners,
     services,
@@ -118,7 +119,7 @@ const categories = std.EnumArray(Section, Category).init(.{
     .search_files = .{ .title = title("Search & Files", "搜索和文件"), .content = .search_files, .topics = &search_files_topics },
     .window_layout = .{ .title = title("Window & Layout", "窗口和布局"), .content = .window_layout, .topics = &window_layout_topics },
     .panels = .{ .title = title("Panels", "面板"), .content = .panels, .topics = &panels_topics },
-    .debugger = .{ .title = title("Debugger", "调试器"), .topics = &.{topic("General", "常规")} },
+    .debugger = .{ .title = title("Debugger", "调试器"), .content = .debugger, .topics = &.{.{ .title = title("General", "常规"), .content = .debugger }} },
     .terminal = .{ .title = title("Terminal", "终端"), .content = .terminal, .topics = &.{
         .{ .title = title("Environment", "环境"), .content = .terminal_environment, .terms = title("Shell System Default cmd PowerShell working directory environment variables detect virtual environment JSON", "Shell 跟随系统 系统默认 工作目录 环境变量 检测虚拟环境 JSON") },
         .{
@@ -235,6 +236,7 @@ pub const Entry = struct {
             if (self.section == .search_files and searchFilesFieldMatches(self.topic_index, word)) continue;
             if (self.section == .window_layout and windowLayoutFieldMatches(self.topic_index, word)) continue;
             if (self.section == .panels and panelsFieldMatches(self.topic_index, word)) continue;
+            if (self.section == .debugger and debuggerFieldMatches(word)) continue;
             return false;
         }
         return true;
@@ -243,7 +245,7 @@ pub const Entry = struct {
 
 fn languageToolFieldMatches(group: ?usize, word: []const u8) bool {
     for (E.fields, 0..) |f, i| {
-        if (E.search_files.groupIndex(&f) != null or E.window_layout.groupIndex(&f) != null or E.panels.groupIndex(&f) != null) continue;
+        if (E.search_files.groupIndex(&f) != null or E.window_layout.groupIndex(&f) != null or E.panels.groupIndex(&f) != null or E.debugger.inGroup(&f)) continue;
         if (f.group < E.groups.len and i != @backingInt(E.Id.debuggers)) continue;
         if (group) |g| if (!E.language_tools.inGroup(@fromBackingInt(@intCast(i)), g)) continue;
         if (title(f.title.en, f.title.zh).matches(word) or title(f.path, "").matches(word)) return true;
@@ -274,6 +276,13 @@ fn panelsFieldMatches(topic_index: ?usize, word: []const u8) bool {
     }
     for (&E.panels.fields) |*f| {
         if (topic_index) |selected| if (selected != E.panels.groupIndex(f).?) continue;
+        if (title(f.title.en, f.title.zh).matches(word) or title(f.path, "").matches(word)) return true;
+    }
+    return false;
+}
+
+fn debuggerFieldMatches(word: []const u8) bool {
+    for (&E.debugger.fields) |*f| {
         if (title(f.title.en, f.title.zh).matches(word) or title(f.path, "").matches(word)) return true;
     }
     return false;
@@ -513,4 +522,12 @@ fn drawRow(c: *ui.Context, locale: Locale, entry: Entry, selected: Entry, height
 test "Search & Files terms are indexed under their own topics" {
     const scan: Entry = .{ .section = .search_files, .topic_index = 2 };
     try std.testing.expect(scan.matches("文件扫描排除项") and !scan.matches("search.center_on_match"));
+}
+
+test "Debugger settings are indexed by title and JSON path under General" {
+    const general: Entry = .{ .section = .debugger, .topic_index = 0 };
+    try std.testing.expectEqual(Content.debugger, general.content());
+    try std.testing.expect(general.matches("Debugger General debugger.timeout"));
+    try std.testing.expect(general.matches("格式化 DAP 日志消息"));
+    try std.testing.expect(!(Entry{ .section = .languages_tools }).matches("debugger.timeout"));
 }

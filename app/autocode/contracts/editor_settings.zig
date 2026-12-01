@@ -6,16 +6,17 @@ pub const language_tools = @import("language_tools_data.zig");
 pub const search_files = @import("search_files_data.zig");
 pub const window_layout = @import("window_layout_data.zig");
 pub const panels = @import("panels_data.zig");
+pub const debugger = @import("debugger_data.zig");
 pub const WindowDecorations = window_layout.WindowDecorations;
 const base_ids = @typeInfo(data.Id).@"enum".field_names;
-const id_names = base_ids[0..base_ids.len].* ++ language_tools.ids ++ search_files.ids ++ window_layout.ids ++ panels.ids;
+const id_names = base_ids[0..base_ids.len].* ++ language_tools.ids ++ search_files.ids ++ window_layout.ids ++ panels.ids ++ debugger.ids;
 
 pub const Id = @Enum(u16, .exhaustive, &id_names, &std.simd.iota(u16, id_names.len));
 pub const groups = data.groups;
-pub const fields = data.fields ++ language_tools.fields ++ search_files.fields ++ window_layout.fields ++ panels.fields;
+pub const fields = data.fields ++ language_tools.fields ++ search_files.fields ++ window_layout.fields ++ panels.fields ++ debugger.fields;
 pub const count = fields.len;
 comptime {
-    if (base_ids.len != data.fields.len or language_tools.ids.len != language_tools.fields.len or search_files.ids.len != search_files.fields.len or window_layout.ids.len != window_layout.fields.len or panels.ids.len != panels.fields.len)
+    if (base_ids.len != data.fields.len or language_tools.ids.len != language_tools.fields.len or search_files.ids.len != search_files.fields.len or window_layout.ids.len != window_layout.fields.len or panels.ids.len != panels.fields.len or debugger.ids.len != debugger.fields.len)
         @compileError("editor settings IDs and fields must stay in sync");
 }
 
@@ -126,6 +127,8 @@ pub const available = blk: {
         .search_center_on_match,                .search_on_type,                     .seed_search_query_from_cursor,       .finder_include_ignored,
         .finder_file_icons,                     .finder_skip_active,                 .file_scan_exclusions,                .file_scan_inclusions,
         .file_scan_depth,                       .scan_symlinks,                      .restore_on_file_reopen,              .close_on_file_delete,
+        .debugger_stepping_granularity,         .debugger_save_breakpoints,          .debugger_timeout,                    .debugger_log_dap_communications,
+        .debugger_format_dap_log_messages,
     }).unionWith(std.EnumSet(Id).initMany(&layout_available)).unionWith(std.EnumSet(Id).initMany(&panels.available));
 };
 

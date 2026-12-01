@@ -263,6 +263,7 @@ pub const Page = struct {
             .search_files => search_files_view.draw(self, c, locale, page, entry, pane_width),
             .window_layout => @import("settings_window_layout.zig").draw(self, c, locale, page, entry, pane_width),
             .panels => @import("settings_panels.zig").draw(self, c, locale, page, entry, pane_width),
+            .debugger => @import("settings_debugger.zig").draw(self, c, locale, page, entry, pane_width),
             .terminal, .terminal_environment, .terminal_font, .terminal_display, .terminal_behavior, .terminal_layout, .terminal_advanced, .terminal_toolbar, .terminal_scrollbar => terminal_view.drawTerminal(self, c, locale, page, entry, pane_width),
             .agent_chat => self.drawAgentSettings(c, locale, page, entry),
             .unavailable => drawUnavailable(c, locale, page, entry),

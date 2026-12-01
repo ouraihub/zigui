@@ -193,6 +193,11 @@ pub fn closeStdin(self: *Child) void {
     self.stdin = null;
 }
 
+/// The process ID remains reserved while this child owns its process handle.
+pub fn processId(self: *const Child) u32 {
+    return api.GetProcessId(self.process);
+}
+
 /// Requests termination of the entire job, even if the root process has already exited.
 /// Idempotent. Does not close the pipes or wait for exit.
 pub fn terminate(self: *Child) void {

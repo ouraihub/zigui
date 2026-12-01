@@ -17,6 +17,7 @@ pub const CaptureView = enum {
     search_files_settings,
     window_layout_settings,
     panels_settings,
+    debugger_settings,
     keymap_settings,
     extensions,
     model_services,
@@ -82,6 +83,7 @@ pub const Options = struct {
                 std.mem.eql(u8, args[i], "--capture-search-files-settings") or
                 std.mem.eql(u8, args[i], "--capture-window-layout-settings") or
                 std.mem.eql(u8, args[i], "--capture-panels-settings") or
+                std.mem.eql(u8, args[i], "--capture-debugger-settings") or
                 std.mem.eql(u8, args[i], "--capture-keymap-settings") or
                 std.mem.eql(u8, args[i], "--capture-model-services") or
                 std.mem.eql(u8, args[i], "--capture-model-picker") or
@@ -134,6 +136,8 @@ pub const Options = struct {
                     .window_layout_settings
                 else if (std.mem.eql(u8, args[i], "--capture-panels-settings"))
                     .panels_settings
+                else if (std.mem.eql(u8, args[i], "--capture-debugger-settings"))
+                    .debugger_settings
                 else if (std.mem.eql(u8, args[i], "--capture-keymap-settings"))
                     .keymap_settings
                 else if (std.mem.eql(u8, args[i], "--capture-extensions"))
@@ -202,6 +206,7 @@ test "capture flags select one view and require a path" {
         .{ "--capture-search-files-settings", .search_files_settings },
         .{ "--capture-window-layout-settings", .window_layout_settings },
         .{ "--capture-panels-settings", .panels_settings },
+        .{ "--capture-debugger-settings", .debugger_settings },
         .{ "--capture-keymap-settings", .keymap_settings },
         .{ "--capture-extensions", .extensions },
         .{ "--capture-model-services", .model_services },

@@ -1,12 +1,13 @@
-//! The built-in LLDB profile speaks only stdio DAP, never adapter commands or reverse requests.
+//! The built-in LLDB profile speaks DAP, never accepting adapter commands or reverse requests.
 const std = @import("std");
 const proc = @import("zigui_proc");
+const Trace = @import("debugger_log.zig").Trace;
 const Value = std.json.Value;
 
 pub const max_body = 1024 * 1024;
-pub const first_continue = 5;
+pub const first_resume = 5;
 
-pub fn send(gpa: std.mem.Allocator, out: *std.Io.Writer, seq: u32, command: []const u8, arguments: anytype) !void {
+pub fn send(gpa: std.mem.Allocator, out: *std.Io.Writer, seq: u32, command: []const u8, arguments: anytype, io: std.Io, log: ?*Trace) !void {
     const body = try std.json.Stringify.valueAlloc(gpa, .{
         .type = "request",
         .seq = seq,
@@ -16,9 +17,10 @@ pub fn send(gpa: std.mem.Allocator, out: *std.Io.Writer, seq: u32, command: []co
     defer gpa.free(body);
     try proc.writeStdio(out, body);
     try out.flush();
+    if (log) |trace| trace.sent(io, command, seq, body.len);
 }
 
-pub fn initialize(gpa: std.mem.Allocator, out: *std.Io.Writer) !void {
+pub fn initialize(gpa: std.mem.Allocator, out: *std.Io.Writer, io: std.Io, log: ?*Trace) !void {
     try send(gpa, out, 1, "initialize", .{
         .clientID = "autocode",
         .adapterID = "lldb-dap",
@@ -28,8 +30,44 @@ pub fn initialize(gpa: std.mem.Allocator, out: *std.Io.Writer) !void {
         .supportsRunInTerminalRequest = false,
         .supportsStartDebuggingRequest = false,
         .@"$__lldb_sourceInitFile" = false,
-    });
+    }, io, log);
 }
+
+pub const Resume = enum {
+    continue_target,
+    next,
+    step_in,
+    step_out,
+
+    fn command(self: Resume) []const u8 {
+        return switch (self) {
+            .continue_target => "continue",
+            .next => "next",
+            .step_in => "stepIn",
+            .step_out => "stepOut",
+        };
+    }
+};
+
+pub const PendingResume = struct {
+    id: u32,
+    action: Resume,
+
+    pub fn sendRequest(self: PendingResume, gpa: std.mem.Allocator, out: *std.Io.Writer, io: std.Io, log: ?*Trace, thread: u32, granularity: ?[]const u8) !void {
+        const command = self.action.command();
+        if (self.action != .continue_target and granularity != null) {
+            try send(gpa, out, self.id, command, .{ .threadId = thread, .granularity = granularity.? }, io, log);
+        } else {
+            try send(gpa, out, self.id, command, .{ .threadId = thread }, io, log);
+        }
+    }
+
+    pub fn accept(self: PendingResume, message: Message) !bool {
+        if (message != .response or message.response.id != self.id) return false;
+        if (!message.response.ok or !std.mem.eql(u8, message.response.command, self.action.command())) return error.ResumeFailed;
+        return true;
+    }
+};
 
 pub fn field(object: Value, name: []const u8) Value {
     return if (object == .object) object.object.get(name) orelse .null else .null;
@@ -91,6 +129,7 @@ pub const Startup = struct {
     initialized_event: bool = false,
     breakpoint_ok: bool = false,
     configuration_ok: bool = false,
+    supports_stepping_granularity: bool = false,
 
     pub const Next = enum { ignore, launch, breakpoint, configure, ready };
 
@@ -107,6 +146,7 @@ pub const Startup = struct {
                         if (self.initialize_ok or !std.mem.eql(u8, reply.command, "initialize")) return error.InvalidDapMessage;
                         if (!reply.ok or !yes(field(reply.body, "supportsConfigurationDoneRequest"))) return error.IncompatibleAdapter;
                         self.initialize_ok = true;
+                        self.supports_stepping_granularity = yes(field(reply.body, "supportsSteppingGranularity"));
                         return .launch;
                     },
                     2 => {
@@ -154,6 +194,7 @@ test "reject reverse requests and require the breakpoint before configuration" {
     const capabilities = try std.json.parseFromSlice(Value, t.allocator, "{\"supportsConfigurationDoneRequest\":true}", .{});
     defer capabilities.deinit();
     try t.expectEqual(.launch, try startup.accept(.{ .response = .{ .id = 1, .command = "initialize", .ok = true, .body = capabilities.value } }));
+    try t.expect(!startup.supports_stepping_granularity);
     try t.expectEqual(.breakpoint, try startup.accept(.initialized));
     try t.expectError(error.UnverifiedBreakpoint, startup.accept(.{ .response = .{ .id = 3, .command = "setBreakpoints", .ok = false, .body = .null } }));
     const breakpoint = try std.json.parseFromSlice(Value, t.allocator, "{\"breakpoints\":[{\"verified\":true}]}", .{});
@@ -161,4 +202,54 @@ test "reject reverse requests and require the breakpoint before configuration" {
     try t.expectEqual(.configure, try startup.accept(.{ .response = .{ .id = 3, .command = "setBreakpoints", .ok = true, .body = breakpoint.value } }));
     try t.expectEqual(.ignore, try startup.accept(.{ .response = .{ .id = 4, .command = "configurationDone", .ok = true, .body = .null } }));
     try t.expectEqual(.ready, try startup.accept(.{ .response = .{ .id = 2, .command = "launch", .ok = true, .body = .null } }));
+}
+
+test "debugger step capabilities and checked responses" {
+    const t = std.testing;
+    var startup: Startup = .{};
+    const capabilities = try std.json.parseFromSlice(Value, t.allocator, "{\"supportsConfigurationDoneRequest\":true,\"supportsSteppingGranularity\":true}", .{});
+    defer capabilities.deinit();
+    try t.expect(!startup.supports_stepping_granularity);
+    try t.expectEqual(.launch, try startup.accept(.{ .response = .{ .id = 1, .command = "initialize", .ok = true, .body = capabilities.value } }));
+    try t.expect(startup.supports_stepping_granularity);
+
+    const pending: PendingResume = .{ .id = first_resume, .action = .step_in };
+    try t.expect(!try pending.accept(.{ .stopped = .{ .thread = 7, .breakpoint = false } }));
+    var reply: Message = .{ .response = .{ .id = first_resume + 1, .command = "stepIn", .ok = true, .body = .null } };
+    try t.expect(!try pending.accept(reply));
+    reply.response.id = first_resume;
+    reply.response.command = "stepOut";
+    try t.expectError(error.ResumeFailed, pending.accept(reply));
+    reply.response.command = "stepIn";
+    reply.response.ok = false;
+    try t.expectError(error.ResumeFailed, pending.accept(reply));
+    reply.response.ok = true;
+    try t.expect(try pending.accept(reply));
+}
+
+test "debugger step request omits unsupported granularity and never adds it to continue" {
+    const t = std.testing;
+    const Case = struct { action: Resume, command: []const u8, granularity: ?[]const u8, expected: []const u8 };
+    for ([_]Case{
+        .{ .action = .next, .command = "next", .granularity = "statement", .expected = "statement" },
+        .{ .action = .step_in, .command = "stepIn", .granularity = "instruction", .expected = "instruction" },
+        .{ .action = .step_out, .command = "stepOut", .granularity = "line", .expected = "line" },
+        .{ .action = .next, .command = "next", .granularity = null, .expected = "" },
+        .{ .action = .continue_target, .command = "continue", .granularity = "line", .expected = "" },
+    }) |case| {
+        var buffer: [512]u8 = undefined;
+        var out = std.Io.Writer.fixed(&buffer);
+        const pending: PendingResume = .{ .id = first_resume, .action = case.action };
+        try pending.sendRequest(t.allocator, &out, t.io, null, 7, case.granularity);
+        var input = std.Io.Reader.fixed(out.buffered());
+        var body: [512]u8 = undefined;
+        var frames = proc.StdioReader.init(&input, &body);
+        const parsed = try std.json.parseFromSlice(Value, t.allocator, (try frames.next()).?, .{});
+        defer parsed.deinit();
+        try t.expectEqualStrings(case.command, text(field(parsed.value, "command")));
+        const args = field(parsed.value, "arguments");
+        try t.expectEqual(@as(?u32, 7), positive(field(args, "threadId")));
+        try t.expectEqualStrings(case.expected, text(field(args, "granularity")));
+        if (case.expected.len == 0) try t.expect(!args.object.contains("granularity"));
+    }
 }

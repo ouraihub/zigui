@@ -134,6 +134,11 @@ pub fn addWorkbench(
         .target = target,
         .optimize = optimize,
     });
+    const debugger_contract = b.createModule(.{
+        .root_source_file = b.path("app/autocode/contracts/debugger_trace.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
     const shell = b.createModule(.{
         .root_source_file = b.path("app/autocode/shell/root.zig"),
         .target = target,
@@ -151,6 +156,7 @@ pub fn addWorkbench(
             .{ .name = "zigui_model_services_view", .module = model_services_view },
             .{ .name = "zigui_package_install_view", .module = package_install_view },
             .{ .name = "autocode_terminal_contract", .module = terminal_contract },
+            .{ .name = "autocode_debugger_trace", .module = debugger_contract },
             .{ .name = "autocode_syntax", .module = syntax },
         },
     });
@@ -183,6 +189,9 @@ pub fn addWorkbench(
     panel_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = settings, .filters = &.{"Panels settings"} })).step);
     panel_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = project, .filters = &.{ "Git panel reads", "Git writes", "project tree operations" } })).step);
     panel_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shell, .filters = &.{ "project panel", "project tree sorts", "project auto-reveal", "current file diagnostics", "configured search and debugger", "project search dock", "debugger deadline", "outline jumps", "outline groups", "LSP references show read-only excerpts", "Git grouping", "Git write review", "terminal docking", "comparison aligns", "live Markdown navigation" } })).step);
+    const debugger_tests = b.step("test-autocode-debugger", "Check Debugger settings and local DAP behavior");
+    debugger_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = settings, .filters = &.{"Debugger settings"} })).step);
+    debugger_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shell, .filters = &.{ "Debugger settings", "debugger step", "debugger trace", "debugger deadline" } })).step);
     if (target.result.os.tag != .windows) return;
     const provider_tests = b.addRunArtifact(b.addTest(.{ .root_module = provider }));
     b.step("test-model-services", "Run model service configuration and discovery tests").dependOn(&provider_tests.step);
@@ -300,9 +309,12 @@ pub fn addWorkbench(
             .{ .name = "zigui_package_install", .module = package_install },
             .{ .name = "autocode_language_contract", .module = language_contract },
             .{ .name = "autocode_terminal_contract", .module = terminal_contract },
+            .{ .name = "autocode_debugger_trace", .module = debugger_contract },
             .{ .name = "vterm_c", .module = vterm },
         },
     }) });
+    exe.root_module.linkSystemLibrary("ws2_32", .{});
+    exe.root_module.linkSystemLibrary("iphlpapi", .{});
     const icon_dir = "app/autocode/platform/windows/";
     exe.root_module.addWin32ResourceFile(.{
         .file = b.path(icon_dir ++ "autocode.rc"),
@@ -312,6 +324,7 @@ pub fn addWorkbench(
     test_workbench.dependOn(&location_test.step);
     b.step("test-autocode-integration", "Run desktop composition and adapter tests").dependOn(&location_test.step);
     panel_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{"file selection reuses a project"} })).step);
+    debugger_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{ "Debugger settings", "debugger step", "debugger trace", "debugger breakpoints", "debugger TCP", "debug target", "reject reverse requests" } })).step);
     exe.subsystem = .windows;
     b.installArtifact(exe);
     b.installDirectory(.{

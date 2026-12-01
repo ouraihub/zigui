@@ -172,6 +172,7 @@ fn decode(arena: Allocator, comptime id: E.Id, raw: Value) Error!?E.Value {
                 return .{ .text = raw.string };
             }
             // Variants with payloads are objects keyed by the variant name.
+            if (id == .debugger_stepping_granularity and raw != .string) return error.InvalidSettings;
             const name = switch (raw) {
                 .string => |text| text,
                 .object => |object| if (object.count() == 1) object.keys()[0] else return error.InvalidSettings,
@@ -335,4 +336,45 @@ test "Panels settings roundtrip through the editor and shared terminal change pa
     try t.expect(s.get(.project_panel_scrollbar_show, null) == null);
     try t.expect(E.available.contains(.search_panel_dock));
     try t.expect(E.available.contains(.outline_panel_auto_fold_dirs));
+}
+
+test "Debugger settings defaults and JSONC patch roundtrip" {
+    const t = std.testing;
+    const Granularity = E.debugger.SteppingGranularity;
+    const defaults: E.Settings = .{};
+    try t.expectEqual(Granularity.line, defaults.choice(Granularity, .debugger_stepping_granularity, null));
+    try t.expectEqual(@as(f32, 2000), defaults.number(.debugger_timeout, null));
+    try t.expect(defaults.flag(.debugger_save_breakpoints, null));
+    try t.expect(defaults.flag(.debugger_log_dap_communications, null));
+    try t.expect(defaults.flag(.debugger_format_dap_log_messages, null));
+
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var source: []const u8 = "{ // retain comment\n\"debugger\": {\"unrelated\":true,},\n}";
+    const changes = [_]E.Change{
+        .{ .id = .debugger_stepping_granularity, .value = .{ .choice = @backingInt(Granularity.instruction) } },
+        .{ .id = .debugger_save_breakpoints, .value = .{ .flag = false } },
+        .{ .id = .debugger_timeout, .value = .{ .number = 0 } },
+        .{ .id = .debugger_log_dap_communications, .value = .{ .flag = false } },
+        .{ .id = .debugger_format_dap_log_messages, .value = .{ .flag = false } },
+    };
+    for (changes) |change| source = try @import("theme_save.zig").patchEditor(a, source, change);
+    try t.expect(std.mem.find(u8, source, "// retain comment") != null);
+    const root = try json.parse(a, a, source);
+    try t.expect(json.field(json.field(root, "debugger").?, "unrelated").?.bool);
+    var merge: Merge = .{};
+    try merge.apply(a, root);
+    const settings = merge.finish();
+    for (changes) |change| try t.expectEqualDeep(change.value, settings.explicit(change.id, null));
+}
+
+test "Debugger settings reject invalid granularity and out-of-range timeouts" {
+    const t = std.testing;
+    for ([_]i64{ 0, 60000 }) |n|
+        try t.expectEqual(@as(f32, @floatFromInt(n)), (try decode(t.allocator, .debugger_timeout, .{ .integer = n })).?.number);
+    for ([_]i64{ -1, 60001 }) |n|
+        try t.expectError(error.InvalidSettings, decode(t.allocator, .debugger_timeout, .{ .integer = n }));
+    try t.expectError(error.InvalidSettings, decode(t.allocator, .debugger_timeout, .{ .float = 0.5 }));
+    try t.expectError(error.InvalidSettings, decode(t.allocator, .debugger_stepping_granularity, .{ .string = "word" }));
 }

@@ -103,3 +103,20 @@ test "languages and tools topics support search and scoped changes through Confi
     try t.expect(tester.has("Insert Mode"));
     try t.expect(!tester.has("Enable Language Server"));
 }
+
+test "Debugger settings General shows all controls and queues a global change" {
+    var page: Page = .{};
+    defer page.deinit();
+    page.show(.debugger);
+    page.topic_index = 0;
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 900, .h = 743 } });
+    defer tester.deinit();
+    tester.frame(ui.View.init(&page, View.draw));
+    for (E.debugger.fields) |field|
+        try t.expect(tester.has(if (field.kind == .number) "Edit Timeout" else field.title.en));
+    try tester.click("Save Breakpoints");
+    const change = page.requested.?.editor;
+    try t.expectEqual(E.Id.debugger_save_breakpoints, change.id);
+    try t.expectEqual(null, change.language);
+    try t.expect(!change.value.?.flag);
+}

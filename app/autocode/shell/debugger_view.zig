@@ -5,7 +5,7 @@ const tr = @import("settings_content.zig").localized;
 
 pub const State = struct {
     open: bool = false,
-    request: ?enum { prepare, approve, deny, continue_target, stop } = null,
+    request: ?enum { prepare, approve, deny, continue_target, next, step_in, step_out, stop } = null,
     status: Status = .idle,
     target: ?ui.EditBuffer = null,
     line: ?ui.EditBuffer = null,
@@ -14,6 +14,10 @@ pub const State = struct {
     approval: ?[]const u8 = null,
     eligible: bool = false,
     deadline: ?u64 = null,
+    tcp: bool = false,
+    supports_granularity: bool = false,
+    trace: @import("debugger_trace_view.zig").State = .{},
+    breakpoint_store_failed: bool = false,
 
     pub const Status = enum {
         idle,
@@ -35,6 +39,7 @@ pub const State = struct {
         stopped,
         ended,
         timed_out,
+        tcp_timed_out,
         failed,
 
         fn label(self: Status, l: Locale) []const u8 {
@@ -58,6 +63,7 @@ pub const State = struct {
                 .stopped => tr(l, "Stopped", "已停止"),
                 .ended => tr(l, "Debug target exited", "调试目标已退出"),
                 .timed_out => tr(l, "The adapter did not respond in time.", "调试适配器响应超时。"),
+                .tcp_timed_out => tr(l, "Could not connect to the local TCP adapter before the deadline.", "连接本地 TCP 调试适配器超时。"),
                 .failed => tr(l, "The debugger could not start or the session failed.", "调试器无法启动或调试会话失败。"),
             };
         }
@@ -83,10 +89,12 @@ pub const State = struct {
         defer content.end();
         self.drawFields(c, l);
         self.drawActions(c, l);
+        self.trace.draw(c, l);
     }
 
     fn drawFields(self: *State, c: *ui.Context, l: Locale) void {
         ui.text(c, self.status.label(l), .{ .wrap = true });
+        if (self.breakpoint_store_failed) ui.text(c, tr(l, "Could not read or save the breakpoint.", "无法读取或保存断点。"), .{ .wrap = true, .color = c.theme.muted });
         if (self.approval) |details| {
             ui.text(c, details, .{ .wrap = true });
         } else if (!self.busy()) {
@@ -107,6 +115,8 @@ pub const State = struct {
             _ = ui.textField(c, target, &self.target.?, .{ .key = "target", .placeholder = "app.exe" });
             ui.text(c, line, .{ .wrap = true });
             _ = ui.textField(c, line, &self.line.?, .{ .key = "line" });
+            const transport = if (self.tcp) tr(l, "Transport: Local TCP", "传输方式：本地 TCP") else tr(l, "Transport: Standard I/O", "传输方式：标准输入输出");
+            if (ui.button(c, transport, .{ .key = "debugger-transport", .disabled = !self.eligible, .truncate = true }).clicked) self.tcp = !self.tcp;
         }
     }
 
@@ -117,6 +127,10 @@ pub const State = struct {
         } else if (self.busy()) {
             if (self.status == .breakpoint or self.status == .paused) {
                 if (ui.button(c, tr(l, "Continue", "继续"), .{ .key = "continue" }).clicked) self.request = .continue_target;
+                if (ui.button(c, tr(l, "Step Over", "单步跳过"), .{ .key = "step-over" }).clicked) self.request = .next;
+                if (ui.button(c, tr(l, "Step Into", "单步进入"), .{ .key = "step-into" }).clicked) self.request = .step_in;
+                if (ui.button(c, tr(l, "Step Out", "单步跳出"), .{ .key = "step-out" }).clicked) self.request = .step_out;
+                if (!self.supports_granularity) ui.text(c, tr(l, "Stepping uses the adapter's default granularity.", "单步执行使用适配器的默认粒度。"), .{ .wrap = true, .color = c.theme.muted });
             }
             if (ui.button(c, tr(l, "Stop", "停止"), .{ .key = "stop" }).clicked) self.request = .stop;
         } else if (ui.button(c, tr(l, "Review launch", "审核启动"), .{ .key = "prepare", .disabled = !self.eligible }).clicked) {
@@ -124,7 +138,7 @@ pub const State = struct {
         }
     }
 
-    fn busy(self: State) bool {
+    fn busy(self: *const State) bool {
         return switch (self.status) {
             .preparing, .starting, .running, .breakpoint, .paused => true,
             else => false,
