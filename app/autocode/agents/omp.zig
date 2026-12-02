@@ -65,6 +65,7 @@ fn configure(link: wire.Link, model: ?events.ModelChoice, native: bool, effort: 
     const state = try request(link, .{ .type = "get_state", .id = "4" }, false);
     defer state.deinit();
     const data = get(state.value, "data");
+    if (wire.nativeId(data, "sessionId")) |native_id| try link.emit(.{ .native_id = native_id });
     if (model) |choice| {
         const actual = get(data, "model");
         if (!eq(get(actual, "provider"), choice.provider.?) or !eq(get(actual, "id"), choice.id)) return error.Protocol;

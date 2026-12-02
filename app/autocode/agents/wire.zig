@@ -124,6 +124,12 @@ pub fn uint(value: Value) ?u64 {
     return @intCast(value.integer);
 }
 
+pub fn nativeId(value: Value, key: []const u8) ?[]const u8 {
+    const id = text(value, key) orelse return null;
+    if (id.len == 0 or id.len > 512 or std.mem.indexOfScalar(u8, id, 0) != null) return null;
+    return id;
+}
+
 pub fn boundedText(value: []const u8, limit: usize) []const u8 {
     var end = @min(value.len, limit);
     while (end < value.len and value[end] & 0xc0 == 0x80) end -= 1;

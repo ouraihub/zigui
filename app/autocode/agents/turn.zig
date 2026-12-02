@@ -136,7 +136,7 @@ pub const Turn = struct {
 
     pub fn release(gpa: Allocator, event: events.Event) void {
         switch (event) {
-            .text_delta, .text_completed, .thought_delta => |text| gpa.free(text),
+            .text_delta, .text_completed, .thought_delta, .native_id => |text| gpa.free(text),
             .tool_started => |item| gpa.free(item.label),
             .permission_requested => |item| gpa.free(item.summary),
             else => {},
@@ -278,7 +278,7 @@ pub const Turn = struct {
     fn emit(ptr: *anyopaque, event: events.Event) !void {
         const self: *Turn = @ptrCast(@alignCast(ptr));
         const size = switch (event) {
-            .text_delta, .text_completed, .thought_delta => |text| text.len,
+            .text_delta, .text_completed, .thought_delta, .native_id => |text| text.len,
             .tool_started => |item| item.label.len,
             .permission_requested => |item| item.summary.len,
             else => 0,
@@ -294,6 +294,7 @@ pub const Turn = struct {
             .text_delta => |text| .{ .text_delta = try self.gpa.dupe(u8, text) },
             .text_completed => |text| .{ .text_completed = try self.gpa.dupe(u8, text) },
             .thought_delta => |text| .{ .thought_delta = try self.gpa.dupe(u8, text) },
+            .native_id => |text| .{ .native_id = try self.gpa.dupe(u8, text) },
             .tool_started => |item| .{ .tool_started = .{ .id = item.id, .label = try self.gpa.dupe(u8, item.label) } },
             .permission_requested => |item| .{ .permission_requested = .{ .id = item.id, .summary = try self.gpa.dupe(u8, item.summary) } },
             else => event,

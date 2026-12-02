@@ -63,8 +63,8 @@ pub fn run(link: wire.Link, cwd: []const u8, prompt: []const u8) !wire.Outcome {
                 phase = .new_session;
             },
             .new_session => {
-                const id_string = text(result, "sessionId") orelse return error.Protocol;
-                if (id_string.len == 0) return error.Protocol;
+                const id_string = wire.nativeId(result, "sessionId") orelse return error.Protocol;
+                try link.emit(.{ .native_id = id_string });
                 session = try link.gpa.dupe(u8, id_string);
                 try request(link, .prompt, "session/prompt", .{
                     .sessionId = id_string,

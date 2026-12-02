@@ -28,7 +28,7 @@ pub const Event = union(enum) {
     thought_delta: []const u8,
     text_completed: []const u8,
     text_boundary,
-    text_boundary,
+    native_id: []const u8,
     tool_started: struct { id: u64, label: []const u8 },
     tool_finished: struct { id: u64, failed: bool },
     permission_requested: struct { id: u64, summary: []const u8 },

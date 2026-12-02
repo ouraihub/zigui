@@ -17,6 +17,7 @@ pub fn run(link: wire.Link, _: []const u8, prompt: []const u8) !wire.Outcome {
             const id = wire.uint(get(frame, "id")) orelse continue;
             if (!sent and id == 1) {
                 if (!eq(get(frame, "command"), "get_state") or !wire.yes(get(frame, "success"))) return error.Protocol;
+                if (wire.nativeId(get(frame, "data"), "sessionId")) |native_id| try link.emit(.{ .native_id = native_id });
                 try link.send(.{ .type = "prompt", .id = @as(u64, 2), .message = prompt });
                 sent = true;
             } else if (sent and id == 2) {
