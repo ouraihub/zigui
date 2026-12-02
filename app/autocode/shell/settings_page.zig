@@ -266,7 +266,7 @@ pub const Page = struct {
             .panels => @import("settings_panels.zig").draw(self, c, locale, page, entry, pane_width),
             .debugger => @import("settings_debugger.zig").draw(self, c, locale, page, entry, pane_width),
             .terminal, .terminal_environment, .terminal_font, .terminal_display, .terminal_behavior, .terminal_layout, .terminal_advanced, .terminal_toolbar, .terminal_scrollbar => terminal_view.drawTerminal(self, c, locale, page, entry, pane_width),
-            .agent_chat => self.drawAgentSettings(c, locale, page, entry),
+            .agent_chat => @import("settings_agent_chat.zig").draw(self, c, locale, page, entry, pane_width),
             .unavailable => drawUnavailable(c, locale, page, entry),
         };
         // A content action can request another page; that page's controls are built next pass.
@@ -291,20 +291,6 @@ pub const Page = struct {
             if (ui.button(c, entry.label(locale), .{ .key = @tagName(section), .variant = .ghost, .selected = self.section == section }).clicked)
                 self.show(section);
         }
-    }
-
-    fn drawAgentSettings(self: *Page, c: *ui.Context, locale: i18n.Locale, page: ui.Div, entry: nav.Entry) ui.Id {
-        const model_services = self.services != null;
-        const header = content_view.pageHeader(c, locale, page, entry);
-        const message = if (model_services) content_view.localized(locale, "Choose the default engine and model source for new chats in Coding Partners. Manage providers, endpoints, and keys in Model Services.", "在编码搭档中选择新对话的默认引擎与模型来源。在模型服务中管理服务商、线路和密钥。") else content_view.localized(locale, "Choose the default engine for new chats in Coding Partners. Model services are unavailable in this session.", "在编码搭档中选择新对话的默认引擎。此会话无法使用模型服务。");
-        ui.text(c, message, .{ .wrap = true, .color = c.theme.muted });
-        const actions = ui.div(c).wFull().itemsStart().gap(c.theme.controls.gap).shrink(0);
-        defer actions.end();
-        if (ui.button(c, content_view.localized(locale, "Open Coding Partners", "打开编码搭档"), .{ .key = "open-partners", .truncate = true }).clicked)
-            self.show(.partners);
-        if (model_services and ui.button(c, content_view.localized(locale, "Open Model Services", "打开模型服务"), .{ .key = "open-services", .truncate = true }).clicked)
-            self.show(.services);
-        return c.preferredFocusWithin(actions.id()) orelse header;
     }
 };
 

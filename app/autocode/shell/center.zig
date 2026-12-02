@@ -165,8 +165,19 @@ pub const Center = struct {
     /// Moves to a known destination; an unavailable direction has no effect.
     pub fn step(self: *Center, app: *shell.Shell, forward: bool) void {
         if (!self.canStep(forward) or app.workspace.open_request != null) return;
-        if (forward) self.cursor += 1 else self.cursor -= 1;
-        const target = self.entries[self.cursor];
+        var at = self.cursor;
+        while (true) {
+            if (forward) {
+                if (at + 1 >= self.count) return;
+                at += 1;
+            } else {
+                if (at == 0) return;
+                at -= 1;
+            }
+            if (app.agent_chat_enabled or self.entries[at] != .chat) break;
+        }
+        self.cursor = at;
+        const target = self.entries[at];
         app.active_tab = std.meta.activeTag(target);
         app.focus_request = .center;
         switch (target) {
@@ -208,7 +219,8 @@ pub fn draw(app: *shell.Shell, c: *ui.Context, extent: ui.Size) ?ui.Id {
     const center = ui.div(c).wFull().h(0).grow(1).clip()
         .bg(th.content_background orelse th.background);
     defer center.end();
-    const companion: Tab = if (app.conversation != null) .chat else .overview;
+    const chat_visible = app.agent_chat_enabled and app.conversation != null;
+    const companion: Tab = if (chat_visible) .chat else .overview;
     const horizontal = extent.w >= 2 * pane_min_width + m.inset;
     const prefs = &app.workspace.editor_settings;
     if (!prefs.flag(.preview_tabs_enabled, null)) {
@@ -234,16 +246,16 @@ pub fn draw(app: *shell.Shell, c: *ui.Context, extent: ui.Size) ?ui.Id {
         {
             const items = ui.div(c).row().wFull().hFull().gap(m.inset).itemsCenter().scrollX();
             defer items.end();
-            const name = if (app.conversation) |chat| chat.title(c, locale) else locale.text(.overview);
+            const name = if (chat_visible) app.conversation.?.title(c, locale) else locale.text(.overview);
             if (ui.tabButton(c, "companion", name, app.active_tab == companion).clicked) {
                 app.active_tab = companion;
             }
-            if (show_buttons) if (app.conversation) |chat| {
-                if (chat.newMenu(c, locale, false)) {
+            if (show_buttons and chat_visible) {
+                if (app.conversation.?.newMenu(c, locale, false)) {
                     app.active_tab = .chat;
                     app.focus_request = .center;
                 }
-            };
+            }
             tab_strip.draw(app, c, if (pinned_row) state.tabs.pinned else 0, state.tabs.list.items.len);
             tab_strip.resultsTab(app, c);
             if (app.workspace_open and state.tabs.list.items.len == 0) {
@@ -293,7 +305,7 @@ pub fn draw(app: *shell.Shell, c: *ui.Context, extent: ui.Size) ?ui.Id {
     const body = ui.div(c).wFull().h(0).grow(1).gap(m.inset).bg(th.border).clip();
     defer body.end();
     const pane_height = @max(0, extent.h - chrome_height);
-    if (state.split) |split| {
+    if (state.split) |split| if (chat_visible or split.moved != .chat) {
         const across = split.direction == .left or split.direction == .right;
         if (!state.zoomed and (if (across) horizontal else vertical)) {
             if (across) _ = body.row();
@@ -306,7 +318,7 @@ pub fn draw(app: *shell.Shell, c: *ui.Context, extent: ui.Size) ?ui.Id {
             return (if (app.active_tab == first) first_focus else second_focus) orelse
                 c.preferredFocusWithin(tabs_id);
         }
-    }
+    };
     return pane(app, c, app.active_tab, false, false, pane_height) orelse
         c.preferredFocusWithin(tabs_id);
 }

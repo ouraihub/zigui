@@ -26,11 +26,11 @@ pub fn draw(self: *Conversation, c: *ui.Context, locale: Locale, sources: compos
         .gap(m.gap).itemsCenter().clip();
     c.node(outer.index).style.padding.bottom = 4 * m.gap;
     defer outer.end();
-    const scroll_remaining = drawTranscript(session, c, locale, if (run) |r| r.stopping else false, &self.intent);
+    const scroll_remaining = drawTranscript(session, c, locale, if (run) |r| r.stopping else false, self.compact_transcript, &self.intent);
     return if (session.kind == .local) drawComposer(self, session, c, locale, scroll_remaining, run, sources) else null;
 }
 
-fn drawTranscript(session: *Session, c: *ui.Context, locale: Locale, stopping: bool, intent: *?Conversation.Intent) f32 {
+fn drawTranscript(session: *Session, c: *ui.Context, locale: Locale, stopping: bool, compact: bool, intent: *?Conversation.Intent) f32 {
     const th = c.theme;
     const m = th.controls;
     if (session.kind != .local) {
@@ -53,9 +53,24 @@ fn drawTranscript(session: *Session, c: *ui.Context, locale: Locale, stopping: b
         const remaining = c.scrollRemainingY(body.id());
         defer body.end();
         const entries = session.transcript.transcript();
+        if (compact) {
+            for (entries) |*entry| {
+                if (!compactHidden(entry)) continue;
+                const label = if (session.show_compact_details)
+                    (if (locale == .zh_cn) "折叠活动详情" else "Collapse activity details")
+                else
+                    (if (locale == .zh_cn) "展开活动详情" else "Expand activity details");
+                if (ui.button(c, label, .{ .key = "chat-compact-details", .variant = .ghost }).clicked) {
+                    session.show_compact_details = !session.show_compact_details;
+                    c.changed = true;
+                }
+                break;
+            }
+        }
         if (entries.len == 0) {
             ui.text(c, labels(locale).empty, .{ .color = th.muted, .wrap = true });
         } else for (entries, 0..) |*entry, index| {
+            if (compact and !session.show_compact_details and compactHidden(entry)) continue;
             c.keyInt(index);
             const message = ui.div(c).wFull().gap(m.inset);
             defer message.end();
@@ -69,6 +84,14 @@ fn drawTranscript(session: *Session, c: *ui.Context, locale: Locale, stopping: b
         });
     }
     return scroll_remaining;
+}
+
+fn compactHidden(entry: *const agent.Entry) bool {
+    return switch (entry.*) {
+        .tool => |item| item.status != .running,
+        .permission => |item| item.status != .pending,
+        else => false,
+    };
 }
 
 fn drawComposer(self: *Conversation, session: *Session, c: *ui.Context, locale: Locale, scroll_remaining: f32, run: ?Conversation.Run, sources: composer.Sources) ?Command {

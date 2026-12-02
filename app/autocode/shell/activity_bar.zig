@@ -41,7 +41,7 @@ pub fn draw(s: *Shell, c: *ui.Context, rail_width: f32) ui.Id {
         }).clicked) s.toggleSidebar(.git);
     }
     if (s.conversation != null) {
-        sidebarButton(s, c, .conversations, side, icon_size);
+        if (s.agent_chat_enabled) sidebarButton(s, c, .conversations, side, icon_size);
     } else {
         if (ui.iconButton(c, "right", s.locale.text(.chat), .chat, .{
             .size = side,

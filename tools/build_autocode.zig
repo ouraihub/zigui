@@ -177,6 +177,9 @@ pub fn addWorkbench(
         all.dependOn(&tests.step);
     }
     b.step("test-autocode-shell", "Test the shell without backend implementations").dependOn(&shell_tests.step);
+    const chat_tests = b.step("test-autocode-agent-chat", "Check Agent Chat settings and conversation presentation");
+    chat_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = settings, .filters = &.{ "Agent Chat", "agent send shortcut" } })).step);
+    chat_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shell, .filters = &.{ "Agent Chat", "local conversation submission", "streamed blocks and consent", "a recording renders", "live Markdown follows", "backend selection sends", "composer picker scopes", "managed default and explicit selection" } })).step);
     const search_tests = b.step("test-autocode-search", "Test search matching, document navigation, and file finder policies");
     search_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = syntax, .filters = &.{"search matcher"} })).step);
     search_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = project, .filters = &.{ "workspace search", "search context", "scan policy", "workspace worker" } })).step);

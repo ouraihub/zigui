@@ -64,6 +64,7 @@ pub const Shell = struct {
     /// Borrowed for the window lifetime; independent of the active file icon theme.
     activity_icons: ?*ui.SvgCache = null,
     conversation: ?*Conversation = null,
+    agent_chat_enabled: bool = true,
     terminal: ?*TerminalPane = null,
     focus_request: ?FocusDestination = null,
     project_name: ?[]const u8 = null,
@@ -140,7 +141,7 @@ pub const Shell = struct {
         s.workspace_open = false;
         s.center.split = null;
         s.center.zoomed = false;
-        if (s.active_tab == .workspace) s.active_tab = if (s.conversation != null) .chat else .overview;
+        if (s.active_tab == .workspace) s.active_tab = if (s.agent_chat_enabled and s.conversation != null) .chat else .overview;
         s.focus_request = .center;
     }
 
@@ -160,7 +161,7 @@ pub const Shell = struct {
 
     pub fn hideExtensions(s: *Shell) void {
         s.extensions_open = false;
-        if (s.active_tab == .extensions) s.active_tab = if (s.conversation != null) .chat else .overview;
+        if (s.active_tab == .extensions) s.active_tab = if (s.agent_chat_enabled and s.conversation != null) .chat else .overview;
         s.focus_request = .center;
     }
 
@@ -490,6 +491,7 @@ pub const Shell = struct {
     }
 
     pub fn revealConversation(s: *Shell, c: *ui.Context) void {
+        if (!s.agent_chat_enabled) return;
         s.active_tab = .chat;
         s.focus_request = .center;
         c.changed = true;

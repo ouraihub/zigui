@@ -23,11 +23,15 @@ pub const Session = struct {
     source: ?u32 = null,
     model: ?events.ModelChoice = null,
     effort: ?events.Effort = null,
+    // Inherited effort can only apply after choosing a model with a matching capability.
+    inherited_effort: ?events.Effort = null,
+    deny_requests: bool = false,
     source_failed: bool = false,
     model_rejected: bool = false,
     missing_backend: bool = false,
     retry_enabled: bool = false,
     reveal_end: bool = false,
+    show_compact_details: bool = false,
 
     fn init(allocator: Allocator) Session {
         return .{ .draft = .init(allocator), .transcript = .init(allocator) };
@@ -77,6 +81,13 @@ pub const Conversation = struct {
     active: usize = 0,
     search: ui.EditBuffer,
     default_backend: ?events.Backend = null,
+    /// Visibility of Pi, OMP, and DSH in the new-chat menu. Local notes remain available.
+    enabled_backends: [3]bool = .{ true, true, true },
+    deny_requests: [3]bool = @splat(false),
+    compact_transcript: bool = false,
+    compact_model_picker: bool = false,
+    default_effort: enum { last_used, off, minimal, low, medium, high, xhigh, max } = .last_used,
+    last_effort: [3]?events.Effort = @splat(null),
     sources: [3]?u32 = @splat(null),
     sidebar_menu: bool = false,
     central_menu: bool = false,
@@ -222,7 +233,21 @@ pub const Conversation = struct {
     pub fn newSession(self: *Conversation, backend: ?events.Backend) Allocator.Error!usize {
         var session = Session.init(self.allocator);
         session.backend = backend;
-        if (backend) |engine| session.source = self.sources[@backingInt(engine)];
+        if (backend) |engine| {
+            const index = @backingInt(engine);
+            session.source = self.sources[index];
+            session.deny_requests = self.deny_requests[index];
+            if (engine == .omp) session.inherited_effort = switch (self.default_effort) {
+                .last_used => self.last_effort[index],
+                .off => .off,
+                .minimal => .minimal,
+                .low => .low,
+                .medium => .medium,
+                .high => .high,
+                .xhigh => .xhigh,
+                .max => .max,
+            };
+        }
         try self.sessions.append(self.allocator, session);
         self.active = self.sessions.items.len;
         return self.active;
@@ -268,6 +293,7 @@ pub const Conversation = struct {
             .selection = session.model,
             .effort = session.effort,
             .favorites = favorites.items,
+            .compact = self.compact_model_picker,
             .disabled = disabled or (session.source != null and (provider == null or
                 !provider.?.enabled or provider.?.lines.len == 0 or
                 provider.?.enabledKeyCount() == 0)) or (session.source == null and backend != .omp),
@@ -291,13 +317,18 @@ pub const Conversation = struct {
                     if (effortMask(provider, self.native_models, next) & effortBit(effort) == 0)
                         session.effort = null;
                 }
+                if (backend == .omp and session.effort == null) if (session.inherited_effort) |effort| {
+                    if (next != null and effortMask(provider, self.native_models, next) & effortBit(effort) != 0)
+                        session.effort = effort;
+                };
             },
             .effort => |picked| {
                 if (picked) |effort| {
-                    if (backend != .omp or effortMask(provider, self.native_models, session.model) &
-                        effortBit(effort) == 0) return;
+                    if (backend != .omp or effortMask(provider, self.native_models, session.model) & effortBit(effort) == 0) return;
                 }
                 session.effort = picked;
+                session.inherited_effort = null;
+                self.last_effort[@backingInt(backend)] = picked;
                 session.model_rejected = false;
             },
             .favorite => |picked| {

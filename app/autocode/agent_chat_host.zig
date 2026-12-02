@@ -1,0 +1,59 @@
+//! Project saved Agent Chat settings into the current workbench and Windows runtime.
+const Workbench = @import("workbench.zig").Workbench;
+const E = @import("autocode_settings_contract").editor;
+
+pub fn project(app: *Workbench) void {
+    const prefs = &app.config.editor;
+    const shell = &app.shell;
+    const chat = shell.conversation orelse return;
+    const enabled = prefs.flag(.agent_chat_enabled, null);
+    if (!enabled and shell.agent_chat_enabled) {
+        app.agent.cancelProject(chat);
+        chat.sidebar_menu = false;
+        chat.central_menu = false;
+        chat.model_popup.open = false;
+        if (shell.left.active == .conversations) {
+            shell.left.active = .project;
+            shell.left.panel.open = false;
+        }
+        if (shell.active_tab == .chat) shell.active_tab = if (shell.workspace_open) .workspace else .overview;
+        shell.focus_request = .center;
+    }
+    if (enabled and !shell.agent_chat_enabled and shell.active_tab == .overview) shell.active_tab = .chat;
+    shell.agent_chat_enabled = enabled;
+    chat.submit = if (prefs.choice(enum { enter, modifier_enter }, .agent_chat_send_with, null) == .modifier_enter) .modifier_enter else .enter;
+    chat.compact_transcript = prefs.flag(.agent_chat_compact_transcript, null);
+    chat.compact_model_picker = prefs.choice(enum { full, compact }, .agent_chat_model_picker, null) == .compact;
+    chat.default_effort = prefs.choice(@TypeOf(chat.default_effort), .agent_chat_default_effort, null);
+    chat.enabled_backends = .{ prefs.flag(.agent_chat_pi, null), prefs.flag(.agent_chat_omp, null), prefs.flag(.agent_chat_dsh, null) };
+    chat.deny_requests = .{
+        prefs.choice(enum { ask, deny }, .agent_chat_pi_permission, null) == .deny,
+        prefs.choice(enum { ask, deny }, .agent_chat_omp_permission, null) == .deny,
+        prefs.choice(enum { ask, deny }, .agent_chat_dsh_permission, null) == .deny,
+    };
+    syncAwake(app);
+}
+
+pub const Notice = enum { done, input, failed };
+
+pub fn sound(prefs: *const E.Settings, notice: Notice) void {
+    const id: E.Id = switch (notice) {
+        .done => .agent_chat_sound_when_done,
+        .input => .agent_chat_sound_when_needs_input,
+        .failed => .agent_chat_sound_on_error,
+    };
+    if (prefs.flag(id, null)) _ = MessageBeep(switch (notice) {
+        .done => 0x40,
+        .input => 0x30,
+        .failed => 0x10,
+    });
+}
+
+pub fn syncAwake(app: *Workbench) void {
+    const active = app.agent.worker != null and app.config.editor.flag(.agent_chat_prevent_idle_sleep, null);
+    if (active == app.agent_sleep_inhibited) return;
+    app.agent_sleep_inhibited = SetThreadExecutionState(if (active) 0x80000001 else 0x80000000) != 0 and active;
+}
+
+extern "kernel32" fn SetThreadExecutionState(u32) callconv(.winapi) u32;
+extern "user32" fn MessageBeep(u32) callconv(.winapi) i32;

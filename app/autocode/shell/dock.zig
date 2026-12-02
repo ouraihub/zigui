@@ -96,7 +96,7 @@ pub fn drawBody(s: *Shell, c: *ui.Context) ui.Id {
     const right_taken = (if (right) right_w + grip else @as(f32, 0)) + (if (dock == .right) terminal_w + grip else @as(f32, 0));
     c.key("dock-columns");
     const columns = ui.div(c).row().w(0).grow(1).hFull().itemsStart().clip();
-    if (!left or s.left.active != .conversations) if (s.conversation) |chat| {
+    if ((!left and !panel_right) or s.left.active != .conversations) if (s.conversation) |chat| {
         chat.sidebar_menu = false;
     };
     var sidebar: ?ui.Id = null;

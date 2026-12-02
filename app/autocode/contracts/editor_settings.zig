@@ -8,16 +8,17 @@ pub const window_layout = @import("window_layout_data.zig");
 pub const panels = @import("panels_data.zig");
 pub const debugger = @import("debugger_data.zig");
 pub const version_control = @import("version_control_data.zig");
+pub const agent_chat = @import("agent_chat_data.zig");
 pub const WindowDecorations = window_layout.WindowDecorations;
 const base_ids = @typeInfo(data.Id).@"enum".field_names;
-const id_names = base_ids[0..base_ids.len].* ++ language_tools.ids ++ search_files.ids ++ window_layout.ids ++ panels.ids ++ debugger.ids ++ version_control.ids;
+const id_names = base_ids[0..base_ids.len].* ++ language_tools.ids ++ search_files.ids ++ window_layout.ids ++ panels.ids ++ debugger.ids ++ version_control.ids ++ agent_chat.ids;
 
 pub const Id = @Enum(u16, .exhaustive, &id_names, &std.simd.iota(u16, id_names.len));
 pub const groups = data.groups;
-pub const fields = data.fields ++ language_tools.fields ++ search_files.fields ++ window_layout.fields ++ panels.fields ++ debugger.fields ++ version_control.fields;
+pub const fields = data.fields ++ language_tools.fields ++ search_files.fields ++ window_layout.fields ++ panels.fields ++ debugger.fields ++ version_control.fields ++ agent_chat.fields;
 pub const count = fields.len;
 comptime {
-    if (base_ids.len != data.fields.len or language_tools.ids.len != language_tools.fields.len or search_files.ids.len != search_files.fields.len or window_layout.ids.len != window_layout.fields.len or panels.ids.len != panels.fields.len or debugger.ids.len != debugger.fields.len or version_control.ids.len != version_control.fields.len)
+    if (base_ids.len != data.fields.len or language_tools.ids.len != language_tools.fields.len or search_files.ids.len != search_files.fields.len or window_layout.ids.len != window_layout.fields.len or panels.ids.len != panels.fields.len or debugger.ids.len != debugger.fields.len or version_control.ids.len != version_control.fields.len or agent_chat.ids.len != agent_chat.fields.len)
         @compileError("editor settings IDs and fields must stay in sync");
 }
 
@@ -141,7 +142,7 @@ pub const available = blk: {
         .git_inline_blame_min_column, .git_inline_blame_show_commit_summary, .git_blame_show_avatar, .git_branch_picker_show_author_name,
         .git_graph_date_format, .git_file_diff_show_full_file, .git_hunk_style, .git_diff_base, .git_path_style,
         .git_show_stage_restore_buttons, .git_remote_avatars,
-    }).unionWith(std.EnumSet(Id).initMany(&layout_available)).unionWith(std.EnumSet(Id).initMany(&panels.available));
+    }).unionWith(std.EnumSet(Id).initMany(&layout_available)).unionWith(std.EnumSet(Id).initMany(&panels.available)).unionWith(std.EnumSet(Id).initMany(&agent_chat.available));
 };
 
 const layout_available = blk: {

@@ -5,7 +5,7 @@ const Locale = @import("autocode_i18n").Locale;
 const confirm = @import("zigui_package_install_view");
 
 pub const Prompt = struct {
-    pub const Kind = enum { trust, revoke, blanket, close_project, replace_project, close_window };
+    pub const Kind = enum { trust, revoke, blanket, close_project, replace_project, close_window, close_agent_window };
     pub const Decision = confirm.Decision;
     pub const Copy = struct { title: []const u8, message: []const u8, action: []const u8 };
 
@@ -50,6 +50,11 @@ pub const Prompt = struct {
             .close_window => .{
                 .title = tr(locale, "Close window and project?", "关闭窗口及项目？"),
                 .message = tr(locale, "Closing this window also closes the current project and stops its terminal, language servers, and agents.", "关闭窗口也将关闭当前项目，并停止其终端、语言服务器和代理。"),
+                .action = tr(locale, "Close Window", "关闭窗口"),
+            },
+            .close_agent_window => .{
+                .title = tr(locale, "Quit while an agent is working?", "智能体仍在工作，是否退出？"),
+                .message = tr(locale, "Closing the window stops the current agent turn.", "关闭窗口会停止智能体当前的工作。"),
                 .action = tr(locale, "Close Window", "关闭窗口"),
             },
         };

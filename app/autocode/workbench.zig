@@ -7,6 +7,7 @@ const Shell = @import("autocode_shell").Shell;
 const settings = @import("autocode_settings");
 const settings_window = @import("settings_window.zig");
 const coding_partners = @import("coding_partners_host.zig");
+const agent_chat_host = @import("agent_chat_host.zig");
 const markdown = @import("zigui_markdown");
 const Terminal = @import("platform/windows/terminal.zig").Terminal;
 const terminal_host = @import("terminal_host.zig");
@@ -47,6 +48,7 @@ pub const Workbench = struct {
     git_remote: @import("git_remote_host.zig").State = .{},
     window_routing: ?*@import("platform/windows/window_routing.zig").Listener = null,
     close_approved: bool = false,
+    agent_sleep_inhibited: bool = false,
     updates: ?update_check.Checker = null,
     update_text: [224]u8 = undefined,
     locale_override: ?@import("autocode_i18n").Locale = null,
@@ -107,6 +109,7 @@ pub const Workbench = struct {
         if (self.engine_manager) |manager| manager.join();
         settings_window.close(self);
         self.agent.deinit();
+        agent_chat_host.syncAwake(self);
         self.agent.closeCatalog();
         self.debugger.stop(self);
         self.git_remote.deinit(self);
@@ -129,6 +132,7 @@ pub const Workbench = struct {
         trust.closing(self);
         self.git_history_request.avatars.stop();
         self.agent.deinit();
+        agent_chat_host.syncAwake(self);
         self.agent.closeCatalog();
         if (self.engine_manager) |manager| manager.join();
         if (self.model_services) |host| host.stop();
@@ -147,7 +151,7 @@ pub const Workbench = struct {
             self.close_approved = false;
             return true;
         }
-        if (self.workspace_path == null) return true;
+        if (self.workspace_path == null and (self.agent.worker == null or !self.config.editor.flag(.agent_chat_confirm_quit_while_working, null))) return true;
         trust.requestWindowClose(self);
         return false;
     }
@@ -162,11 +166,12 @@ pub const Workbench = struct {
         @import("general_updates.zig").refresh(self);
         coding_partners.poll(self);
         if (self.shell.conversation) |chat| {
-            chat.agent_available = self.agent.env != null and !self.agent.engine_operation and trust.agentDirectory(self) != null;
+            chat.agent_available = self.shell.agent_chat_enabled and self.agent.env != null and !self.agent.engine_operation and trust.agentDirectory(self) != null;
             chat.default_backend = self.partners.default_backend;
             chat.sources = self.partners.sources;
-            self.agent.receive(chat);
+            self.agent.receive(chat, &self.config.editor, !self.terminal_fixture);
         }
+        agent_chat_host.syncAwake(self);
         if (self.settings_window == null) if (self.model_services) |host| host.beforeFrame(&self.shell.preferences);
         if (self.terminal) |terminal| {
             const pane = self.shell.terminal.?;
@@ -342,7 +347,7 @@ pub const Workbench = struct {
         editor.afterFrame(self);
         self.debugger.afterFrame(self);
         if (locations.handle(self)) return;
-        if (self.shell.conversation) |chat| {
+        if (self.shell.agent_chat_enabled) if (self.shell.conversation) |chat| {
             if (chat.pendingSubmission() != null and self.workspace_path != null) _ = trust.validateExecutionRoot(self);
             const cwd = trust.agentDirectory(self);
             self.agent.refreshCatalog(chat, if (cwd != null) self.agent_home else null, self.io, self.window.waker());
@@ -350,7 +355,8 @@ pub const Workbench = struct {
             if (self.agent.handle(chat, cwd, if (self.workspace_path != null) self.workspace_trust.inode else null, self.io, self.window.waker(), source)) {
                 if (source) |selection| self.model_services.?.service.advanceKey(selection.id);
             }
-        }
+        };
+        agent_chat_host.syncAwake(self);
         terminal_host.applyIntents(self);
         self.applyExtensionRequest();
         search_host.handle(self);

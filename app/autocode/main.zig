@@ -74,7 +74,6 @@ pub fn main(init: std.process.Init) !void {
     defer text.deinit();
     var chat = shell.Conversation.init(init.gpa);
     defer chat.deinit();
-    chat.submit = if (config.chat_modifier_enter) .modifier_enter else .enter;
     if (options.replay) |path| loadReplay(&chat, init.gpa, io, path) catch |err| {
         if (smoke) return err;
         chat.showReplayFailure();
@@ -145,6 +144,7 @@ pub fn main(init: std.process.Init) !void {
     settings_window.projectAppearance(&app, prefs.buffer_font_size);
     settings_window.projectTerminal(&app, prefs.buffer_font_size);
     settings_window.projectGeneral(&app);
+    @import("agent_chat_host.zig").project(&app);
     var svg_cache = ui.SvgCache.init(init.gpa);
     defer svg_cache.deinit();
     var icon_provider: file_icons.Provider = .{};

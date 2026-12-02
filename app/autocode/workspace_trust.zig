@@ -330,11 +330,11 @@ pub fn takeBlanket(app: *Workbench) bool {
 }
 
 pub fn requestWindowClose(app: *Workbench) void {
-    if (app.window.picking_path or app.shell.security.prompt.kind == .close_window or app.workspace_trust.window_close_ready) return;
+    if (app.window.picking_path or app.shell.security.prompt.kind != null or app.workspace_trust.window_close_ready) return;
     if (app.workspace_path) |root| {
         clearLocation(app);
         begin(app, .close_window, root);
-    }
+    } else begin(app, .close_agent_window, "");
 }
 
 pub fn takeWindowClose(app: *Workbench) bool {
@@ -377,7 +377,7 @@ pub fn handle(app: *Workbench) bool {
             .revoke => change(app, .restricted),
             .blanket => app.workspace_trust.blanket_ready = true,
             .close_project, .replace_project => app.workspace_trust.location_ready = true,
-            .close_window => app.workspace_trust.window_close_ready = true,
+            .close_window, .close_agent_window => app.workspace_trust.window_close_ready = true,
         }
     } else if (kind == .close_project or kind == .replace_project) clearLocation(app);
     if (kind == .blanket and !owner.closed) owner.waker().wake();

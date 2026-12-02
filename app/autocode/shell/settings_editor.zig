@@ -79,6 +79,7 @@ pub const Grid = struct {
     pub fn row(g: Grid, id: E.Id) void {
         const f = E.field(id);
         const available = E.available.contains(id);
+        const agent_chat = E.agent_chat.groupIndex(f) != null;
         const box = rows.row(g.c, g.stacked);
         defer box.end();
         if (g.nested) _ = box.px(16).bg(g.c.theme.surface.withAlpha(0.42));
@@ -97,15 +98,28 @@ pub const Grid = struct {
         }
         if (!available and id != .use_system_window_tabs and id != .fullscreen_mode and
             (f.kind != .json or id == .debuggers or f.group >= E.groups.len))
-            rows.detail(g.c, tr(g.l, "Not yet supported in this build; settings only.", "当前版本尚不支持，仅保留设置值。"));
+            rows.detail(g.c, if (agent_chat) tr(g.l, "Unavailable in this build. Saved settings are preserved.", "此版本不可用，保留已保存的设置。") else tr(g.l, "Not yet supported in this build; settings only.", "当前版本尚不支持，仅保留设置值。"));
         label.end();
         const scope = if (f.scope == .language) g.language() else null;
-        const overridden = (scope != null or (E.panels.groupIndex(f) != null and f.default == null)) and g.p.editor_settings.explicit(id, scope) != null;
+        const overridden = (scope != null or agent_chat or (E.panels.groupIndex(f) != null and f.default == null)) and g.p.editor_settings.explicit(id, scope) != null;
         const controls = ui.div(g.c).row().itemsCenter().gap(6).shrink(0);
         defer controls.end();
         g.c.key(@tagName(id));
         if (overridden and g.reset(f)) return g.change(id, null);
         const value = g.p.editor_settings.get(id, scope);
+        if (agent_chat and !available) {
+            const display = if (value) |v| switch (v) {
+                .flag => if (v.flag) tr(g.l, "On", "开") else tr(g.l, "Off", "关"),
+                .choice => g.text(f.kind.choice[v.choice].title),
+                .number => g.c.alloc().print("{d:.0}", .{v.number}) catch @panic("agent chat settings: out of memory"),
+                .text => v.text,
+                else => unreachable,
+            } else tr(g.l, "Not set", "未设置");
+            const summary = ui.div(g.c).maxW(g.width).clip();
+            rows.detail(g.c, display);
+            summary.end();
+            return;
+        }
         switch (f.kind) {
             .text => g.textField("text", g.text(f.title), value.?.text, id),
             .json => if (ui.button(g.c, tr(g.l, "Edit in settings.json", "在 settings.json 中编辑"), .{

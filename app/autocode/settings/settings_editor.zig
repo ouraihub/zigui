@@ -172,13 +172,14 @@ fn decode(arena: Allocator, comptime id: E.Id, raw: Value) Error!?E.Value {
                 return .{ .text = raw.string };
             }
             // Variants with payloads are objects keyed by the variant name.
-            if ((id == .debugger_stepping_granularity or E.version_control.groupIndex(f) != null) and raw != .string) return error.InvalidSettings;
+            if ((id == .debugger_stepping_granularity or E.version_control.groupIndex(f) != null or E.agent_chat.groupIndex(f) != null) and raw != .string) return error.InvalidSettings;
             const name = switch (raw) {
                 .string => |text| text,
                 .object => |object| if (object.count() == 1) object.keys()[0] else return error.InvalidSettings,
                 else => return error.InvalidSettings,
             };
             const alias = if (id == .soft_wrap and std.mem.eql(u8, name, "preferred_line_length")) "bounded" else name;
+            if (id == .agent_chat_commit_message_agent and std.mem.eql(u8, alias, "automatic")) return null;
             for (choices, 0..) |choice, i| if (std.mem.eql(u8, choice.json, alias)) return .{ .choice = @intCast(i) };
             return error.InvalidSettings;
         },
@@ -399,4 +400,36 @@ test "Version Control settings preserve nested keys and JSONC comments" {
     for (changes) |change| try t.expectEqualDeep(change.value, settings.explicit(change.id, null));
     try t.expectEqual(@as(f32, 250), settings.number(.git_inline_blame_delay_ms, null));
     try t.expect(!settings.flag(.git_branch_picker_show_author_name, null));
+}
+
+test "Agent Chat JSONC roundtrip preserves inactive settings and normalizes automatic commit agent" {
+    const t = std.testing;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const patch = @import("theme_save.zig").patchEditor;
+    const source =
+        \\{"agent_chat":{"commit_message":{"agent":"automatic","model":"small",},
+        \\ "notifications":true, // keep
+        \\ "default_permission":{"claude_code":"accept_edits",},},}
+    ;
+    const denied = try patch(a, source, .{ .id = .agent_chat_omp_permission, .value = .{ .choice = @backingInt(E.agent_chat.Permission.deny) } });
+    const hidden = try patch(a, denied, .{ .id = .agent_chat_dsh, .value = .{ .flag = false } });
+    try t.expect(std.mem.find(u8, hidden, "// keep") != null);
+    var merge: Merge = .{};
+    try merge.apply(a, try json.parse(a, a, hidden));
+    const s = merge.finish();
+    try t.expectEqual(E.agent_chat.Permission.deny, s.choice(E.agent_chat.Permission, .agent_chat_omp_permission, null));
+    try t.expect(!s.flag(.agent_chat_dsh, null));
+    try t.expect(s.flag(.agent_chat_notifications, null));
+    try t.expectEqualStrings("small", s.get(.agent_chat_commit_message_model, null).?.text);
+    try t.expectEqual(@as(u8, 1), s.get(.agent_chat_claude_code_permission, null).?.choice);
+    try t.expect(s.explicit(.agent_chat_commit_message_agent, null) == null);
+    try t.expectEqual(E.agent_chat.CommitMessageAgent.automatic, s.choice(E.agent_chat.CommitMessageAgent, .agent_chat_commit_message_agent, null));
+    const chosen = try patch(a, hidden, .{ .id = .agent_chat_commit_message_agent, .value = .{ .choice = @backingInt(E.agent_chat.CommitMessageAgent.pi) } });
+    try merge.apply(a, try json.parse(a, a, chosen));
+    try t.expectEqual(E.agent_chat.CommitMessageAgent.pi, merge.finish().choice(E.agent_chat.CommitMessageAgent, .agent_chat_commit_message_agent, null));
+    const reset = try patch(a, chosen, .{ .id = .agent_chat_commit_message_agent, .value = null });
+    try merge.apply(a, try json.parse(a, a, reset));
+    try t.expectEqual(E.agent_chat.CommitMessageAgent.automatic, merge.finish().choice(E.agent_chat.CommitMessageAgent, .agent_chat_commit_message_agent, null));
 }

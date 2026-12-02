@@ -19,6 +19,7 @@ pub const Props = struct {
     effort: ?events.Effort = null,
     favorites: []const events.ModelChoice = &.{},
     disabled: bool = false,
+    compact: bool = false,
 };
 
 pub const Intent = union(enum) {
@@ -95,8 +96,8 @@ pub fn draw(c: *ui.Context, s: *State, p: Props) ?Intent {
     if (anchor.clicked and !p.disabled) s.open = !s.open;
 
     const title_label = tr(l, "Model picker", "模型选择");
+    const effort_height = if (p.backend == .omp and selected != null and selected.?.efforts & 0x7f != 0) line + picker_gap + @max(24, m.toggle_height) + m.inset + caption_height else 0;
     const mask = if (p.backend == .omp and selected != null) selected.?.efforts & 0x7f else 0;
-    const effort_height = if (mask != 0) line + picker_gap + @max(24, m.toggle_height) + m.inset + caption_height else 0;
     const status = if (native) switch (p.native) {
         .idle, .loading => tr(l, "Loading models…", "正在加载模型…"),
         .failed => tr(l, "Could not load models", "无法加载模型"),
@@ -106,7 +107,7 @@ pub fn draw(c: *ui.Context, s: *State, p: Props) ?Intent {
         (if (mask != 0) effort_height + picker_gap else 0) +
         (if (status != null) line + picker_gap else 0);
     var rows: std.ArrayList(Row) = if (s.open) matchingRows(c, s, p) else .empty;
-    const height = @min(c.size.h, chrome + row_h * @as(f32, @floatFromInt(std.math.clamp(rows.items.len, 1, 5))));
+    const height = @min(c.size.h, chrome + row_h * @as(f32, @floatFromInt(std.math.clamp(rows.items.len, 1, if (p.compact) @as(usize, 3) else 5))));
     const width = @min(c.size.w, picker_width);
     const list_height = @max(0, height - chrome);
     const popup = ui.menuAboveEnd(c, "chat-model-popup", &s.open, anchor.id, .{ .w = width, .h = height }) orelse {
@@ -145,13 +146,14 @@ pub fn draw(c: *ui.Context, s: *State, p: Props) ?Intent {
         c.changed = true;
     }
     const rail_width = @max(0, width - 2 * picker_pad);
+    if (p.compact and mask != 0) if (reasoning(c, l, mask, p.effort, rail_width)) |change| return change;
     const count = rows.items.len;
     if (count == 0) {
         s.highlight = null;
         const empty = ui.div(c).wFull().h(list_height).justifyCenter().clip();
         ui.text(c, tr(l, "No matching models", "没有匹配的模型"), .{ .color = th.muted });
         empty.end();
-        if (mask != 0) if (reasoning(c, l, mask, p.effort, rail_width)) |change| return change;
+        if (!p.compact and mask != 0) if (reasoning(c, l, mask, p.effort, rail_width)) |change| return change;
         return intent;
     }
     var previous: ?usize = null;
@@ -180,7 +182,7 @@ pub fn draw(c: *ui.Context, s: *State, p: Props) ?Intent {
         }
     }
     list.end();
-    if (mask != 0) if (reasoning(c, l, mask, p.effort, rail_width)) |change| return change;
+    if (!p.compact and mask != 0) if (reasoning(c, l, mask, p.effort, rail_width)) |change| return change;
     return intent;
 }
 

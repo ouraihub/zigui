@@ -16,7 +16,7 @@ pub const State = struct {
 pub fn position(s: *const Shell, kind: Kind) Dock {
     const prefs = &s.workspace.editor_settings;
     const id: E.Id = switch (kind) {
-        .conversations => return .left,
+        .conversations => if (prefs.choice(E.agent_chat.Dock, .agent_chat_dock, null) == .right) return .right else return .left,
         .project => .project_panel_dock,
         .search => .search_panel_dock,
         .outline => .outline_panel_dock,

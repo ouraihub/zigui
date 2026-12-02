@@ -300,11 +300,11 @@ test "agent send shortcut follows settings layers" {
     };
     var config = try settings.Config.fromLayers(gpa, &.{modifier});
     defer config.deinit();
-    try t.expect(config.chat_modifier_enter);
+    try t.expectEqual(@as(u8, 1), config.editor.get(.agent_chat_send_with, null).?.choice);
     var overridden = try settings.Config.fromLayers(gpa, &.{
         modifier,
         .{ .settings = "{\"agent_chat\":{\"send_with\":\"enter\"}}" },
     });
     defer overridden.deinit();
-    try t.expect(!overridden.chat_modifier_enter);
+    try t.expectEqual(@as(u8, 0), overridden.editor.get(.agent_chat_send_with, null).?.choice);
 }

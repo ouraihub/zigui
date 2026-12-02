@@ -92,8 +92,6 @@ pub const Config = struct {
     /// Root font preferences used when the corresponding terminal override is null.
     buffer_font_family: ?[]const u8 = null,
     buffer_font_fallbacks: []const []const u8 = &.{},
-    /// Rust-compatible `agent_chat.send_with`: false uses Enter; true uses Ctrl+Enter.
-    chat_modifier_enter: bool = false,
 
     /// Loads `settings.json`, `theme.json` and `keymap.json` from a borrowed isolated directory.
     /// Also reads the published extension inventory. Never writes or discovers user paths.
@@ -429,10 +427,6 @@ pub const Config = struct {
         if (json.field(root, "base_keymap")) |value| {
             if (value != .string) return error.InvalidSettings;
             self.base_keymap = BaseKeymap.parse(value.string) orelse return error.InvalidSettings;
-        }
-        if (json.field(json.field(root, "agent_chat") orelse .null, "send_with")) |value| {
-            if (value != .string) return error.InvalidJson;
-            self.chat_modifier_enter = if (std.mem.eql(u8, value.string, "modifier_enter")) true else if (std.mem.eql(u8, value.string, "enter")) false else return error.InvalidJson;
         }
     }
 

@@ -136,15 +136,7 @@ const categories = std.EnumArray(Section, Category).init(.{
         .{ .title = title("Scrollbar", "滚动条"), .content = .terminal_scrollbar, .terms = title("show scrollbar", "显示滚动条") },
     } },
     .version_control = .{ .title = title("Version Control", "版本控制"), .content = .version_control, .topics = &version_control_topics },
-    .agent_chat = .{ .title = title("Agent Chat", "智能体对话"), .content = .agent_chat, .topics = &.{
-        topic("General", "常规"),
-        topic("Chat", "对话"),
-        .{ .title = title("New Chats", "新对话"), .content = .agent_chat },
-        .{ .title = title("Agents", "智能体"), .content = .agent_chat },
-        topic("Context", "上下文"),
-        topic("Commit Messages", "提交消息"),
-        topic("Notifications", "通知"),
-    } },
+    .agent_chat = .{ .title = title("Agent Chat", "智能体对话"), .content = .agent_chat, .topics = &agent_chat_topics },
     .partners = .{ .title = title("Coding Partners", "编码搭档"), .content = .partners, .terms = title("Pi Oh My Pi OMP DeepSeek Harness DSH default engine model providers", "默认引擎 模型服务商") },
     .services = .{ .title = title("Model Services", "模型服务"), .content = .services, .terms = title("providers API keys endpoints models", "服务商 API 密钥 线路 模型") },
     .network = .{ .title = title("Network", "网络"), .topics = &.{topic("Network", "网络")} },
@@ -198,6 +190,12 @@ const version_control_topics = blk: {
     break :blk items;
 };
 
+const agent_chat_topics = blk: {
+    var items: [E.agent_chat.groups.len]Topic = undefined;
+    for (E.agent_chat.groups, &items) |group, *item| item.* = .{ .title = title(group.en, group.zh), .content = .agent_chat };
+    break :blk items;
+};
+
 fn title(en: []const u8, zh: []const u8) Title {
     return .{ .en = en, .zh = zh };
 }
@@ -234,6 +232,7 @@ pub const Entry = struct {
             if (self.section == .search_files and searchFilesFieldMatches(self.topic_index, word)) continue;
             if (self.section == .window_layout and windowLayoutFieldMatches(self.topic_index, word)) continue;
             if (self.section == .version_control and versionControlFieldMatches(self.topic_index, word)) continue;
+            if (self.section == .agent_chat and agentChatFieldMatches(self.topic_index, word)) continue;
             if (self.section == .debugger and debuggerFieldMatches(word)) continue;
             return false;
         }
@@ -243,7 +242,7 @@ pub const Entry = struct {
 
 fn languageToolFieldMatches(group: ?usize, word: []const u8) bool {
     for (E.fields, 0..) |f, i| {
-        if (E.search_files.groupIndex(&f) != null or E.window_layout.groupIndex(&f) != null or E.panels.groupIndex(&f) != null or E.debugger.inGroup(&f) or E.version_control.groupIndex(&f) != null) continue;
+        if (E.search_files.groupIndex(&f) != null or E.window_layout.groupIndex(&f) != null or E.panels.groupIndex(&f) != null or E.debugger.inGroup(&f) or E.version_control.groupIndex(&f) != null or E.agent_chat.groupIndex(&f) != null) continue;
         if (f.group < E.groups.len and i != @backingInt(E.Id.debuggers)) continue;
         if (group) |g| if (!E.language_tools.inGroup(@fromBackingInt(@intCast(i)), g)) continue;
         if (title(f.title.en, f.title.zh).matches(word) or title(f.path, "").matches(word)) return true;
@@ -290,6 +289,14 @@ fn versionControlFieldMatches(topic_index: ?usize, word: []const u8) bool {
     const version = @import("autocode_settings_contract").editor.version_control;
     for (&version.fields) |*f| {
         if (topic_index) |selected| if (version.groupIndex(f).? != selected) continue;
+        if (title(f.title.en, f.title.zh).matches(word) or title(f.path, "").matches(word)) return true;
+    }
+    return false;
+}
+
+fn agentChatFieldMatches(topic_index: ?usize, word: []const u8) bool {
+    for (&E.agent_chat.fields) |*f| {
+        if (topic_index) |selected| if (E.agent_chat.groupIndex(f).? != selected) continue;
         if (title(f.title.en, f.title.zh).matches(word) or title(f.path, "").matches(word)) return true;
     }
     return false;

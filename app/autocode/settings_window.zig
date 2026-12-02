@@ -90,8 +90,7 @@ pub fn settingsChanged(ptr: *anyopaque) void {
     projectTerminal(self, buffer_size);
     projectGeneral(self);
     trust.settingsChanged(self);
-    if (self.shell.conversation) |chat|
-        chat.submit = if (self.config.chat_modifier_enter) .modifier_enter else .enter;
+    @import("agent_chat_host.zig").project(self);
     _ = file_icons.sync(self);
 }
 
@@ -393,7 +392,7 @@ fn applyAppearanceJson(self: *Workbench, reload: bool) void {
     const page = &self.shell.preferences;
     const failed = if (applyTerminalSettingsChecked(self, if (reload) .reload_terminal_json else .edit_settings_json)) false else |_| true;
     switch (page.section) {
-        .editor, .languages_tools, .search_files, .window_layout, .panels, .debugger => page.editor_save_failed = failed,
+        .editor, .languages_tools, .search_files, .window_layout, .panels, .debugger, .agent_chat => page.editor_save_failed = failed,
         else => page.appearance_save_failed = failed,
     }
 }

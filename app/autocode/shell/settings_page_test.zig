@@ -475,3 +475,28 @@ test "Version Control settings nest dependent rows and retain their values" {
     try t.expect(page.editor_settings.flag(.git_enable_diff, null));
     try tester.expectText("0ms");
 }
+
+test "Agent Chat settings preserve engine-specific visibility and reject unavailable controls" {
+    const t = std.testing;
+    const View = struct {
+        fn draw(page: *Page, c: *ui.Context) void {
+            page.drawWindow(c, .en, .configured, settings.light_theme_name);
+        }
+    };
+    var page: Page = .{};
+    defer page.deinit();
+    page.show(.agent_chat);
+    page.topic_index = @backingInt(settings.editor.agent_chat.Group.agents);
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 900, .h = 1000 } });
+    defer tester.deinit();
+    tester.frame(ui.View.init(&page, View.draw));
+    try tester.click("DSH");
+    const edit = page.requested.?.editor;
+    try t.expectEqual(settings.editor.Id.agent_chat_dsh, edit.id);
+    try t.expect(!edit.value.?.flag);
+    try t.expect(page.editor_settings.flag(.agent_chat_omp, null));
+    for (tester.ctx.nodes.items) |node| {
+        if (node.interactive and std.mem.eql(u8, node.name orelse "", "Claude Code")) return error.UnexpectedAgentControl;
+    }
+    try tester.expectText("Claude Code");
+}

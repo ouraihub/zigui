@@ -4,6 +4,7 @@ const base = @import("zigui_base");
 const events = @import("autocode_agent_events");
 const Chat = @import("autocode_shell").Conversation;
 const Turn = @import("turn.zig").Turn;
+const prefs_host = @import("../agent_chat_host.zig");
 
 pub const Controller = struct {
     env: ?*const std.process.Environ.Map = null,
@@ -13,7 +14,7 @@ pub const Controller = struct {
     catalog_worker: ?*Turn = null,
     reducer_failed: bool = false,
 
-    pub fn receive(self: *Controller, chat: *Chat) void {
+    pub fn receive(self: *Controller, chat: *Chat, prefs: *const @import("autocode_settings_contract").editor.Settings, audible: bool) void {
         if (self.catalog_worker) |catalog| chat.native_models = catalog.catalog();
         const worker = self.worker orelse return;
         const run = chat.running.?;
@@ -26,10 +27,23 @@ pub const Controller = struct {
                 self.reducer_failed = true;
                 worker.stop();
                 chat.running.?.stopping = true;
+                continue;
             };
+            if (event == .permission_requested) {
+                const id = event.permission_requested.id;
+                if (chat.sessionAt(run.session).deny_requests) {
+                    if (worker.reply(id, .deny)) chat.markReply(run, .{ .turn = run.turn, .id = id, .decision = .deny });
+                } else if (audible) prefs_host.sound(prefs, .input);
+            }
         }
         if (batch.result) |result| {
-            chat.finish(run, if (self.reducer_failed) .failed else result.outcome, result.missing);
+            const outcome = if (self.reducer_failed) .failed else result.outcome;
+            chat.finish(run, outcome, result.missing);
+            if (audible) switch (outcome) {
+                .completed => prefs_host.sound(prefs, .done),
+                .failed, .timed_out => prefs_host.sound(prefs, .failed),
+                .canceled => {},
+            };
             if (result.selection_failed and !self.reducer_failed) chat.modelRejected(run.session);
             self.deinit();
         }

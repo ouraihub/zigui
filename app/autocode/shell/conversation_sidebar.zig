@@ -35,7 +35,25 @@ pub fn newMenu(self: *Conversation, c: *ui.Context, locale: Locale, in_sidebar: 
     if (trigger.clicked) open.* = true;
     const m = c.theme.controls;
     const row_h = @max(28, c.text.lineHeight(.{ .size = c.theme.font_size }) + 2 * m.button_pad_y);
-    const count: f32 = if (self.default_backend != null) 5 else 4;
+    var choices: [5]?events.Backend = @splat(null);
+    var len: usize = 0;
+    const configured = self.default_backend;
+    const default_choice = if (configured) |engine| if (self.enabled_backends[@backingInt(engine)]) engine else blk: {
+        for ([_]events.Backend{ .pi, .omp, .dsh }) |candidate| {
+            if (self.enabled_backends[@backingInt(candidate)]) break :blk candidate;
+        }
+        break :blk null;
+    } else null;
+    if (default_choice) |engine| choices[len] = engine;
+    if (default_choice != null) len += 1;
+    for ([_]events.Backend{ .pi, .omp, .dsh }) |engine| {
+        if (!self.enabled_backends[@backingInt(engine)] or (default_choice != null and engine == default_choice.?)) continue;
+        choices[len] = engine;
+        len += 1;
+    }
+    choices[len] = null;
+    len += 1;
+    const count: f32 = @floatFromInt(len);
     const popup = ui.menu(c, "new-agent-chat", open, trigger.id, .{ .w = 190, .h = count * row_h + 2 * m.gap }) orelse {
         ui.tooltip(c, trigger.id, locale.text(.agent_new_chat));
         return false;
@@ -44,25 +62,21 @@ pub fn newMenu(self: *Conversation, c: *ui.Context, locale: Locale, in_sidebar: 
     popup.setName(locale.text(.agent_new_chat));
     _ = popup.panel.gap(0).scrollY();
     var rows: [5]ui.Id = undefined;
-    var len: usize = 0;
     var focused: ?usize = null;
-    const choices = [_]?events.Backend{ self.default_backend, .pi, .omp, .dsh, null };
-    for (choices, 0..) |choice, index| {
-        if (index == 0 and choice == null) continue;
+    for (choices[0..len], 0..) |choice, index| {
         c.keyInt(index);
         const row = ui.div(c).row().wFull().h(row_h).px(m.gap).gap(m.gap).itemsCenter().rounded(c.theme.radius);
         defer row.end();
-        const name = if (index == 0) locale.text(.new_chat) else if (choice) |engine| backendLabel(engine) else locale.text(.agent_local);
+        const name = if (index == 0 and default_choice != null) locale.text(.new_chat) else if (choice) |engine| backendLabel(engine) else locale.text(.agent_local);
         const it = row.interact(.{ .name = name });
         c.node(row.index).semantic = .{ .button = .{} };
-        rows[len] = it.id;
-        if (it.focused) focused = len;
-        len += 1;
+        rows[index] = it.id;
+        if (it.focused) focused = index;
         if (it.hovered or it.focused) _ = row.bg(c.theme.surface_hover);
         if (choice) |engine| agent_icons.draw(c, self.icons, engine) else ui.icon(c, .chat, null);
         ui.text(c, name, .{ .truncate = true });
         if (it.clicked) {
-            _ = self.newSession(choice) catch {
+            _ = self.newSession(if (index == 0 and default_choice != null) default_choice else choice) catch {
                 c.log.warn("app.conversation.create_failed", .{});
                 return false;
             };
