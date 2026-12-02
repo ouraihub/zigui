@@ -136,8 +136,10 @@ fn piOrOmp(wire: Wire, omp: bool, discovery: bool, managed: bool) !void {
     if (!equal(get(cmd.value, "message"), "中文 🚀")) return error.WrongPrompt;
     try response(wire, cmd.value, .{});
     if (omp) try wire.send(.{ .type = "prompt_result", .id = "foreign", .status = "completed", .sessionSettled = true });
-    try delta(wire, "# Summary\n\n");
+    try wire.send(.{ .type = "message_update", .assistantMessageEvent = .{ .type = "thinking_delta", .delta = "Public activity detail" } });
+    try wire.send(.{ .type = "message_update", .assistantMessageEvent = .{ .type = "thinking_end" } });
     try wire.send(.{ .type = "tool_execution_start", .toolCallId = "tool-1", .toolName = "Read notes" });
+    try delta(wire, "# Summary\n\n");
     try wire.send(.{ .type = "extension_ui_request", .id = "permission", .method = "confirm", .title = "Read notes", .message = "Allow once?" });
     const decision = try wire.command("type", "extension_ui_response");
     defer decision.deinit();
@@ -187,8 +189,9 @@ fn dsh(wire: Wire) !void {
     defer unsupported.deinit();
     const code = get(get(unsupported.value, "error"), "code");
     if (code != .integer or code.integer != -32601) return error.ReverseMethodAccepted;
-    try update(wire, .{ .sessionUpdate = "agent_message_chunk", .content = .{ .type = "text", .text = "# Summary\n\n" } });
+    try update(wire, .{ .sessionUpdate = "agent_thought_chunk", .content = .{ .type = "text", .text = "Public activity detail" } });
     try update(wire, .{ .sessionUpdate = "tool_call", .toolCallId = "tool-1", .title = "Read notes", .status = "pending" });
+    try update(wire, .{ .sessionUpdate = "agent_message_chunk", .content = .{ .type = "text", .text = "# Summary\n\n" } });
     const Option = struct { kind: []const u8, optionId: []const u8, name: []const u8 };
     try wire.send(.{ .jsonrpc = "2.0", .id = "permission", .method = "session/request_permission", .params = .{
         .sessionId = "acp-test",

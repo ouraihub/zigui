@@ -191,20 +191,20 @@ fn trigger(c: *ui.Context, p: Props, open: bool, label: []const u8) ui.input.Int
     const m = th.controls;
     c.key("chat-model-trigger");
     // The popup and its drag rail follow this right edge, not the summary's text width.
-    const b = ui.div(c).row().w(@min(240, c.size.w * 0.44)).shrink(1).itemsCenter().gap(m.inset)
-        .px(m.button_pad_x).py(m.button_pad_y).rounded(th.radius).clip();
+    const b = ui.div(c).row().w(@min(248, c.size.w * 0.45)).h(32).shrink(1).itemsCenter().gap(6)
+        .px(6).rounded(th.radius).clip();
     defer b.end();
-    const summary = if (p.backend == .omp and p.effort != null)
-        format(c, "{s} · {s} · {s}", .{ backendLabel(p.backend), label, effortLabel(p.locale, p.effort) })
-    else
-        format(c, "{s} · {s}", .{ backendLabel(p.backend), label });
+    const model = format(c, "{s} · {s}", .{ backendLabel(p.backend), label });
+    const effort = if (p.backend == .omp and p.effort != null) effortLabel(p.locale, p.effort) else null;
+    const summary = if (effort) |suffix| format(c, "{s} {s}", .{ model, suffix }) else model;
     const it = b.interact(.{ .name = summary, .focusable = !p.disabled, .cursor = if (p.disabled) .arrow else .hand });
     c.node(b.index).semantic = .{ .button = .{ .disabled = p.disabled, .selected = open } };
     if (open or it.pressed) _ = b.bg(th.surface_pressed) else if (it.hovered and !p.disabled) _ = b.bg(th.surface_hover);
     if (it.focused and !p.disabled) _ = b.border(th.focus, m.focus_width);
     agent_icons.draw(c, p.icons.cache, p.backend);
-    ui.text(c, summary, .{ .truncate = true, .color = if (p.disabled) th.muted else th.text });
-    p.icons.chevron(c, open);
+    ui.text(c, model, .{ .size = th.font_size * 0.875, .truncate = true, .color = if (p.disabled) th.muted else th.text });
+    if (effort) |suffix| ui.text(c, suffix, .{ .size = th.font_size * 0.875, .color = th.muted });
+    ui.iconColor(c, .chevron_down, null, th.muted);
     return it;
 }
 

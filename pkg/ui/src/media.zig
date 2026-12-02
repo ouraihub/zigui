@@ -42,6 +42,7 @@ pub const Icon = enum {
     ibeam,
     pin,
     git_branch,
+    microphone,
 };
 
 /// Draws a vector icon at the theme size. Pass null for a decorative icon.
@@ -64,6 +65,21 @@ pub fn iconColorSized(c: *Context, kind: Icon, name: ?[]const u8, ink: types.Col
     const cv = drawing.canvas(c, .{ .width = .{ .px = size }, .height = .{ .px = size } });
     const stroke: drawing.Stroke = .{ .width = c.theme.controls.focus_width, .color = ink };
     switch (kind) {
+        .microphone => {
+            cv.rect(.{ .x = size * 0.35, .y = size * 0.09, .w = size * 0.30, .h = size * 0.52 }, ink, size * 0.15);
+            cv.polyline(&.{
+                .{ .x = size * 0.23, .y = size * 0.44 },
+                .{ .x = size * 0.23, .y = size * 0.59 },
+                .{ .x = size * 0.32, .y = size * 0.72 },
+                .{ .x = size * 0.43, .y = size * 0.77 },
+                .{ .x = size * 0.57, .y = size * 0.77 },
+                .{ .x = size * 0.68, .y = size * 0.72 },
+                .{ .x = size * 0.77, .y = size * 0.59 },
+                .{ .x = size * 0.77, .y = size * 0.44 },
+            }, stroke);
+            cv.line(.{ .x = size * 0.50, .y = size * 0.77 }, .{ .x = size * 0.50, .y = size * 0.90 }, stroke);
+            cv.line(.{ .x = size * 0.34, .y = size * 0.90 }, .{ .x = size * 0.66, .y = size * 0.90 }, stroke);
+        },
         .git_branch => {
             const x = 0.31 * size;
             const y1 = 0.22 * size;

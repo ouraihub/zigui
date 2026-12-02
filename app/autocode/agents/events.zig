@@ -25,6 +25,7 @@ pub const Outcome = enum { completed, canceled, failed, timed_out };
 pub const Decision = enum { allow_once, deny };
 pub const Event = union(enum) {
     text_delta: []const u8,
+    thought_delta: []const u8,
     text_completed: []const u8,
     text_boundary,
     tool_started: struct { id: u64, label: []const u8 },

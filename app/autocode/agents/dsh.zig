@@ -99,6 +99,11 @@ fn update(link: wire.Link, value: wire.Value) !void {
         if (eq(get(content, "type"), "text")) {
             try link.emit(.{ .text_delta = text(content, "text") orelse return error.Protocol });
         }
+    } else if (eq(kind, "agent_thought_chunk")) {
+        const content = get(value, "content");
+        if (eq(get(content, "type"), "text")) {
+            if (text(content, "text")) |delta| if (delta.len != 0) try link.emit(.{ .thought_delta = delta });
+        }
     } else if (eq(kind, "tool_call") or eq(kind, "tool_call_update")) {
         const id = text(value, "toolCallId") orelse return error.Protocol;
         if (eq(kind, "tool_call")) try link.toolEvent(id, toolTitle(value), false);

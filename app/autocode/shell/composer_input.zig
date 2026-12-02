@@ -18,6 +18,7 @@ pub const State = struct {
     popup: ui.CompletionState = .{},
     query: ?u64 = null,
     dismissed: bool = false,
+    reference_requested: bool = false,
 
     fn reset(self: *State) void {
         self.* = .{};
@@ -33,8 +34,14 @@ const commands = [_]Command{
     .{ .name = "/stop", .action = .stop },
 };
 const limit = 128;
+pub const line_height = 1.35;
 
-pub const Result = struct { submitted: bool = false, action: ?Action = null, failed: bool = false };
+pub const Result = struct {
+    field: ui.TextFieldResponse,
+    submitted: bool = false,
+    action: ?Action = null,
+    failed: bool = false,
+};
 
 /// Draws the multiline composer and its candidates in one call. Only edits the draft;
 /// slash commands are returned to the shell, and submission is returned to the caller.
@@ -52,28 +59,42 @@ pub fn draw(
 ) Result {
     const field = ui.textField(c, label, draft, .{
         .key = "conversation-composer",
-        .rows = @min(2, max_rows),
+        .rows = if (draft.text().len == 0) @min(2, max_rows) else 1,
         .max_rows = max_rows,
         .wrap = true,
         .submit = submit,
         .placeholder = locale.text(.agent_composer_hint),
         .inset = true,
+        .borderless = true,
+        .padding = 0,
+        .line_height = line_height,
     });
-    if (field.failure != null) return .{ .failed = true };
-    if (field.composing) return .{};
+    if (field.failure != null) return .{ .field = field, .failed = true };
+    if (field.composing) return .{ .field = field };
     const selection = field.selection orelse {
         state.reset();
-        return .{};
+        return .{ .field = field };
     };
+    if (state.reference_requested) {
+        state.reference_requested = false;
+        // Insert after the current word, so accepting a completion cannot replace its suffix.
+        const value = draft.text();
+        var at = @max(selection.start, selection.end);
+        while (at < value.len and !std.ascii.isWhitespace(value[at])) : (at += 1) {}
+        const marker = if (at == 0 or separator(draft.text()[at - 1])) "@" else " @";
+        ui.replaceCompletion(c, field, draft, .{ .start = at, .end = at }, marker) catch
+            return .{ .field = field, .failed = true };
+        return .{ .field = field };
+    }
     const word = if (selection.start == selection.end) tokenAt(draft.text(), selection.end) else null;
     const token = word orelse {
         state.reset();
-        return .{ .submitted = field.submitted };
+        return .{ .field = field, .submitted = field.submitted };
     };
     const hash = fingerprint(draft.text(), token, selection.end);
     if (state.query != hash) state.* = .{ .query = hash };
     if (field.completion == .dismiss) state.dismissed = true;
-    if (state.dismissed) return .{ .submitted = field.submitted };
+    if (state.dismissed) return .{ .field = field, .submitted = field.submitted };
 
     var items: [limit]ui.CompletionItem = undefined;
     var actions: [commands.len]Action = undefined;
@@ -108,14 +129,14 @@ pub fn draw(
         field,
         items[0..count],
         &state.popup,
-    ) orelse return .{};
+    ) orelse return .{ .field = field };
     const insertion = if (token.kind == .file) blk: {
         const after = draft.text()[token.range.end..];
         const space = if (after.len > 0 and std.ascii.isWhitespace(after[0])) "" else " ";
         break :blk std.fmt.allocPrint(c.alloc(), "@{s}{s}", .{ items[picked].label, space }) catch
             @panic("composer completion: out of memory");
     } else "";
-    ui.replaceCompletion(c, field, draft, token.range, insertion) catch return .{ .failed = true };
+    ui.replaceCompletion(c, field, draft, token.range, insertion) catch return .{ .field = field, .failed = true };
     // When whitespace already follows a mention, the caret stays immediately before it.
     // Suppress that completed token, not the token we just replaced.
     const caret = token.range.start + insertion.len;
@@ -123,7 +144,7 @@ pub fn draw(
         .{ .query = fingerprint(draft.text(), accepted, caret), .dismissed = true }
     else
         .{};
-    return .{ .action = if (token.kind == .command) actions[picked] else null };
+    return .{ .field = field, .action = if (token.kind == .command) actions[picked] else null };
 }
 
 const Kind = enum { file, command };

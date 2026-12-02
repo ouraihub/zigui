@@ -17,13 +17,14 @@ pub const Permission = struct {
 pub const Entry = union(enum) {
     user: markdown.Document,
     assistant: markdown.Document,
+    thought: markdown.Document,
     tool: struct { id: u64, label: []const u8, status: enum { running, succeeded, failed, interrupted } = .running },
     permission: Permission,
 
     /// Borrows searchable text while the transcript is unchanged.
     pub fn text(self: *const Entry) []const u8 {
         return switch (self.*) {
-            .user, .assistant => |*doc| doc.source(),
+            .user, .assistant, .thought => |*doc| doc.source(),
             .tool => |item| item.label,
             .permission => |item| item.summary,
         };
@@ -31,7 +32,7 @@ pub const Entry = union(enum) {
 
     fn deinit(self: *Entry, gpa: Allocator) void {
         switch (self.*) {
-            .user, .assistant => |*doc| doc.deinit(),
+            .user, .assistant, .thought => |*doc| doc.deinit(),
             .tool => |item| gpa.free(item.label),
             .permission => |item| gpa.free(item.summary),
         }
@@ -80,7 +81,7 @@ pub const Session = struct {
     pub fn addLocal(self: *Session, prompt: []const u8) Error!void {
         if (self.phase == .running or self.phase == .waiting) return error.Busy;
         if (prompt.len == 0) return error.InvalidEvent;
-        try self.addDocument(prompt, false);
+        try self.addDocument(prompt, .user);
     }
 
     /// Records the user prompt and returns the generation to associate with incoming events.
@@ -120,28 +121,12 @@ pub const Session = struct {
             .text_boundary => self.streaming = false,
             .text_completed => |text| {
                 if (self.phase == .waiting) return error.InvalidEvent;
-                if (text.len != 0) try self.addDocument(text, true);
+                if (text.len != 0) try self.addDocument(text, .assistant);
                 self.streaming = false;
             },
-            .text_delta => |delta| {
+            .text_delta, .thought_delta => |delta| {
                 if (self.phase == .waiting) return error.InvalidEvent;
-                if (delta.len == 0) return;
-                if (self.streaming and self.entries.items.len > self.start_index) {
-                    const last = &self.entries.items[self.entries.items.len - 1];
-                    if (last.* == .assistant) {
-                        try self.validateText(delta);
-                        const before = last.assistant.source().len;
-                        last.assistant.append(delta) catch |err| {
-                            self.bytes += last.assistant.source().len - before;
-                            self.finish(.failed);
-                            return err;
-                        };
-                        self.bytes += delta.len;
-                        return;
-                    }
-                }
-                try self.addDocument(delta, true);
-                self.streaming = true;
+                try self.appendDelta(delta, if (event == .thought_delta) .thought else .assistant);
             },
             .tool_started => |item| {
                 if (self.phase == .waiting or item.label.len == 0 or self.toolIndex(item.id) != null)
@@ -228,12 +213,37 @@ pub const Session = struct {
         return self.gpa.dupe(u8, text);
     }
 
-    fn addDocument(self: *Session, text: []const u8, assistant: bool) Error!void {
+    fn appendDelta(self: *Session, delta: []const u8, kind: enum { assistant, thought }) Error!void {
+        if (delta.len == 0) return;
+        if (self.streaming and self.entries.items.len > self.start_index) {
+            const last = &self.entries.items[self.entries.items.len - 1];
+            const doc = if (kind == .thought and last.* == .thought) &last.thought else if (kind == .assistant and last.* == .assistant) &last.assistant else null;
+            if (doc) |block| {
+                try self.validateText(delta);
+                const before = block.source().len;
+                block.append(delta) catch |err| {
+                    self.bytes += block.source().len - before;
+                    self.finish(.failed);
+                    return err;
+                };
+                self.bytes += delta.len;
+                return;
+            }
+        }
+        try self.addDocument(delta, if (kind == .thought) .thought else .assistant);
+        self.streaming = true;
+    }
+
+    fn addDocument(self: *Session, text: []const u8, kind: enum { user, assistant, thought }) Error!void {
         try self.reserve(text);
         var doc = markdown.Document.init(self.gpa);
         errdefer doc.deinit();
         try doc.replace(text);
-        self.entries.appendAssumeCapacity(if (assistant) .{ .assistant = doc } else .{ .user = doc });
+        self.entries.appendAssumeCapacity(switch (kind) {
+            .user => .{ .user = doc },
+            .assistant => .{ .assistant = doc },
+            .thought => .{ .thought = doc },
+        });
         self.bytes += text.len;
     }
 };

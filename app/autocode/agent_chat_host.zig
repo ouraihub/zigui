@@ -24,6 +24,7 @@ pub fn project(app: *Workbench) void {
     chat.submit = if (prefs.choice(enum { enter, modifier_enter }, .agent_chat_send_with, null) == .modifier_enter) .modifier_enter else .enter;
     chat.compact_transcript = prefs.flag(.agent_chat_compact_transcript, null);
     chat.compact_model_picker = prefs.choice(enum { full, compact }, .agent_chat_model_picker, null) == .compact;
+    chat.dictation = prefs.flag(.agent_chat_dictation, null);
     chat.default_effort = prefs.choice(@TypeOf(chat.default_effort), .agent_chat_default_effort, null);
     chat.enabled_backends = .{ prefs.flag(.agent_chat_pi, null), prefs.flag(.agent_chat_omp, null), prefs.flag(.agent_chat_dsh, null) };
     chat.deny_requests = .{
@@ -32,6 +33,21 @@ pub fn project(app: *Workbench) void {
         prefs.choice(enum { ask, deny }, .agent_chat_dsh_permission, null) == .deny,
     };
     syncAwake(app);
+}
+
+/// Consume the toolbar click only after the focused composer has reported its caret.
+pub fn dictate(app: *Workbench) void {
+    const chat = app.shell.conversation orelse return;
+    const target = chat.dictation_target orelse return;
+    chat.dictation_target = null;
+    const window = app.window;
+    const c = &window.ctx;
+    if (!app.shell.agent_chat_enabled or !chat.dictation or !c.window_active or
+        c.focus != target or (c.ime_caret orelse return).owner != target) return;
+    if (!@import("platform/windows/voice_typing.zig").open(window.hwnd)) {
+        chat.sessionAtMut(chat.active).dictation_failed = true;
+        window.waker().wake();
+    }
 }
 
 pub const Notice = enum { done, input, failed };

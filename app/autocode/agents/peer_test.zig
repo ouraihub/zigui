@@ -174,6 +174,7 @@ fn runPeerWithSelection(backend: events.Backend, stop: bool, model: ?events.Mode
     const deadline: std.Io.Timeout = .{ .deadline = .fromNow(io, .{ .clock = .awake, .raw = .fromSeconds(10) }) };
     var collected: std.Io.Writer.Allocating = .init(gpa);
     defer collected.deinit();
+    var saw_thought = false;
     var tool_id: ?u64 = null;
     var tool_finished = false;
     var permission: ?u64 = null;
@@ -185,6 +186,10 @@ fn runPeerWithSelection(backend: events.Backend, stop: bool, model: ?events.Mode
         defer for (queue[0..batch.len]) |event| Turn.release(gpa, event);
         for (queue[0..batch.len]) |event| switch (event) {
             .text_delta => |delta| try collected.writer.writeAll(delta),
+            .thought_delta => |delta| {
+                try testing.expectEqualStrings("Public activity detail", delta);
+                saw_thought = true;
+            },
             .tool_started => |tool| {
                 try testing.expectEqualStrings("Read notes", tool.label);
                 tool_id = tool.id;
@@ -216,6 +221,7 @@ fn runPeerWithSelection(backend: events.Backend, stop: bool, model: ?events.Mode
                 return;
             }
             try testing.expect(permission != null);
+            try testing.expect(saw_thought);
             try testing.expectEqual(if (stop) events.Outcome.canceled else .completed, terminal.outcome);
             try testing.expectEqualStrings(if (stop) "# Summary\n\n" else "# Summary\n\nDenied.", collected.written());
             try testing.expectEqual(!stop, tool_finished);

@@ -41,10 +41,7 @@ pub fn run(link: wire.Link, prompt: []const u8, model: ?events.ModelChoice, nati
         } else if (eq(kind, "session_settled")) {
             if (yielded) return .completed;
         } else if (eq(kind, "message_update")) {
-            const event = get(frame, "assistantMessageEvent");
-            if (eq(get(event, "type"), "text_delta")) {
-                try link.emit(.{ .text_delta = text(event, "delta") orelse return error.Protocol });
-            }
+            try link.assistantDelta(get(frame, "assistantMessageEvent"));
         } else if (eq(kind, "message_end")) {
             // The stream already delivered the text. Only close the assistant card.
             if (eq(get(get(frame, "message"), "role"), "assistant")) try link.emit(.text_boundary);

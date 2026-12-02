@@ -74,6 +74,7 @@ pub const SvgCache = @import("svg_icon.zig").SvgCache;
 pub const svgIcon = @import("svg_icon.zig").svgIcon;
 pub const SvgIconOptions = @import("svg_icon.zig").SvgIconOptions;
 pub const icon = media.icon;
+pub const iconColor = media.iconColor;
 pub const Icon = media.Icon;
 pub const image = media.image;
 pub const Image = @import("image.zig").Image;

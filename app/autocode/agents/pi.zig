@@ -28,10 +28,7 @@ pub fn run(link: wire.Link, _: []const u8, prompt: []const u8) !wire.Outcome {
         if (!sent) continue;
         if (eq(kind, "agent_settled")) return if (wire.yes(get(frame, "aborted"))) .canceled else outcome;
         if (eq(kind, "message_update")) {
-            const delta = get(frame, "assistantMessageEvent");
-            if (eq(get(delta, "type"), "text_delta")) {
-                try link.emit(.{ .text_delta = text(delta, "delta") orelse return error.Protocol });
-            }
+            try link.assistantDelta(get(frame, "assistantMessageEvent"));
         } else if (eq(kind, "message_end")) {
             const msg = get(frame, "message");
             if (!eq(get(msg, "role"), "assistant")) continue;

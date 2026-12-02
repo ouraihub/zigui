@@ -40,7 +40,7 @@ pub const available = [_]E.Id{
     .agent_chat_model_picker,               .agent_chat_default_effort,  .agent_chat_pi,                     .agent_chat_omp,
     .agent_chat_dsh,                        .agent_chat_pi_permission,   .agent_chat_omp_permission,         .agent_chat_dsh_permission,
     .agent_chat_prevent_idle_sleep,         .agent_chat_sound_when_done, .agent_chat_sound_when_needs_input, .agent_chat_sound_on_error,
-    .agent_chat_confirm_quit_while_working,
+    .agent_chat_confirm_quit_while_working,  .agent_chat_dictation,
 };
 
 const docks = [_]E.Choice{ option("left", "Left", "左侧"), option("right", "Right", "右侧") };
@@ -58,7 +58,7 @@ pub const fields = [_]E.Field{
     choice(.chat, "while_working", &.{ option("queue", "Queue", "排队"), option("steer", "Steer", "引导") }, 0, title("While Working", "工作时发送"), title("Queue new messages until the agent finishes or send them immediately.", "等待智能体完成后发送消息，或立即发送。")),
     toggle(.chat, "compact_transcript", false, title("Compact Transcript", "精简对话记录"), title("Fold intermediate activity so the reply stands out.", "折叠中间活动，突出显示回复。")),
     choice(.chat, "model_picker", &.{ option("full", "Full", "完整"), option("compact", "Compact", "紧凑") }, 0, title("Model Picker", "模型选择器"), title("The layout of the model and effort picker.", "模型和推理强度选择器的布局。")),
-    toggle(.chat, "dictation", true, title("Dictation", "听写"), title("Show a microphone button for on-device dictation.", "显示本地听写的麦克风按钮。")),
+    toggle(.chat, "dictation", true, title("Dictation", "听写"), title("Show the Windows voice typing button. Windows normally uses online speech recognition.", "显示 Windows 语音输入按钮。Windows 听写通常使用在线语音识别。")),
     toggle(.chat, "confirm_quit_while_working", true, title("Ask Before Quitting", "退出前询问"), title("Ask before quitting or restarting while an agent is working.", "智能体工作时，在退出或重启前询问。")),
     toggle(.chat, "prevent_idle_sleep", true, title("Keep Computer Awake", "保持电脑唤醒"), title("Prevent idle sleep while an agent is working.", "智能体工作时阻止电脑自动休眠。")),
     choice(.new_chats, "default_effort", &.{ option("last_used", "Last Used", "上次使用"), option("off", "Off", "关闭"), option("minimal", "Minimal", "极低"), option("low", "Low", "低"), option("medium", "Medium", "中"), option("high", "High", "高"), option("xhigh", "X-High", "超高"), option("max", "Max", "最高") }, 0, title("Default Effort", "默认推理强度"), title("Starting effort for new OMP chats with supported models. Last Used keeps the previous effort.", "适用于支持该设置的 OMP 模型的新对话；「上次使用」沿用之前的强度。")),

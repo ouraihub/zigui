@@ -335,6 +335,7 @@ pub const Workbench = struct {
         if (self.retired_config) |*old| old.deinit();
         self.retired_config = null;
         settings_window.afterFrame(self);
+        agent_chat_host.dictate(self);
         const prompting = trust.handle(self);
         if (trust.takeBlanket(self)) settings_window.saveGeneral(self, .{ .trust_all_worktrees = true });
         if (trust.takeWindowClose(self)) {

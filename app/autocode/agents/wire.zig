@@ -29,6 +29,18 @@ pub const Link = struct {
         try link.sink.emit(link.sink.ptr, value);
     }
 
+    /// Standalone display deltas only; do not inspect snapshots or opaque reasoning.
+    pub fn assistantDelta(link: Link, event: Value) !void {
+        const kind = get(event, "type");
+        if (eq(kind, "text_delta")) {
+            try link.emit(.{ .text_delta = text(event, "delta") orelse return error.Protocol });
+        } else if (eq(kind, "thinking_delta")) {
+            if (text(event, "delta")) |delta| if (delta.len != 0) try link.emit(.{ .thought_delta = delta });
+        } else if (eq(kind, "thinking_end")) {
+            try link.emit(.text_boundary);
+        }
+    }
+
     pub fn permission(link: Link, summary: []const u8) !bool {
         return link.permissionTimeout(summary, null);
     }

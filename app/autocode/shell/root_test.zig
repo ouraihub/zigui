@@ -88,6 +88,45 @@ test "completion replaces only the token and dispatches commands without sending
     try t.expect(chat.first.transcript.transcript().len == 0);
 }
 
+test "Agent Chat composer toolbar edits the draft without sending" {
+    const t = std.testing;
+    const View = struct {
+        fn draw(chat: *shell.Conversation, c: *ui.Context) void {
+            _ = chat.view(c, .en, .{ .files = &.{.{
+                .id = "src/main.zig", .name = "main.zig", .relative_path = "src/main.zig", .kind = .file, .parent = null, .depth = 0,
+            }} });
+        }
+    };
+    var chat = shell.Conversation.init(t.allocator);
+    defer chat.deinit();
+    chat.dictation = true;
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 720, .h = 480 } });
+    defer tester.deinit();
+    const view = ui.View.init(&chat, View.draw);
+    tester.frame(view);
+    const field = "Write a message…";
+    try t.expect((try tester.node("Add message")).semantic.button.disabled);
+    try tester.click(field);
+    try t.expect((try tester.node(field)).style.border == null);
+    tester.typeText("Keep this");
+    try tester.click("Reference a project file");
+    try tester.click("src/main.zig");
+    try t.expectEqualStrings("Keep this @src/main.zig ", chat.first.draft.text());
+    try tester.click("Windows voice typing");
+    const owner = (try tester.node(field)).id;
+    try t.expectEqual(owner, tester.ctx.focus);
+    try t.expectEqual(owner, chat.dictation_target.?);
+    chat.dictation_target = null;
+    tester.ctx.input.ime_commit = "中文";
+    tester.key(.enter, .{});
+    try t.expectEqualStrings("Keep this @src/main.zig 中文", chat.first.draft.text());
+    try t.expectEqual(@as(usize, 0), chat.first.transcript.transcript().len);
+    try t.expect(chat.intent == null);
+    chat.dictation = false;
+    tester.frame(view);
+    try t.expect(!tester.has("Windows voice typing"));
+}
+
 test "a long draft leaves the send button visible in a short pane" {
     const t = std.testing;
     var chat = shell.Conversation.init(t.allocator);

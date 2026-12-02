@@ -31,7 +31,7 @@ pub const Session = struct {
     missing_backend: bool = false,
     retry_enabled: bool = false,
     reveal_end: bool = false,
-    show_compact_details: bool = false,
+    dictation_failed: bool = false,
 
     fn init(allocator: Allocator) Session {
         return .{ .draft = .init(allocator), .transcript = .init(allocator) };
@@ -86,6 +86,8 @@ pub const Conversation = struct {
     deny_requests: [3]bool = @splat(false),
     compact_transcript: bool = false,
     compact_model_picker: bool = false,
+    dictation: bool = false,
+    dictation_target: ?ui.Id = null,
     default_effort: enum { last_used, off, minimal, low, medium, high, xhigh, max } = .last_used,
     last_effort: [3]?events.Effort = @splat(null),
     sources: [3]?u32 = @splat(null),
