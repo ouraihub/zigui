@@ -58,6 +58,92 @@ test "history restores sessions and requests the original file, then branches" {
     try t.expect(try disabled(&tester, "Go forward"));
 }
 
+test "Agent Chat tabs close without dropping history or drafts" {
+    var chat = shell.Conversation.init(t.allocator);
+    defer chat.deinit();
+    var terminal: shell.TerminalPane = .{};
+    var app: shell.Shell = .{ .locale = .en };
+    defer app.deinit(t.allocator);
+    app.showConversationWorkspace(&chat, &terminal);
+    app.general.when_closing_with_no_tabs = .close_window;
+    try chat.first.draft.setText("kept draft");
+    _ = try chat.newSession(null);
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 1120, .h = 800 } });
+    defer tester.deinit();
+    const view = ui.View.init(&app, shell.Shell.view);
+    tester.frame(view);
+    try tester.click("Close chat tab: New conversation 2");
+    try t.expectEqualStrings("kept draft", (try tester.node("Write a message…")).semantic.textbox.value.?);
+    try tester.click("Write a message…");
+    tester.key(.w, .{ .ctrl = true });
+    try t.expect(tester.ctx.action == null and !tester.has("Write a message…"));
+    try t.expect(tester.has("New conversation"));
+    try tester.click("Conversations: New conversation 1");
+    try t.expectEqualStrings("kept draft", (try tester.node("Write a message…")).semantic.textbox.value.?);
+    try t.expect(!chat.sessionAt(1).tab_open);
+}
+
+test "Agent Chat history supports rename pin fork bookmarks and confirmed deletion" {
+    var chat = shell.Conversation.init(t.allocator);
+    defer chat.deinit();
+    var terminal: shell.TerminalPane = .{};
+    var app: shell.Shell = .{ .locale = .en };
+    defer app.deinit(t.allocator);
+    app.showConversationWorkspace(&chat, &terminal);
+    const id = try chat.newSession(.omp);
+    try chat.sessionAtMut(id).transcript.addLocal("Project purpose");
+    try chat.setNativeId(id, "native-fixture");
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 1120, .h = 800 } });
+    defer tester.deinit();
+    const view = ui.View.init(&app, shell.Shell.view);
+    tester.frame(view);
+    const first = "Conversations: Project purpose";
+    try historyMenu(&tester, view, first);
+    try tester.click("Copy Agent Session ID");
+    try t.expectEqualStrings("native-fixture", tester.ctx.clipboard.?.read(tester.ctx.alloc()).?);
+    try historyMenu(&tester, view, first);
+    try tester.click("Rename");
+    try tester.click("Conversation title");
+    tester.key(.a, .{ .ctrl = true });
+    tester.typeText("Renamed");
+    try tester.click("Save");
+    const renamed = "Conversations: Renamed";
+    try historyMenu(&tester, view, renamed);
+    try tester.click("Pin");
+    try t.expect(chat.sessionAt(id).pinned);
+    try tester.click("Save message");
+    try tester.click("Saved Messages");
+    try tester.click("Remove bookmark");
+    try tester.expectText("No matching saved messages.");
+    try tester.click("Back to Chats");
+    try historyMenu(&tester, view, renamed);
+    try tester.click("Fork Chat");
+    const fork = chat.active;
+    try t.expect(fork != id and chat.sessionAt(fork).native_id == null and !chat.sessionAt(fork).pinned);
+    try t.expectEqualStrings("Project purpose", chat.sessionAt(fork).transcript.transcript()[0].text());
+    chat.sessionAtMut(fork).title_override = blk: {
+        t.allocator.free(chat.sessionAt(fork).title_override.?);
+        break :blk try t.allocator.dupe(u8, "Fork");
+    };
+    tester.frame(view);
+    try historyMenu(&tester, view, "Conversations: Fork");
+    try tester.click("Delete…");
+    try tester.click("Cancel");
+    try t.expect(!chat.sessionAt(fork).deleted);
+    try historyMenu(&tester, view, "Conversations: Fork");
+    try tester.click("Delete…");
+    try tester.click("Delete Conversation");
+    try t.expect(chat.sessionAt(fork).deleted and !tester.has("Conversations: Fork"));
+    try t.expectEqual(id, chat.active);
+}
+
+fn historyMenu(tester: *ui.Tester, view: ui.View, label: []const u8) !void {
+    tester.ctx.input.pointer = (try tester.find(label)).center();
+    tester.ctx.input.secondary_pressed = .right;
+    tester.frame(view);
+    try t.expect(tester.has("Conversation actions"));
+}
+
 test "directional splits, zoom and join preserve the live document and composer" {
     const gpa = t.allocator;
     var chat = shell.Conversation.init(gpa);

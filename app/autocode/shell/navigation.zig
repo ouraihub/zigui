@@ -408,8 +408,8 @@ pub fn enabled(s: *const @import("root.zig").Shell) menu.Commands {
         commands.remove(.find_document);
         commands.remove(.go_to_line);
     }
-    if (!s.center.canStep(false) or s.workspace.open_request != null) commands.remove(.go_back);
-    if (!s.center.canStep(true) or s.workspace.open_request != null) commands.remove(.go_forward);
+    if (!s.center.canStep(s, false)) commands.remove(.go_back);
+    if (!s.center.canStep(s, true)) commands.remove(.go_forward);
     return commands;
 }
 

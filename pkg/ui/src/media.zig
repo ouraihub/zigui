@@ -43,6 +43,7 @@ pub const Icon = enum {
     pin,
     git_branch,
     microphone,
+    bookmark,
 };
 
 /// Draws a vector icon at the theme size. Pass null for a decorative icon.
@@ -65,6 +66,14 @@ pub fn iconColorSized(c: *Context, kind: Icon, name: ?[]const u8, ink: types.Col
     const cv = drawing.canvas(c, .{ .width = .{ .px = size }, .height = .{ .px = size } });
     const stroke: drawing.Stroke = .{ .width = c.theme.controls.focus_width, .color = ink };
     switch (kind) {
+        .bookmark => cv.polyline(&.{
+            .{ .x = size * 0.28, .y = size * 0.14 },
+            .{ .x = size * 0.72, .y = size * 0.14 },
+            .{ .x = size * 0.72, .y = size * 0.86 },
+            .{ .x = size * 0.50, .y = size * 0.66 },
+            .{ .x = size * 0.28, .y = size * 0.86 },
+            .{ .x = size * 0.28, .y = size * 0.14 },
+        }, stroke),
         .microphone => {
             cv.rect(.{ .x = size * 0.35, .y = size * 0.09, .w = size * 0.30, .h = size * 0.52 }, ink, size * 0.15);
             cv.polyline(&.{

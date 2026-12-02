@@ -141,14 +141,33 @@ pub const Shell = struct {
         s.workspace_open = false;
         s.center.split = null;
         s.center.zoomed = false;
-        if (s.active_tab == .workspace) s.active_tab = if (s.agent_chat_enabled and s.conversation != null) .chat else .overview;
+        if (s.active_tab == .workspace) s.active_tab = if (s.hasChatTab()) .chat else if (s.extensions_open) .extensions else .overview;
         s.focus_request = .center;
+    }
+
+    pub fn hasChatTab(s: *const Shell) bool {
+        const chat = s.conversation orelse return false;
+        return s.agent_chat_enabled and chat.sessionAt(chat.active).tab_open;
+    }
+
+    pub fn closeConversation(s: *Shell, c: *ui.Context, index: usize) void {
+        const chat = s.conversation orelse return;
+        const active = chat.active == index;
+        chat.closeTab(index);
+        if (active and !s.hasChatTab()) {
+            s.center.split = null;
+            s.center.zoomed = false;
+            if (s.active_tab == .chat) s.active_tab = if (s.workspace_open) .workspace else if (s.extensions_open) .extensions else .overview;
+        }
+        s.focus_request = .center;
+        c.changed = true;
     }
 
     pub fn canCloseActive(s: *const Shell) bool {
         return (s.active_tab == .workspace and s.workspace_open) or
             (s.active_tab == .extensions and s.extensions_open) or
-            (!s.workspace_open and !s.extensions_open and s.closeEmptyWindow());
+            (s.active_tab == .chat and s.hasChatTab()) or
+            (!s.workspace_open and !s.extensions_open and !s.hasChatTab() and s.closeEmptyWindow());
     }
 
     fn closeEmptyWindow(s: *const Shell) bool {
@@ -161,11 +180,11 @@ pub const Shell = struct {
 
     pub fn hideExtensions(s: *Shell) void {
         s.extensions_open = false;
-        if (s.active_tab == .extensions) s.active_tab = if (s.agent_chat_enabled and s.conversation != null) .chat else .overview;
+        if (s.active_tab == .extensions) s.active_tab = if (s.hasChatTab()) .chat else if (s.workspace_open) .workspace else .overview;
         s.focus_request = .center;
     }
 
-    /// Closes the selected item. Chat and Overview are destinations, not closeable tabs.
+    /// Closes the selected tab before applying the empty-window policy.
     pub fn closeActive(s: *Shell, c: *ui.Context) void {
         switch (s.active_tab) {
             .workspace => if (s.workspace_open) {
@@ -178,9 +197,10 @@ pub const Shell = struct {
                 c.changed = true;
                 return;
             },
-            .overview, .chat => {},
+            .chat => if (s.hasChatTab()) return s.closeConversation(c, s.conversation.?.active),
+            .overview => {},
         }
-        if (!s.workspace_open and !s.extensions_open and s.closeEmptyWindow()) c.request(.close);
+        if (!s.workspace_open and !s.extensions_open and !s.hasChatTab() and s.closeEmptyWindow()) c.request(.close);
     }
 
     /// Installs the host's borrowed keymap snapshot, independently of the viewer.
@@ -267,7 +287,7 @@ pub const Shell = struct {
         const menu_was_open = s.menu.open;
         const settings_were_open = s.settingsOpen();
         const chat_menu_open = if (s.conversation) |chat|
-            chat.sidebar_menu or chat.central_menu or chat.model_popup.open
+            chat.sidebar_menu or chat.central_menu or chat.model_popup.open or chat.history_ui.open()
         else
             false;
         if (@import("workbench_title.zig").draw(s, c, nav.enabled(s), s.center.split_menu or s.settingsOpen() or chat_menu_open)) |cmd|
@@ -492,6 +512,9 @@ pub const Shell = struct {
 
     pub fn revealConversation(s: *Shell, c: *ui.Context) void {
         if (!s.agent_chat_enabled) return;
+        const chat = s.conversation orelse return;
+        if (chat.sessionAt(chat.active).deleted) return;
+        chat.select(chat.active);
         s.active_tab = .chat;
         s.focus_request = .center;
         c.changed = true;

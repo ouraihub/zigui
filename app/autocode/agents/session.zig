@@ -14,6 +14,12 @@ pub const Permission = struct {
     summary: []const u8,
     status: enum { pending, allowed, denied, expired } = .pending,
 };
+pub const Record = struct {
+    kind: enum { user, assistant, thought, tool, permission },
+    text: []const u8,
+    status: ?enum { running, succeeded, failed, interrupted, pending, allowed, denied, expired } = null,
+};
+
 pub const Entry = union(enum) {
     user: markdown.Document,
     assistant: markdown.Document,
@@ -27,6 +33,24 @@ pub const Entry = union(enum) {
             .user, .assistant, .thought => |*doc| doc.source(),
             .tool => |item| item.label,
             .permission => |item| item.summary,
+        };
+    }
+
+    pub fn record(self: *const Entry) Record {
+        return switch (self.*) {
+            .user => .{ .kind = .user, .text = self.text() },
+            .assistant => .{ .kind = .assistant, .text = self.text() },
+            .thought => .{ .kind = .thought, .text = self.text() },
+            .tool => |item| .{ .kind = .tool, .text = item.label, .status = switch (item.status) {
+                .running, .interrupted => .interrupted,
+                .succeeded => .succeeded,
+                .failed => .failed,
+            } },
+            .permission => |item| .{ .kind = .permission, .text = item.summary, .status = switch (item.status) {
+                .pending, .expired => .expired,
+                .allowed => .allowed,
+                .denied => .denied,
+            } },
         };
     }
 
@@ -77,6 +101,34 @@ pub const Session = struct {
         return self.entries.items[index].text();
     }
 
+    /// Imports display data only; never restores a running turn or an actionable approval.
+    pub fn restoreEntry(self: *Session, item: Record) Error!void {
+        if (self.phase != .idle) return error.Busy;
+        switch (item.kind) {
+            .user => try self.addDocument(item.text, .user),
+            .assistant => try self.addDocument(item.text, .assistant),
+            .thought => try self.addDocument(item.text, .thought),
+            .tool => {
+                const label = try self.copyText(item.text);
+                self.entries.appendAssumeCapacity(.{ .tool = .{ .id = 0, .label = label, .status = switch (item.status orelse .interrupted) {
+                    .succeeded => .succeeded,
+                    .failed => .failed,
+                    else => .interrupted,
+                } } });
+                self.bytes += label.len;
+            },
+            .permission => {
+                const summary = try self.copyText(item.text);
+                self.entries.appendAssumeCapacity(.{ .permission = .{ .id = 0, .summary = summary, .status = switch (item.status orelse .expired) {
+                    .allowed => .allowed,
+                    .denied => .denied,
+                    else => .expired,
+                } } });
+                self.bytes += summary.len;
+            },
+        }
+    }
+
     /// Adds a local message without starting a provider turn.
     pub fn addLocal(self: *Session, prompt: []const u8) Error!void {
         if (self.phase == .running or self.phase == .waiting) return error.Busy;
@@ -119,6 +171,7 @@ pub const Session = struct {
         switch (event) {
             .done => |outcome| self.finish(outcome),
             .text_boundary => self.streaming = false,
+            .native_id => return error.InvalidEvent,
             .text_completed => |text| {
                 if (self.phase == .waiting) return error.InvalidEvent;
                 if (text.len != 0) try self.addDocument(text, .assistant);

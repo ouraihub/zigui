@@ -12,6 +12,8 @@ pub fn project(app: *Workbench) void {
         chat.sidebar_menu = false;
         chat.central_menu = false;
         chat.model_popup.open = false;
+        chat.history_ui.dismiss();
+        shell.center.split = null;
         if (shell.left.active == .conversations) {
             shell.left.active = .project;
             shell.left.panel.open = false;
@@ -19,7 +21,7 @@ pub fn project(app: *Workbench) void {
         if (shell.active_tab == .chat) shell.active_tab = if (shell.workspace_open) .workspace else .overview;
         shell.focus_request = .center;
     }
-    if (enabled and !shell.agent_chat_enabled and shell.active_tab == .overview) shell.active_tab = .chat;
+    if (enabled and !shell.agent_chat_enabled and shell.active_tab == .overview and chat.sessionAt(chat.active).tab_open) shell.active_tab = .chat;
     shell.agent_chat_enabled = enabled;
     chat.submit = if (prefs.choice(enum { enter, modifier_enter }, .agent_chat_send_with, null) == .modifier_enter) .modifier_enter else .enter;
     chat.compact_transcript = prefs.flag(.agent_chat_compact_transcript, null);

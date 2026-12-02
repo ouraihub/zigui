@@ -23,6 +23,10 @@ pub const Controller = struct {
         for (queue[0..batch.len]) |event| {
             defer Turn.release(chat.allocator, event);
             if (run.stopping or self.reducer_failed) continue;
+            if (event == .native_id) {
+                chat.setNativeId(run.session, event.native_id) catch {};
+                continue;
+            }
             chat.apply(run, event) catch {
                 self.reducer_failed = true;
                 worker.stop();

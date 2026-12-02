@@ -179,7 +179,7 @@ pub fn restore(app: *Workbench) void {
                 };
             }
             if (data.pane == .launchpad) app.shell.active_tab = .overview;
-            if (data.pane == .conversation and app.shell.conversation != null) app.shell.active_tab = .chat;
+            if (data.pane == .conversation and app.shell.hasChatTab()) app.shell.active_tab = .chat;
         },
         .empty_tab => app.shell.hideWorkspace(),
         .launchpad => {

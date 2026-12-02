@@ -349,6 +349,20 @@ pub const Context = struct {
         return s.offset;
     }
 
+    /// Scrolls a laid-out child into view inside its vertical scrolling container.
+    pub fn revealScrollChild(c: *Context, parent: Id, child: Id) bool {
+        const view = c.rectOf(parent) orelse return false;
+        const target = c.rectOf(child) orelse return false;
+        const s = c.state.get(ScrollState, parent) orelse return false;
+        const dy = if (target.y < view.y or target.h > view.h) target.y - view.y else @max(0, target.y + target.h - view.y - view.h);
+        const next = std.math.clamp(s.offset.y + dy, 0, s.max.y);
+        if (next != s.offset.y) {
+            s.offset.y = next;
+            c.changed = true;
+        }
+        return true;
+    }
+
     /// Distance from the end of a vertical viewport, including input this frame.
     pub fn scrollRemainingY(c: *const Context, id: Id) f32 {
         const s = c.state.get(ScrollState, id) orelse return 0;

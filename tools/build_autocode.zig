@@ -310,6 +310,7 @@ pub fn addWorkbench(
             .{ .name = "zigui_markdown", .module = markdown },
             .{ .name = "zigui_proc", .module = proc },
             .{ .name = "autocode_agent_events", .module = agent_events },
+            .{ .name = "autocode_transcript", .module = transcript },
             .{ .name = "autocode_provider", .module = provider },
             .{ .name = "autocode_update", .module = update },
             .{ .name = "zigui_model_services_view", .module = model_services_view },
@@ -334,6 +335,7 @@ pub fn addWorkbench(
     const location_test = b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module }));
     test_workbench.dependOn(&location_test.step);
     b.step("test-autocode-integration", "Run desktop composition and adapter tests").dependOn(&location_test.step);
+    chat_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{"local chat history"} })).step);
     panel_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{"file selection reuses a project"} })).step);
     debugger_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{ "Debugger settings", "debugger step", "debugger trace", "debugger breakpoints", "debugger TCP", "debug target", "reject reverse requests" } })).step);
     git_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{ "Git remote", "Git avatar" } })).step);

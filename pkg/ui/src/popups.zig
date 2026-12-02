@@ -77,6 +77,11 @@ pub fn menuBelow(c: *Context, key: []const u8, open: *bool, anchor: types.Rect, 
     return popup(c, key, open, .{ .x = anchor.x }, size, top, .menu, null);
 }
 
+/// Opens a focus-scoped menu at a pointer or keyboard anchor in window coordinates.
+pub fn contextMenu(c: *Context, key: []const u8, open: *bool, anchor: types.Id, pos: types.Point, size: types.Size) ?Popup {
+    return popup(c, key, open, pos, size, 0, .scoped, anchor);
+}
+
 /// Opens a centered modal; Tab stays inside, Escape or an outside click dismisses it.
 /// Call each frame, even when `open` is false. Only one active dialog/menu per window.
 pub fn dialog(c: *Context, key: []const u8, open: *bool, size: types.Size) ?Popup {

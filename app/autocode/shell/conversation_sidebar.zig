@@ -8,25 +8,26 @@ const strings = @import("conversation_labels.zig");
 const Locale = @import("autocode_i18n").Locale;
 const labels = strings.labels;
 const backendLabel = strings.backendLabel;
+const tr = @import("settings_content.zig").localized;
 
-pub fn sessionTitle(self: *const Conversation, c: *ui.Context, locale: Locale, index: usize) []const u8 {
+pub fn sessionTitle(self: *const Conversation, c: *ui.Context, locale: Locale, index: usize, qualified: bool) []const u8 {
     const session = self.sessionAt(index);
     if (session.kind == .codex_replay) return locale.text(.codex_replay);
     if (session.kind == .replay_failed) return locale.text(.codex_replay_failed);
     const backend_name = if (session.backend) |backend| backendLabel(backend) else null;
-    const entries = session.transcript.transcript();
-    if (entries.len != 0) {
-        const first = entries[0].text();
-        const line = std.mem.sliceTo(first, '\n');
-        var end = @min(line.len, 96);
-        while (end < line.len and line[end] & 0xc0 == 0x80) end -= 1;
-        const title_text = std.mem.trim(u8, line[0..end], " \t\r");
-        if (backend_name) |name| return c.alloc().print("{s} · {s}", .{ name, title_text }) catch @panic("conversation title");
-        return title_text;
-    }
-    return c.alloc().print("{s} {d}", .{
-        backend_name orelse labels(locale).conversation, index + 1,
-    }) catch @panic("conversation title: out of memory");
+    const title = session.title_override orelse blk: {
+        for (session.transcript.transcript()) |*entry| {
+            if (entry.* != .user) continue;
+            const line = std.mem.sliceTo(entry.text(), '\n');
+            var end = @min(line.len, 96);
+            while (end < line.len and line[end] & 0xc0 == 0x80) end -= 1;
+            const trimmed = std.mem.trim(u8, line[0..end], " \t\r");
+            if (trimmed.len != 0) break :blk trimmed;
+        }
+        return c.alloc().print("{s} {d}", .{ backend_name orelse labels(locale).conversation, index + 1 }) catch @panic("conversation title");
+    };
+    if (qualified) if (backend_name) |name| return c.alloc().print("{s} · {s}", .{ name, title }) catch @panic("conversation title");
+    return title;
 }
 
 pub fn newMenu(self: *Conversation, c: *ui.Context, locale: Locale, in_sidebar: bool) bool {
@@ -103,47 +104,107 @@ pub fn sidebar(self: *Conversation, c: *ui.Context, locale: Locale) bool {
     {
         const heading = ui.div(c).row().wFull().itemsCenter().gap(m.inset);
         defer heading.end();
-        ui.text(c, text.conversations, .{ .size = th.font_size * 0.875 });
+        ui.text(c, if (self.history_ui.showing_saved) tr(locale, "Saved Messages", "收藏消息") else text.conversations, .{ .size = th.font_size * 0.875 });
         ui.spacer(c);
         selected = newMenu(self, c, locale, true);
+        const filter = if (self.history_ui.showing_saved) tr(locale, "Back to Chats", "返回对话") else tr(locale, "Saved Messages", "收藏消息");
+        const bookmark = ui.iconButton(c, "saved-chat-messages", filter, .bookmark, .{ .size = 24, .selected = self.history_ui.showing_saved });
+        if (bookmark.clicked) {
+            self.history_ui.showing_saved = !self.history_ui.showing_saved;
+            self.search.setText("") catch unreachable;
+        }
+        if (!self.sidebar_menu) ui.tooltip(c, bookmark.id, filter);
         const label = locale.text(.model_services);
         const services = ui.iconButton(c, "agent-model-services", label, .server, .{ .size = 24 });
         if (services.clicked) self.open_services = true;
         if (!self.sidebar_menu) ui.tooltip(c, services.id, label);
     }
-    _ = ui.textField(c, text.search, &self.search, .{
+    const search = if (self.history_ui.showing_saved) tr(locale, "Search saved messages…", "搜索收藏消息…") else text.search;
+    _ = ui.textField(c, search, &self.search, .{
         .key = "conversation-search",
-        .placeholder = text.search,
+        .placeholder = search,
     });
+    if (self.history_unavailable) ui.text(c, tr(locale, "Local history could not be fully loaded or saved.", "部分本地对话记录无法读取或保存。"), .{ .color = th.muted, .wrap = true });
+    if (self.history_ui.notice) |notice| ui.text(c, switch (notice) {
+        .rename_failed => tr(locale, "Could not rename the conversation.", "无法重命名对话。"),
+        .fork_failed => tr(locale, "Could not fork the conversation.", "无法分叉对话。"),
+        .copy_failed => tr(locale, "Could not copy the session ID.", "无法复制会话 ID。"),
+    }, .{ .color = th.muted, .wrap = true });
+    if (self.history_ui.showing_saved) return savedMessages(self, c, locale) or selected;
+    const list_toggle = ui.button(c, tr(locale, "Conversation history", "历史对话"), .{ .key = "chat-history-toggle", .variant = .ghost });
+    if (list_toggle.clicked) self.history_ui.collapsed = !self.history_ui.collapsed;
+    if (self.history_ui.collapsed) return selected;
     const list = ui.div(c).wFull().h(0).grow(1).scrollY().gap(m.inset);
     defer list.end();
     var visible: usize = 0;
-    for (0..self.sessions.items.len + 1) |index| {
-        const name = sessionTitle(self, c, locale, index);
-        if (!matches(self, index, name)) continue;
-        visible += 1;
-        c.keyInt(index);
-        const row = ui.div(c).row().wFull().h(28).shrink(0).px(m.gap).gap(m.gap)
-            .itemsCenter().clip().rounded(th.radius);
-        defer row.end();
-        const accessible = std.fmt.allocPrint(c.alloc(), "{s}: {s}", .{
-            text.conversations, name,
-        }) catch @panic("conversation row: out of memory");
-        const it = row.interact(.{ .name = accessible, .cursor = .hand });
-        c.node(row.index).semantic = .{ .button = .{ .selected = self.active == index } };
-        if (self.active == index or it.pressed) {
-            _ = row.bg(th.tab_selected_background orelse th.surface_pressed);
-        } else if (it.hovered) _ = row.bg(th.surface_hover);
-        if (it.focused) _ = row.border(th.focus, m.focus_width);
-        ui.icon(c, .chat, null);
-        ui.text(c, name, .{ .size = th.font_size * 0.875, .truncate = true });
-        if (it.clicked) {
-            self.active = index;
-            selected = true;
+    for ([_]bool{ true, false }) |pinned| {
+        for (0..self.sessions.items.len + 1) |reverse| {
+            const index = self.sessions.items.len - reverse;
+            const session = self.sessionAt(index);
+            if (session.deleted or session.pinned != pinned) continue;
+            const name = sessionTitle(self, c, locale, index, false);
+            if (!matches(self, index, sessionTitle(self, c, locale, index, true))) continue;
+            visible += 1;
+            c.keyInt(index);
+            const row = ui.div(c).row().wFull().h(28).shrink(0).px(m.gap).gap(m.gap)
+                .itemsCenter().clip().rounded(th.radius);
+            defer row.end();
+            const accessible = c.alloc().print("{s}: {s}", .{ text.conversations, name }) catch @panic("conversation row");
+            const it = row.interact(.{ .name = accessible, .cursor = .hand });
+            const active = self.active == index and session.tab_open;
+            c.node(row.index).semantic = .{ .button = .{ .selected = active } };
+            if (active or it.pressed) {
+                _ = row.bg(th.tab_selected_background orelse th.surface_pressed);
+            } else if (it.hovered) _ = row.bg(th.surface_hover);
+            if (it.focused) _ = row.border(th.focus, m.focus_width);
+            if (session.backend) |backend| agent_icons.draw(c, self.icons, backend) else ui.icon(c, .chat, null);
+            if (pinned) ui.iconColor(c, .pin, null, th.muted);
+            if (!self.sidebar_menu and !selected) self.history_ui.row(c, index, it);
+            ui.text(c, name, .{ .size = th.font_size * 0.875, .truncate = true });
+            if (it.clicked) {
+                self.select(index);
+                selected = true;
+            }
         }
     }
     if (visible == 0) ui.text(c, text.no_matches, .{ .color = th.muted, .wrap = true });
     return selected;
+}
+
+fn savedMessages(self: *Conversation, c: *ui.Context, locale: Locale) bool {
+    const list = ui.div(c).wFull().h(0).grow(1).scrollY().gap(c.theme.controls.gap);
+    defer list.end();
+    var found = false;
+    for (0..self.sessions.items.len + 1) |reverse| {
+        const index = self.sessions.items.len - reverse;
+        const session = self.sessionAtMut(index);
+        if (session.deleted or session.saved.items.len == 0) continue;
+        const entries = session.transcript.transcript();
+        c.keyInt(index);
+        const group = ui.div(c).wFull().gap(4);
+        defer group.end();
+        for (session.saved.items) |message| {
+            const content = entries[message].text();
+            if (!containsIgnoreCase(content, self.search.text())) continue;
+            found = true;
+            c.keyInt(message);
+            const card = ui.div(c).wFull().p(6).gap(4).rounded(c.theme.radius).bg(c.theme.surface);
+            defer card.end();
+            const title = sessionTitle(self, c, locale, index, false);
+            if (ui.button(c, title, .{ .key = "open-saved-chat", .variant = .ghost, .truncate = true }).clicked) {
+                self.select(index);
+                self.sessionAtMut(index).reveal_message = message;
+                return true;
+            }
+            ui.text(c, std.mem.sliceTo(content, '\n'), .{ .truncate = true });
+            if (ui.iconButton(c, "remove-bookmark", tr(locale, "Remove bookmark", "取消收藏"), .bookmark, .{ .size = 22, .selected = true }).clicked) {
+                session.toggleSaved(message) catch unreachable;
+                return false;
+            }
+        }
+    }
+    if (!found) ui.text(c, tr(locale, "No matching saved messages.", "没有匹配的收藏消息。"), .{ .color = c.theme.muted, .wrap = true });
+    return false;
 }
 
 fn matches(self: *const Conversation, index: usize, name: []const u8) bool {

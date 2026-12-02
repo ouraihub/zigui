@@ -32,6 +32,14 @@ pub const Session = struct {
     retry_enabled: bool = false,
     reveal_end: bool = false,
     dictation_failed: bool = false,
+    title_override: ?[]const u8 = null,
+    pinned: bool = false,
+    deleted: bool = false,
+    tab_open: bool = true,
+    native_id: ?[]const u8 = null,
+    history_id: ?u128 = null,
+    saved: std.ArrayList(usize) = .empty,
+    reveal_message: ?usize = null,
 
     fn init(allocator: Allocator) Session {
         return .{ .draft = .init(allocator), .transcript = .init(allocator) };
@@ -58,9 +66,18 @@ pub const Session = struct {
     fn deinit(self: *Session) void {
         self.transcript.deinit();
         if (self.model) |model| freeModel(model, self.draft.allocator);
+        if (self.title_override) |title| self.draft.allocator.free(title);
+        if (self.native_id) |id| self.draft.allocator.free(id);
+        self.saved.deinit(self.draft.allocator);
         self.draft.deinit();
         self.* = undefined;
     }
+    pub fn toggleSaved(self: *Session, index: usize) Allocator.Error!void {
+        if (std.mem.indexOfScalar(usize, self.saved.items, index)) |at| {
+            _ = self.saved.orderedRemove(at);
+        } else try self.saved.append(self.draft.allocator, index);
+    }
+
 
     pub fn addLocal(self: *Session, prompt: []const u8) void {
         self.transcript.addLocal(prompt) catch {
@@ -105,6 +122,8 @@ pub const Conversation = struct {
     native_models: events.Catalog = .idle,
     model_refresh: bool = false,
     model_favorites: std.ArrayList(Favorite) = .empty,
+    history_unavailable: bool = false,
+    history_ui: @import("conversation_history_ui.zig").State = .{},
 
     const Favorite = struct { backend: events.Backend, source: ?u32, choice: events.ModelChoice };
 
@@ -141,6 +160,7 @@ pub const Conversation = struct {
         self.sessions.deinit(self.allocator);
         self.first.deinit();
         self.search.deinit();
+        self.history_ui.deinit();
         self.model_popup.deinit();
         for (self.model_favorites.items) |favorite| Session.freeModel(favorite.choice, self.allocator);
         self.model_favorites.deinit(self.allocator);
@@ -226,9 +246,64 @@ pub const Conversation = struct {
         for (self.sessions.items) |*session| session.retry_enabled = false;
     }
 
-    /// Returns the active title in frame memory.
-    pub fn title(self: *const Conversation, c: *ui.Context, locale: Locale) []const u8 {
-        return session_list.sessionTitle(self, c, locale, self.active);
+    pub fn select(self: *Conversation, index: usize) void {
+        self.active = index;
+        self.sessionAtMut(index).tab_open = true;
+        self.model_popup.open = false;
+        self.model_popup.visible = false;
+        self.model_refresh = false;
+        self.dictation_target = null;
+    }
+
+    pub fn closeTab(self: *Conversation, index: usize) void {
+        self.sessionAtMut(index).tab_open = false;
+        if (index != self.active) return;
+        self.model_popup.open = false;
+        self.model_popup.visible = false;
+        self.model_refresh = false;
+        self.dictation_target = null;
+        for (index + 1..self.sessions.items.len + 1) |i| {
+            if (self.sessionAt(i).tab_open) return self.select(i);
+        }
+        var i = index;
+        while (i > 0) {
+            i -= 1;
+            if (self.sessionAt(i).tab_open) return self.select(i);
+        }
+    }
+
+    pub fn setNativeId(self: *Conversation, index: usize, id: []const u8) Allocator.Error!void {
+        const session = self.sessionAtMut(index);
+        const owned = try self.allocator.dupe(u8, id);
+        if (session.native_id) |old| self.allocator.free(old);
+        session.native_id = owned;
+    }
+
+    pub fn fork(self: *Conversation, index: usize) !void {
+        var copy = Session.init(self.allocator);
+        errdefer copy.deinit();
+        const original = self.sessionAt(index);
+        copy.backend = original.backend;
+        copy.source = original.source;
+        copy.effort = original.effort;
+        copy.deny_requests = original.deny_requests;
+        if (original.model) |model| copy.model = try Session.copyModel(model, self.allocator);
+        if (original.title_override) |title| copy.title_override = try self.allocator.dupe(u8, title);
+        for (original.transcript.transcript()) |*entry| try copy.transcript.restoreEntry(entry.record());
+        try self.sessions.append(self.allocator, copy);
+        self.select(self.sessions.items.len);
+    }
+
+    /// Leave stable indices for navigation and in-flight worker events.
+    pub fn delete(self: *Conversation, index: usize) void {
+        self.closeTab(index);
+        const session = self.sessionAtMut(index);
+        const id = session.history_id;
+        session.deinit();
+        session.* = Session.init(self.allocator);
+        session.history_id = id;
+        session.deleted = true;
+        session.tab_open = false;
     }
 
     /// Creates a chat with a fixed backend. Null is a local note, not an Agent.
@@ -251,7 +326,7 @@ pub const Conversation = struct {
             };
         }
         try self.sessions.append(self.allocator, session);
-        self.active = self.sessions.items.len;
+        self.select(self.sessions.items.len);
         return self.active;
     }
 

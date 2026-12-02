@@ -16,6 +16,7 @@ const runtime_dirs = @import("runtime_dirs.zig");
 const locations = @import("workspace_locations.zig");
 const routing = @import("platform/windows/window_routing.zig");
 const editor_session = @import("workspace_editor_session.zig");
+const conversation_history = @import("conversation_history.zig");
 
 const ProviderHost = @import("model_services_adapter.zig").Host;
 const ModelServices = @import("autocode_model_services").Service;
@@ -34,6 +35,7 @@ test {
     _ = @import("workspace_trust.zig");
     _ = @import("keymap_host_test.zig");
     _ = @import("git_avatar_host.zig");
+    _ = conversation_history;
 }
 
 pub fn main(init: std.process.Init) !void {
@@ -72,8 +74,14 @@ pub fn main(init: std.process.Init) !void {
     const prefs = config.projectUi(system);
     var text = try ui.platform.DirectWriteText.init(init.gpa, .{ .log = log });
     defer text.deinit();
+    var history = conversation_history.History.init(init.gpa, io, config_dir);
+    defer history.deinit();
     var chat = shell.Conversation.init(init.gpa);
     defer chat.deinit();
+    if (!smoke) history.load(&chat) catch {
+        chat.history_unavailable = true;
+        log.warn("app.chat.history_load_failed", .{ .code = base.Code.storage });
+    };
     if (options.replay) |path| loadReplay(&chat, init.gpa, io, path) catch |err| {
         if (smoke) return err;
         chat.showReplayFailure();
@@ -94,7 +102,7 @@ pub fn main(init: std.process.Init) !void {
         .terminal_env = init.environ_map,
         .terminal_fixture = smoke,
         .terminal_font_source = .{ .text = &text, .arena = init.arena.allocator() },
-        .recent = if (recent) |*history| .{ .history = history, .dir = config_dir } else null,
+        .recent = if (recent) |*projects| .{ .history = projects, .dir = config_dir } else null,
         .agent = .{ .env = if (smoke) null else init.environ_map, .config = config_dir },
         .language = .{ .runtime = if (smoke) null else .{
             .env = init.environ_map,
@@ -104,7 +112,7 @@ pub fn main(init: std.process.Init) !void {
         .shell = .{
             .native_caption = config.editor.choice(settings.editor.WindowDecorations, .window_decorations, null) == .server,
             .locale = settings_window.displayLocale(&config, options.locale),
-            .recent_projects = if (recent) |*history| history.items() else &.{},
+            .recent_projects = if (recent) |*projects| projects.items() else &.{},
         },
         .engine_manager = &engines,
     };
@@ -193,6 +201,10 @@ pub fn main(init: std.process.Init) !void {
     var listener: routing.Listener = .{};
     defer listener.deinit();
     defer app.deinit();
+    defer if (!smoke) history.save(&chat) catch {
+        chat.history_unavailable = true;
+        log.warn("app.chat.history_save_failed", .{ .code = base.Code.storage });
+    };
     app.editor.write_startup = !smoke;
     if (smoke) return startup_headless.run(&app, options, prefs.theme, init.arena.allocator(), &capture_tree);
     if (options.theme_pack) |id| try theme_pack.openPackPicker(&app, id);

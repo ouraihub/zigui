@@ -110,6 +110,7 @@ pub const scrollOffset = @import("containers.zig").scrollOffset;
 pub const menu = @import("popups.zig").menu;
 pub const menuAboveEnd = @import("popups.zig").menuAboveEnd;
 pub const menuBelow = @import("popups.zig").menuBelow;
+pub const contextMenu = @import("popups.zig").contextMenu;
 pub const dialog = @import("popups.zig").dialog;
 pub const tooltip = @import("popups.zig").tooltip;
 /// Opens a window-relative overlay; close the returned layout with `end`.

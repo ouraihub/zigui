@@ -157,25 +157,32 @@ pub const Center = struct {
         if (count != self.count or cursor != self.cursor) c.changed = true;
     }
 
-    /// Whether stepping stays within the settled navigation history.
-    pub fn canStep(self: *const Center, forward: bool) bool {
-        return if (forward) self.cursor + 1 < self.count else self.cursor > 0;
+    pub fn canStep(self: *const Center, app: *const shell.Shell, forward: bool) bool {
+        return self.destination(app, forward) != null;
+    }
+
+    fn destination(self: *const Center, app: *const shell.Shell, forward: bool) ?usize {
+        if (app.workspace.open_request != null) return null;
+        var at = self.cursor;
+        while (true) {
+            if (forward) {
+                if (at + 1 >= self.count) return null;
+                at += 1;
+            } else {
+                if (at == 0) return null;
+                at -= 1;
+            }
+            const target = self.entries[at];
+            if (target != .chat) return at;
+            if (app.conversation) |chat| {
+                if (app.agent_chat_enabled and !chat.sessionAt(target.chat).deleted) return at;
+            }
+        }
     }
 
     /// Moves to a known destination; an unavailable direction has no effect.
     pub fn step(self: *Center, app: *shell.Shell, forward: bool) void {
-        if (!self.canStep(forward) or app.workspace.open_request != null) return;
-        var at = self.cursor;
-        while (true) {
-            if (forward) {
-                if (at + 1 >= self.count) return;
-                at += 1;
-            } else {
-                if (at == 0) return;
-                at -= 1;
-            }
-            if (app.agent_chat_enabled or self.entries[at] != .chat) break;
-        }
+        const at = self.destination(app, forward) orelse return;
         self.cursor = at;
         const target = self.entries[at];
         app.active_tab = std.meta.activeTag(target);
@@ -183,7 +190,7 @@ pub const Center = struct {
         switch (target) {
             .overview => {},
             .extensions => app.extensions_open = true,
-            .chat => |id| app.conversation.?.active = id,
+            .chat => |id| app.conversation.?.select(id),
             .workspace => |path| {
                 app.workspace_open = true;
                 if (path) |p| {
@@ -219,7 +226,8 @@ pub fn draw(app: *shell.Shell, c: *ui.Context, extent: ui.Size) ?ui.Id {
     const center = ui.div(c).wFull().h(0).grow(1).clip()
         .bg(th.content_background orelse th.background);
     defer center.end();
-    const chat_visible = app.agent_chat_enabled and app.conversation != null;
+    const chat_enabled = app.agent_chat_enabled and app.conversation != null;
+    const chat_visible = app.hasChatTab();
     const companion: Tab = if (chat_visible) .chat else .overview;
     const horizontal = extent.w >= 2 * pane_min_width + m.inset;
     const prefs = &app.workspace.editor_settings;
@@ -240,21 +248,19 @@ pub fn draw(app: *shell.Shell, c: *ui.Context, extent: ui.Size) ?ui.Id {
             .gap(m.inset).itemsCenter().bg(th.title_background orelse th.surface).clip();
         defer tabs.end();
         if (prefs.flag(.tab_bar_show_nav_history_buttons, null)) {
-            if (icon(c, "go-back", locale.text(.go_back), .chevron_left, !state.canStep(false))) state.step(app, false);
-            if (icon(c, "go-forward", locale.text(.go_forward), .chevron_right, !state.canStep(true))) state.step(app, true);
+            if (icon(c, "go-back", locale.text(.go_back), .chevron_left, !state.canStep(app, false))) state.step(app, false);
+            if (icon(c, "go-forward", locale.text(.go_forward), .chevron_right, !state.canStep(app, true))) state.step(app, true);
         }
         {
             const items = ui.div(c).row().wFull().hFull().gap(m.inset).itemsCenter().scrollX();
             defer items.end();
-            const name = if (chat_visible) app.conversation.?.title(c, locale) else locale.text(.overview);
-            if (ui.tabButton(c, "companion", name, app.active_tab == companion).clicked) {
-                app.active_tab = companion;
+            if (chat_visible) {
+                @import("conversation_tab_strip.zig").draw(app, c);
+            } else if (!chat_enabled) {
+                if (ui.tabButton(c, "companion", locale.text(.overview), app.active_tab == .overview).clicked) app.active_tab = .overview;
             }
-            if (show_buttons and chat_visible) {
-                if (app.conversation.?.newMenu(c, locale, false)) {
-                    app.active_tab = .chat;
-                    app.focus_request = .center;
-                }
+            if (show_buttons and chat_enabled) {
+                if (app.conversation.?.newMenu(c, locale, false)) app.revealConversation(c);
             }
             tab_strip.draw(app, c, if (pinned_row) state.tabs.pinned else 0, state.tabs.list.items.len);
             tab_strip.resultsTab(app, c);
@@ -276,6 +282,8 @@ pub fn draw(app: *shell.Shell, c: *ui.Context, extent: ui.Size) ?ui.Id {
             if (app.workspace_open and icon(c, "close-workspace-accessible", locale.text(.close_tab), .close, false)) {
                 if (!state.closeDocument(app, c)) app.hideWorkspace();
             }
+            if (app.hasChatTab() and @import("conversation_tab_strip.zig").closeButton(app, c, app.conversation.?.active))
+                app.closeConversation(c, app.conversation.?.active);
             if (app.extensions_open and icon(c, "close-extensions", locale.text(.ext_close_tab), .close, false))
                 app.hideExtensions();
         }
@@ -401,9 +409,9 @@ fn pane(app: *shell.Shell, c: *ui.Context, tab: Tab, across: bool, split: bool, 
             .files = files,
             .commands = @import("navigation.zig").enabled(app),
             .pane_height = height,
-            .providers = if (app.preferences.services) |*view| view.providers else &.{},
             .picker_blocked = app.menu.open or app.settingsOpen() or app.center.split_menu or
-                app.conversation.?.sidebar_menu or app.conversation.?.central_menu,
+                app.conversation.?.sidebar_menu or app.conversation.?.central_menu or app.conversation.?.history_ui.open(),
+            .providers = if (app.preferences.services) |*view| view.providers else &.{},
         })) |cmd| app.dispatchCommand(c, cmd);
     } else if (tab == .extensions) {
         _ = app.extensions.draw(c, locale);

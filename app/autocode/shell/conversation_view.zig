@@ -49,7 +49,7 @@ fn drawTranscript(session: *Session, c: *ui.Context, locale: Locale, stopping: b
         const reveal = session.reveal_end;
         session.reveal_end = false;
         const body = ui.div(c).wFull().maxW(content_width).h(0).grow(1);
-        _ = if (session.kind == .local) body.scrollYFollowEnd(reveal) else body.scrollY();
+        _ = if (session.kind == .local and session.reveal_message == null) body.scrollYFollowEnd(reveal) else body.scrollY();
         _ = body.py(m.gap).gap(2 * m.gap);
         c.node(body.index).name = locale.text(.chat);
         c.node(body.index).semantic = .group;
@@ -63,6 +63,9 @@ fn drawTranscript(session: *Session, c: *ui.Context, locale: Locale, stopping: b
             c.keyInt(index);
             const message = ui.div(c).wFull().gap(m.inset);
             defer message.end();
+            if (session.reveal_message == index) {
+                if (c.revealScrollChild(body.id(), message.id())) session.reveal_message = null else c.changed = true;
+            }
             if (activity.includes(entry.*)) {
                 var end = index + 1;
                 while (end < entries.len and end != session.transcript.start_index and activity.includes(entries[end])) : (end += 1) {}
@@ -70,6 +73,13 @@ fn drawTranscript(session: *Session, c: *ui.Context, locale: Locale, stopping: b
                 index = end;
             } else {
                 if (renderEntry(c, locale, session.transcript.generation, stopping, entry)) |reply| intent.* = .{ .reply = reply };
+                if (session.kind == .local and (entry.* == .user or entry.* == .assistant)) {
+                    const saved = std.mem.indexOfScalar(usize, session.saved.items, index) != null;
+                    const label = tr(locale, "Save message", "收藏消息");
+                    if (ui.iconButton(c, "save-chat-message", label, .bookmark, .{ .size = 20, .icon_size = 12, .selected = saved }).clicked) {
+                        session.toggleSaved(index) catch c.log.warn("app.conversation.bookmark_failed", .{});
+                    }
+                }
                 index += 1;
             }
         }

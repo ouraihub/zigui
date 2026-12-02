@@ -98,6 +98,7 @@ pub fn drawBody(s: *Shell, c: *ui.Context) ui.Id {
     const columns = ui.div(c).row().w(0).grow(1).hFull().itemsStart().clip();
     if ((!left and !panel_right) or s.left.active != .conversations) if (s.conversation) |chat| {
         chat.sidebar_menu = false;
+        chat.history_ui.dismiss();
     };
     var sidebar: ?ui.Id = null;
     {
@@ -222,6 +223,16 @@ fn sidePane(s: *Shell, c: *ui.Context, kind: Sidebar, dock: Dock, extent: f32, p
         defer pane.end();
         if (chat.sidebar(c, s.locale)) {
             s.revealConversation(c);
+        }
+        if (chat.history_ui.open() and (chat.sidebar_menu or chat.central_menu or chat.model_popup.open or s.settingsOpen() or s.menu.open)) chat.history_ui.dismiss();
+        if (!chat.sidebar_menu and !chat.central_menu and !chat.model_popup.open and !s.settingsOpen() and !s.menu.open) {
+            if (chat.history_ui.draw(chat, c, s.locale)) s.revealConversation(c);
+            if (chat.history_ui.delete_request) |index| {
+                chat.history_ui.delete_request = null;
+                s.closeConversation(c, index);
+                chat.delete(index);
+                s.focus_request = .sidebar;
+            }
         }
         if (chat.open_services) {
             chat.open_services = false;
