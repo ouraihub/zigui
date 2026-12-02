@@ -373,6 +373,7 @@ pub const Config = struct {
             if (layer.keymap) |source| try keymap_roots.append(arena, try json.parse(arena, gpa, source));
         }
         try keys.applyPreset(arena, &bindings, self.base_keymap);
+        bindings.source = .user;
         for (keymap_roots.items) |root| try bindings.apply(arena, root);
         if (name != null and profile == null) return error.InvalidSettings;
         for (settings_roots.items) |root| {

@@ -115,6 +115,7 @@ pub fn persist(app: *Workbench, omit: ?usize) !void {
 pub fn remember(app: *Workbench) void {
     const state = &app.editor;
     if (!state.write_startup or state.startup_loading) return;
+    if (app.shell.active_tab == .keymap) return;
     const config = app.config_dir orelse return;
     const path = if (app.selected) |s| if (app.workspace_path != null and files.validRelative(s)) s else null else null;
     const pane: @FieldType(recovery.Startup, "pane") = switch (app.shell.active_tab) {

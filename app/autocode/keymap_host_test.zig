@@ -6,8 +6,7 @@ const Workbench = @import("workbench.zig").Workbench;
 const settings_window = @import("settings_window.zig");
 const click = @import("startup_smoke.zig").clickWindow;
 
-/// Hovers for one frame before pressing, as a real pointer does; the dialog's
-/// close button only arms once it is hot.
+/// Hovers for one frame before pressing, as a real pointer does.
 fn hoverClick(window: *ui.platform.Window, label: []const u8) !void {
     const node = for (window.ctx.nodes.items) |n| {
         if (n.interactive and std.mem.eql(u8, n.name orelse continue, label)) break n;
@@ -51,14 +50,16 @@ test "keymap settings hands off to the editor and saved shortcuts dispatch witho
     try click(app.settings_window.?, "Open Keymap");
     window.frame(); // Apply the detached settings intent and close that window.
     try t.expect(app.settings_window == null);
+    try t.expectEqual(.keymap, app.shell.active_tab);
     window.frame();
+    try hoverClick(&window, "Create Keybinding");
     try click(&window, "Shortcut sequence");
     window.ctx.input.pushText("ctrl-alt-p");
     window.frame();
-    try click(&window, "Add shortcut");
-    try t.expect(app.shell.settings_menu.editor.status == .saved);
+    try hoverClick(&window, "Save Keybinding");
+    try t.expect(app.shell.keymap.status == .saved);
     try hoverClick(&window, "Close keymap");
-    try t.expect(!app.shell.settings_menu.keymap_open);
+    try t.expect(!app.shell.keymap.open);
     window.ctx.input.pushKey(.{ .key = .character, .character = 'p', .mods = .{ .ctrl = true, .alt = true } });
     window.frame();
     try t.expect(app.shell.navigation.open);
@@ -69,6 +70,7 @@ test "keymap settings hands off to the editor and saved shortcuts dispatch witho
     const last = reloaded.keymap()[reloaded.keymap().len - 1];
     try t.expectEqualStrings("ctrl-alt-p", last.keystrokes);
     try t.expectEqualStrings("command_palette::Toggle", last.action.name);
+    try t.expectEqual(.user, last.source);
 }
 
 test "zoom shortcuts change the editor font size for this session only" {

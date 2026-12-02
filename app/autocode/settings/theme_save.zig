@@ -287,27 +287,25 @@ fn existing(root: std.json.Value, path: []const []const u8) ?f64 {
     };
 }
 
-/// Appends a user-scoped global override while retaining existing JSONC bytes.
+/// Appends exact-context user overrides while preserving existing JSONC comments and commas.
 pub fn patchKeymap(arena: Allocator, source: []const u8, edit: contract.KeymapEdit) (json.Error || error{InvalidKeymap})![]const u8 {
     const normalized = try json.normalize(arena, source);
     const root = try json.parseNormalized(arena, normalized);
     if (root != .array) return error.InvalidKeymap;
-    var end: ?usize = null;
-    var i = normalized.len;
-    while (i > 0) {
-        i -= 1;
-        if (normalized[i] == ']') {
-            end = i;
-            break;
-        }
-    }
-    const at = end orelse return error.InvalidKeymap;
+    const at = std.mem.findScalarLast(u8, normalized, ']') orelse return error.InvalidKeymap;
+    const context = try std.json.Stringify.valueAlloc(arena, edit.context, .{});
     const key = try std.json.Stringify.valueAlloc(arena, edit.keys, .{});
     const value = if (edit.action) |action| try std.json.Stringify.valueAlloc(arena, action, .{}) else "null";
-    const item = try std.mem.concat(arena, u8, &.{ "{\"bindings\":{", key, ":", value, "}}" });
-    const workspace = if (edit.action == null) try std.mem.concat(arena, u8, &.{ ", {\"context\":\"Workspace\",\"bindings\":{", key, ":null}}" }) else "";
+    const previous = if (edit.previous_keys) |old| try std.json.Stringify.valueAlloc(arena, old, .{}) else null;
+    const removal = if (previous) |old| try std.mem.concat(arena, u8, &.{ old, ":null," }) else "";
+    const item = try std.fmt.allocPrint(arena, "{{\"context\":{s},\"use_key_equivalents\":{s},\"bindings\":{{{s}{s}:{s}}}}}", .{
+        context, if (edit.use_key_equivalents) "true" else "false", removal, key, value,
+    });
+    var before = at;
+    while (before > 0 and std.ascii.isWhitespace(normalized[before - 1])) before -= 1;
+    // Insert before trailing comments/commas so neither needs to be rewritten.
     const comma = if (root.array.items.len == 0) "" else ",";
-    return std.mem.concat(arena, u8, &.{ source[0..at], comma, item, workspace, source[at..] });
+    return std.mem.concat(arena, u8, &.{ source[0..before], comma, "\n  ", item, "\n", source[before..] });
 }
 
 /// Stores the selected base scheme outside profile definitions.

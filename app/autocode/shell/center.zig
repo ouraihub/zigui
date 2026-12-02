@@ -9,17 +9,18 @@ const pane_layout = @import("pane_layout.zig");
 
 pub const PreviewSource = docs.Source;
 
-pub const Tab = enum { overview, workspace, chat, extensions };
+pub const Tab = enum { overview, workspace, chat, extensions, keymap };
 const Target = union(Tab) {
     overview,
     workspace: ?[]const u8,
     chat: usize,
     extensions,
+    keymap,
 
     fn eql(a: Target, b: Target) bool {
         if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
         return switch (a) {
-            .overview, .extensions => true,
+            .overview, .extensions, .keymap => true,
             .chat => |id| id == b.chat,
             .workspace => |path| if (path) |p|
                 if (b.workspace) |q| std.mem.eql(u8, p, q) else false
@@ -145,6 +146,7 @@ pub const Center = struct {
         const target: Target = switch (app.active_tab) {
             .overview => .overview,
             .extensions => .extensions,
+            .keymap => .keymap,
             .workspace => .{ .workspace = app.workspace.selection },
             .chat => .{ .chat = app.conversation.?.active },
         };
@@ -185,11 +187,13 @@ pub const Center = struct {
         const at = self.destination(app, forward) orelse return;
         self.cursor = at;
         const target = self.entries[at];
+        if (target == .keymap) return app.showKeymap();
         app.active_tab = std.meta.activeTag(target);
         app.focus_request = .center;
         switch (target) {
             .overview => {},
             .extensions => app.extensions_open = true,
+            .keymap => unreachable,
             .chat => |id| app.conversation.?.select(id),
             .workspace => |path| {
                 app.workspace_open = true;
@@ -276,6 +280,12 @@ pub fn draw(app: *shell.Shell, c: *ui.Context, extent: ui.Size) ?ui.Id {
                 if (!app.general.accessible_mode and icon(c, "close-extensions", locale.text(.ext_close_tab), .close, false))
                     app.hideExtensions();
             }
+            if (app.keymap.open) {
+                if (ui.tabButton(c, "keymap", locale.text(.keymap_title), app.active_tab == .keymap).clicked)
+                    app.showKeymap();
+                if (!app.general.accessible_mode and icon(c, "close-keymap", locale.text(.keymap_close), .close, false))
+                    app.hideKeymap();
+            }
         }
         if (app.general.accessible_mode) {
             // The scrollable tab strip can hide these even when its tab is still open.
@@ -286,6 +296,8 @@ pub fn draw(app: *shell.Shell, c: *ui.Context, extent: ui.Size) ?ui.Id {
                 app.closeConversation(c, app.conversation.?.active);
             if (app.extensions_open and icon(c, "close-extensions", locale.text(.ext_close_tab), .close, false))
                 app.hideExtensions();
+            if (app.keymap.open and icon(c, "close-keymap", locale.text(.keymap_close), .close, false))
+                app.hideKeymap();
         }
         if (show_buttons and state.split != null) {
             if (icon(c, "join-panes", locale.text(.join_panes), .merge_panes, false)) {
@@ -315,7 +327,7 @@ pub fn draw(app: *shell.Shell, c: *ui.Context, extent: ui.Size) ?ui.Id {
     const pane_height = @max(0, extent.h - chrome_height);
     if (state.split) |split| if (chat_visible or split.moved != .chat) {
         const across = split.direction == .left or split.direction == .right;
-        if (!state.zoomed and (if (across) horizontal else vertical)) {
+        if (app.active_tab != .keymap and !state.zoomed and (if (across) horizontal else vertical)) {
             if (across) _ = body.row();
             const other = if (split.moved == .workspace) companion else Tab.workspace;
             const first = if (split.direction == .left or split.direction == .up) split.moved else other;
@@ -396,6 +408,7 @@ fn pane(app: *shell.Shell, c: *ui.Context, tab: Tab, across: bool, split: bool, 
         .chat => .conversation_pane,
         .overview => .overview_pane,
         .extensions => .extensions,
+        .keymap => .keymap_title,
     });
     c.node(body.index).name = label;
     if (split and tab != .chat) {
@@ -415,6 +428,10 @@ fn pane(app: *shell.Shell, c: *ui.Context, tab: Tab, across: bool, split: bool, 
         })) |cmd| app.dispatchCommand(c, cmd);
     } else if (tab == .extensions) {
         _ = app.extensions.draw(c, locale);
+    } else if (tab == .keymap) {
+        const rect = c.rectOf(body.id());
+        if (rect == null) c.changed = true;
+        app.keymap.draw(c, locale, app.menu.bindings, if (rect) |r| r.h else height);
     } else {
         const page = ui.div(c).wFull().h(0).grow(1).gap(m.gap).clip();
         if (tab != .workspace) _ = page.p(2 * m.gap);

@@ -286,13 +286,13 @@ test "theme package picker filters contributors and restores the full catalog on
     try t.expectEqualStrings("Package Dark", shell.theme_picker.requested.?.named);
 }
 
-test "keymap viewer shows effective bindings from either menu and restores focus" {
+test "keymap tab reuses either menu entry and retains filters across tab switches" {
     const gpa = t.allocator;
     const bindings: []const settings.Binding = &.{
         .{
             .context = "",
             .keystrokes = "ctrl-a",
-            .action = .{ .name = "workspace::Open", .input = .{ .string = "hidden input" } },
+            .action = .{ .name = "workspace::Open", .input = .{ .string = "sample input" } },
             .use_key_equivalents = false,
         },
         .{
@@ -303,35 +303,40 @@ test "keymap viewer shows effective bindings from either menu and restores focus
         },
     };
     var shell: shell_module.Shell = .{ .locale = .en };
+    shell.setKeymap(bindings);
     defer shell.deinit(gpa);
     const view = ui.View.init(&shell, shell_module.Shell.view);
-    var tester = try ui.Tester.init(gpa, .{ .size = .{ .w = 640, .h = 400 } });
+    var tester = try ui.Tester.init(gpa, .{ .size = .{ .w = 900, .h = 560 } });
     defer tester.deinit();
     tester.frame(view);
     try tester.click("Manage");
-    try tester.click("Keymap");
-    try tester.click("Close keymap");
-    try expectFocus(&tester, "Manage");
-
-    shell.settings_menu.bindings = bindings;
+    tester.key(.down, .{});
+    try expectFocus(&tester, "Keymap");
+    tester.key(.enter, .{});
+    try t.expectEqual(.keymap, shell.active_tab);
+    try expectFocus(&tester, "Filter action names");
     try tester.click("Workspace");
+    try t.expect(shell.keymap.open);
     tester.key(.f10, .{});
     tester.key(.down, .{});
+    try expectFocus(&tester, "Open Keymap");
     tester.key(.enter, .{});
-    try tester.expectText("workspace::Open");
-    try tester.expectText("Global");
-    try tester.expectText("Editor");
-    try tester.expectText("ctrl-k ctrl-s");
-    try t.expect(!tester.has("hidden input"));
-    tester.key(.f10, .{});
-    try t.expect(!tester.has("Quit autocode"));
-    tester.key(.escape, .{});
-    try expectFocus(&tester, "Workspace");
-    try tester.click("Manage");
-    try tester.click("Keymap");
+    try t.expectEqual(.keymap, shell.active_tab);
+    try tester.expectText("Arguments");
+    try tester.expectText("\"sample input\"");
+    try tester.click("Filter action names");
+    tester.typeText("SaVe");
     try tester.expectText("editor::Save");
+    try t.expect(!tester.has("workspace::Open"));
+    try tester.click("Workspace");
+    try tester.click("Keymap Editor");
+    try expectFocus(&tester, "Filter action names");
+    try t.expect(!tester.has("workspace::Open"));
+    tester.key(.escape, .{});
+    try t.expectEqual(.keymap, shell.active_tab);
     try tester.click("Close keymap");
-    try expectFocus(&tester, "Manage");
+    try t.expect(!shell.keymap.open);
+    try t.expectEqual(.workspace, shell.active_tab);
 }
 
 test "gear menu mirrors the activity rail and shows effective shortcuts" {
@@ -377,7 +382,7 @@ test "gear menu mirrors the activity rail and shows effective shortcuts" {
     try t.expect(!tester.has("Ctrl-K Ctrl-S") and !tester.has("Ctrl-,"));
 }
 
-test "keymap viewer scrolls virtual rows with the keyboard" {
+test "keymap tab scrolls virtual rows with the keyboard" {
     const gpa = t.allocator;
     var shell: shell_module.Shell = .{ .locale = .en };
     defer shell.deinit(gpa);
@@ -389,7 +394,7 @@ test "keymap viewer scrolls virtual rows with the keyboard" {
     });
     bindings[0].action.name = "editor::First";
     bindings[bindings.len - 1].action.name = "editor::Last";
-    shell.settings_menu.bindings = &bindings;
+    shell.setKeymap(&bindings);
     var tester = try ui.Tester.init(gpa, .{ .size = .{ .w = 320, .h = 240 } });
     defer tester.deinit();
     tester.frame(ui.View.init(&shell, shell_module.Shell.view));
@@ -398,9 +403,12 @@ test "keymap viewer scrolls virtual rows with the keyboard" {
     tester.key(.enter, .{});
     try tester.expectText("editor::First");
     try t.expect(!tester.has("editor::Last"));
+    try tester.click("editor::First");
+    try expectFocus(&tester, "editor::First");
     tester.key(.end, .{});
     const viewport = try tester.find("keymap-bindings");
     const last = try tester.find("editor::Last");
+    if (!viewport.contains(last.center())) std.debug.print("End row {any} outside list {any}\n", .{ last, viewport });
     try t.expect(viewport.contains(last.center()));
     try t.expect(!tester.has("editor::First"));
     tester.key(.home, .{});

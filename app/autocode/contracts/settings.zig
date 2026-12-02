@@ -185,8 +185,14 @@ pub const BaseKeymap = enum {
     }
 };
 
-/// A single workspace-wide override. Null unbinds this shortcut.
-pub const KeymapEdit = struct { keys: []const u8, action: ?[]const u8 };
+/// An exact-context override. A changed sequence removes its previous identity atomically.
+pub const KeymapEdit = struct {
+    keys: []const u8,
+    action: ?[]const u8,
+    context: []const u8 = "",
+    use_key_equivalents: bool = false,
+    previous_keys: ?[]const u8 = null,
+};
 
 pub const Shortcut = @import("shortcut.zig");
 /// Editor page metadata and effective values, including per-language overrides.
@@ -204,6 +210,7 @@ pub const Binding = struct {
     keystrokes: []const u8,
     action: Action,
     use_key_equivalents: bool,
+    source: enum { default, base, user } = .default,
 };
 
 /// Default workbench shortcuts shared by startup, settings storage, and the shell.

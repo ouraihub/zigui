@@ -179,8 +179,11 @@ pub fn addWorkbench(
     b.step("test-autocode-shell", "Test the shell without backend implementations").dependOn(&shell_tests.step);
     b.step("test-autocode-manage-menu", "Check the activity rail menu and its targets").dependOn(&b.addRunArtifact(b.addTest(.{
         .root_module = shell,
-        .filters = &.{ "gear menu", "theme picker restores", "keymap viewer shows", "both menus open", "application menu takes" },
+        .filters = &.{ "gear menu", "theme picker restores", "keymap tab reuses", "both menus open", "application menu takes" },
     })).step);
+    const keymap_tests = b.step("test-autocode-keymap", "Check keymap editing, tab navigation and live overrides");
+    keymap_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shell, .filters = &.{ "keymap tab", "keymap aligns" } })).step);
+    keymap_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = settings, .filters = &.{ "keymap edit moves", "context-local removal" } })).step);
     const chat_tests = b.step("test-autocode-agent-chat", "Check Agent Chat settings and conversation presentation");
     chat_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = settings, .filters = &.{ "Agent Chat", "agent send shortcut" } })).step);
     chat_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shell, .filters = &.{ "Agent Chat", "local conversation submission", "streamed blocks and consent", "a recording renders", "live Markdown follows", "backend selection sends", "composer picker scopes", "managed default and explicit selection", "completion replaces only the token", "a long draft leaves the send button" } })).step);
@@ -339,6 +342,7 @@ pub fn addWorkbench(
     const location_test = b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module }));
     test_workbench.dependOn(&location_test.step);
     b.step("test-autocode-integration", "Run desktop composition and adapter tests").dependOn(&location_test.step);
+    keymap_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{"keymap settings hands off"} })).step);
     chat_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{"local chat history"} })).step);
     panel_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{"file selection reuses a project"} })).step);
     debugger_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{ "Debugger settings", "debugger step", "debugger trace", "debugger breakpoints", "debugger TCP", "debug target", "reject reverse requests" } })).step);

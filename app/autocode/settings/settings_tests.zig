@@ -142,6 +142,49 @@ test "context-local removal, rebind, action input and latest definition order" {
     try t.expect(!bindings[3].use_key_equivalents);
 }
 
+test "keymap edit moves and unbinds exactly one context without rewriting JSONC" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const input =
+        \\[ // user bindings
+        \\  {"bindings":{"ctrl-alt-p":"workspace::Open"}},
+        \\  {"context":"Workspace","use_key_equivalents":true,"bindings":{"ctrl-alt-p":"command_palette::Toggle"}}, // keep this
+        \\]
+    ;
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "keymap.json", .data = input });
+    var moved = try settings.Config.saveKeymap(gpa, t.io, tmp.dir, .{
+        .keys = "ctrl-alt-m",
+        .previous_keys = "ctrl-alt-p",
+        .context = "Workspace",
+        .action = "command_palette::Toggle",
+        .use_key_equivalents = true,
+    }, null);
+    defer moved.deinit();
+    const last = moved.keymap()[moved.keymap().len - 1];
+    try t.expectEqualStrings("ctrl-alt-m", last.keystrokes);
+    try t.expectEqualStrings("Workspace", last.context);
+    try t.expect(last.use_key_equivalents);
+    var removed = try settings.Config.saveKeymap(gpa, t.io, tmp.dir, .{
+        .keys = "ctrl-alt-m",
+        .context = "Workspace",
+        .action = null,
+    }, null);
+    defer removed.deinit();
+    var found_global = false;
+    for (removed.keymap()) |binding| {
+        if (std.mem.eql(u8, binding.keystrokes, "ctrl-alt-p")) {
+            try t.expectEqualStrings("", binding.context);
+            try t.expectEqualStrings("workspace::Open", binding.action.name);
+            found_global = true;
+        }
+        try t.expect(!std.mem.eql(u8, binding.keystrokes, "ctrl-alt-m"));
+    }
+    try t.expect(found_global);
+    const bytes = try tmp.dir.readFileAlloc(t.io, "keymap.json", gpa, .limited(8192));
+    defer gpa.free(bytes);
+    try t.expect(std.mem.find(u8, bytes, "// keep this") != null);
+}
+
 test "JSONC preserves escapes, skips BOM and rejects malformed JSON" {
     var cfg = try settings.Config.fromLayers(gpa, &.{.{
         .settings = "\xef\xbb\xbf/* heading */{\"ui_font_size\":19, \"escaped\":\"\\\"//\"" ++

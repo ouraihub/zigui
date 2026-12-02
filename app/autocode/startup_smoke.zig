@@ -70,8 +70,8 @@ pub fn exerciseWorkbench(app: *Workbench, options: Options, original_theme: ui.T
         window.frame();
         window.ctx.input.pushKey(.{ .key = .enter });
         window.frame();
-        if (app.shell.menu.open or !app.shell.settings_menu.keymap_open) {
-            return error.KeymapViewerMissing;
+        if (app.shell.menu.open or app.shell.active_tab != .keymap) {
+            return error.KeymapEditorMissing;
         }
     }
     if (options.capture == null or options.capture_view == .settings) {

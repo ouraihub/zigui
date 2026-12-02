@@ -80,6 +80,8 @@ pub const Shell = struct {
     theme_picker: theme_picker.Picker = .{},
     icon_picker: theme_picker.Picker = .{ .kind = .icons, .configured_name = "" },
     settings_menu: settings_menu.Menu = .{},
+    keymap: @import("keymap_editor.zig").Editor = .{},
+    keymap_return: Tab = .overview,
     preferences: settings_page.Page = .{},
     extensions: extensions_page.Page = .{},
     extensions_open: bool = false,
@@ -141,7 +143,7 @@ pub const Shell = struct {
         s.workspace_open = false;
         s.center.split = null;
         s.center.zoomed = false;
-        if (s.active_tab == .workspace) s.active_tab = if (s.hasChatTab()) .chat else if (s.extensions_open) .extensions else .overview;
+        if (s.active_tab == .workspace) s.active_tab = if (s.hasChatTab()) .chat else if (s.extensions_open) .extensions else if (s.keymap.open) .keymap else .overview;
         s.focus_request = .center;
     }
 
@@ -157,7 +159,7 @@ pub const Shell = struct {
         if (active and !s.hasChatTab()) {
             s.center.split = null;
             s.center.zoomed = false;
-            if (s.active_tab == .chat) s.active_tab = if (s.workspace_open) .workspace else if (s.extensions_open) .extensions else .overview;
+            if (s.active_tab == .chat) s.active_tab = if (s.workspace_open) .workspace else if (s.extensions_open) .extensions else if (s.keymap.open) .keymap else .overview;
         }
         s.focus_request = .center;
         c.changed = true;
@@ -167,7 +169,8 @@ pub const Shell = struct {
         return (s.active_tab == .workspace and s.workspace_open) or
             (s.active_tab == .extensions and s.extensions_open) or
             (s.active_tab == .chat and s.hasChatTab()) or
-            (!s.workspace_open and !s.extensions_open and !s.hasChatTab() and s.closeEmptyWindow());
+            (s.active_tab == .keymap and s.keymap.open) or
+            (!s.workspace_open and !s.extensions_open and !s.keymap.open and !s.hasChatTab() and s.closeEmptyWindow());
     }
 
     fn closeEmptyWindow(s: *const Shell) bool {
@@ -180,7 +183,27 @@ pub const Shell = struct {
 
     pub fn hideExtensions(s: *Shell) void {
         s.extensions_open = false;
-        if (s.active_tab == .extensions) s.active_tab = if (s.hasChatTab()) .chat else if (s.workspace_open) .workspace else .overview;
+        if (s.active_tab == .extensions) s.active_tab = if (s.hasChatTab()) .chat else if (s.workspace_open) .workspace else if (s.keymap.open) .keymap else .overview;
+        s.focus_request = .center;
+    }
+
+    pub fn showKeymap(s: *Shell) void {
+        if (s.active_tab != .keymap) s.keymap_return = s.active_tab;
+        s.keymap.open = true;
+        s.active_tab = .keymap;
+        s.focus_request = .center;
+    }
+
+    pub fn hideKeymap(s: *Shell) void {
+        s.keymap.deinit();
+        if (s.active_tab != .keymap) return;
+        s.active_tab = switch (s.keymap_return) {
+            .overview => .overview,
+            .workspace => if (s.workspace_open) .workspace else .overview,
+            .chat => if (s.hasChatTab()) .chat else .overview,
+            .extensions => if (s.extensions_open) .extensions else .overview,
+            .keymap => unreachable,
+        };
         s.focus_request = .center;
     }
 
@@ -197,13 +220,18 @@ pub const Shell = struct {
                 c.changed = true;
                 return;
             },
+            .keymap => if (s.keymap.open) {
+                s.hideKeymap();
+                c.changed = true;
+                return;
+            },
             .chat => if (s.hasChatTab()) return s.closeConversation(c, s.conversation.?.active),
             .overview => {},
         }
-        if (!s.workspace_open and !s.extensions_open and !s.hasChatTab() and s.closeEmptyWindow()) c.request(.close);
+        if (!s.workspace_open and !s.extensions_open and !s.keymap.open and !s.hasChatTab() and s.closeEmptyWindow()) c.request(.close);
     }
 
-    /// Installs the host's borrowed keymap snapshot, independently of the viewer.
+    /// Installs the borrowed effective keymap for dispatch and the editor.
     pub fn setKeymap(s: *Shell, bindings: []const settings.Binding) void {
         s.menu.setKeymap(bindings);
     }
@@ -214,7 +242,7 @@ pub const Shell = struct {
         s.theme_picker.deinit();
         s.icon_picker.deinit();
         s.extensions.deinit();
-        s.settings_menu.editor.deinit();
+        s.keymap.deinit();
         s.preferences.deinit();
         s.navigation.deinit();
         s.panel_search.deinit();
@@ -267,7 +295,8 @@ pub const Shell = struct {
 
     /// True while the management menu or a settings dialog owns focus.
     pub fn settingsOpen(s: *const Shell) bool {
-        return s.theme_picker.open or s.icon_picker.open or s.settings_menu.keymap_open or
+        return s.theme_picker.open or s.icon_picker.open or
+            (s.active_tab == .keymap and s.keymap.editing) or
             s.settings_menu.open or (s.preferences.open and !s.preferences.detached) or s.navigation.open or
             s.document_nav.open or s.path_dialog_open or s.git_diff.open or s.git_history.open or s.git_actions.review or s.security.prompt.kind != null or
             s.git_remote.menu_open or s.git_remote.review != null or s.git_remote.prompt != null or
@@ -290,11 +319,12 @@ pub const Shell = struct {
             chat.sidebar_menu or chat.central_menu or chat.model_popup.open or chat.history_ui.open()
         else
             false;
-        if (@import("workbench_title.zig").draw(s, c, nav.enabled(s), s.center.split_menu or s.settingsOpen() or chat_menu_open)) |cmd|
+        const capturing = s.active_tab == .keymap and c.focus != 0 and c.focus == s.keymap.capture_focus;
+        if (@import("workbench_title.zig").draw(s, c, nav.enabled(s), s.center.split_menu or s.settingsOpen() or chat_menu_open or capturing)) |cmd|
             s.dispatchMenu(c, cmd);
         const blocked = menu_was_open or s.menu.open or s.center.split_menu or settings_were_open or
             s.settingsOpen() or chat_menu_open or c.keyboard_target != 0 or
-            (c.focus != 0 and c.focus == s.terminal_focus);
+            capturing or (c.focus != 0 and c.focus == s.terminal_focus);
         const text_field = c.focus != 0 and c.focus == s.text_field_focus;
         if (s.menu.shortcut(c, blocked, text_field)) |cmd| s.dispatchMenu(c, cmd);
         ui.divider(c);
@@ -309,7 +339,7 @@ pub const Shell = struct {
         if (s.settings_menu.draw(c, s, manage_anchor)) |cmd| s.dispatchMenu(c, cmd);
         s.theme_picker.draw(c, s.locale);
         s.icon_picker.draw(c, s.locale);
-        s.settings_menu.drawKeymap(c, s.locale);
+        if (s.active_tab == .keymap) s.keymap.drawEditor(c, s.locale, s.menu.bindings);
         s.preferences.draw(c, s.locale, s.theme_picker.choice, s.theme_picker.confirmedName());
         const choice = s.navigation.draw(c, s.locale, &s.workspace, nav.enabled(s), s.recent_projects);
         if (choice) |picked| switch (picked) {
@@ -426,7 +456,7 @@ pub const Shell = struct {
             .maximize_restore => c.request(.toggle_maximize),
             .select_theme => s.theme_picker.open = true,
             .select_icon_theme => s.icon_picker.open = true,
-            .view_keymap => s.settings_menu.keymap_open = true,
+            .view_keymap => s.showKeymap(),
             .open_settings => s.preferences.show(.appearance),
             .open_coding_partners => s.preferences.show(.partners),
             .open_model_services => s.preferences.show(.services),

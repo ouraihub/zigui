@@ -301,7 +301,6 @@ pub fn afterFrame(self: *Workbench) void {
                 page.open = false;
                 close(self);
                 self.shell.dispatchCommand(&self.window.ctx, .view_keymap);
-                self.shell.settings_menu.editing = true;
                 if (!self.terminal_fixture) self.window.activate();
                 wakeSettings(self);
             },
@@ -310,7 +309,7 @@ pub fn afterFrame(self: *Workbench) void {
             .reload_keymap_settings => applyKeymap(self, .reload),
         }
     }
-    const keymap = &self.shell.settings_menu.editor;
+    const keymap = &self.shell.keymap;
     if (keymap.requested) |request| {
         keymap.requested = null;
         applyKeymap(self, .{ .shortcut = request });
@@ -420,13 +419,13 @@ const KeymapAction = union(enum) {
 fn applyKeymap(self: *Workbench, action: KeymapAction) void {
     defer wakeSettings(self);
     const page = &self.shell.preferences;
-    const menu = &self.shell.settings_menu;
+    const editor = &self.shell.keymap;
     if (applyKeymapChecked(self, action)) {
         page.keymap_save_failed = false;
-        if (menu.keymap_open) menu.editor.status = if (action == .edit_keys) .idle else .saved;
+        if (editor.open) editor.status = if (action == .edit_keys) .idle else .saved;
     } else |_| {
         page.keymap_save_failed = true;
-        if (menu.keymap_open) menu.editor.status = .failed;
+        if (editor.open) editor.status = .failed;
         self.log.warn("app.keymap.settings_failed", .{ .code = base.Code.storage });
     }
 }

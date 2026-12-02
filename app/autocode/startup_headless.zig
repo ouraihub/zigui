@@ -54,8 +54,7 @@ pub fn run(
             const zh = app.shell.locale == .zh_cn;
             try clickWindow(child, if (zh) "打开键位映射" else "Open Keymap");
             window.frame();
-            if (app.settings_window != null or !app.shell.settings_menu.editing or
-                !app.shell.settings_menu.keymap_open) return error.KeymapEditorMissing;
+            if (app.settings_window != null or app.shell.active_tab != .keymap) return error.KeymapEditorMissing;
             return;
         },
         .terminal_settings, .general_settings, .appearance_settings, .editor_settings, .languages_tools_settings, .search_files_settings, .window_layout_settings, .panels_settings, .debugger_settings, .version_control_settings, .agent_chat_settings => |page| {

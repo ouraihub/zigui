@@ -36,6 +36,7 @@ pub fn applyPreset(arena: Allocator, merge: *Merge, preset: contract.BaseKeymap)
         error.OutOfMemory => return error.OutOfMemory,
         error.InvalidJson => unreachable, // Constant sources below.
     };
+    merge.source = .base;
     try merge.apply(arena, overlay);
 }
 
@@ -83,6 +84,7 @@ const IdentityContext = struct {
 pub const Merge = struct {
     indices: std.HashMapUnmanaged(Identity, usize, IdentityContext, 80) = .empty,
     entries: std.ArrayList(Binding) = .empty,
+    source: @FieldType(Binding, "source") = .user,
 
     /// Applies sections in source order; an `unbind` map precedes its section's `bindings` map.
     pub fn apply(self: *Merge, arena: Allocator, root: Value) Error!void {
@@ -141,6 +143,7 @@ pub const Merge = struct {
                     .keystrokes = keys,
                     .action = action.?,
                     .use_key_equivalents = equivalent,
+                    .source = self.source,
                 });
             }
         }
