@@ -61,7 +61,7 @@ pub fn draw(s: *Shell, c: *ui.Context) void {
             ui.textf(c, .{ .size = th.font_size * 0.78, .color = th.muted }, "{d}", .{count});
         }
     }
-    if (prefs.flag(.debugger_button, null)) panelButton(s, c, .debugger_panel, "status-debugger", .bolt, s.panelSelected(.debugger), h);
+    if (prefs.flag(.debugger_button, null) and !prefs.flag(.activity_bar_show, null)) panelButton(s, c, .debugger_panel, "status-debugger", .bolt, s.panelSelected(.debugger), h);
     if (s.terminal != null and prefs.flag(.terminal_button, null)) {
         if (ui.iconButton(c, "status-terminal", s.locale.text(.terminal), .terminal, .{ .size = h - 2, .selected = !s.center.zoomed and s.terminalOpen() }).clicked) s.toggleTerminal(c);
         if (prefs.flag(.terminal_show_count_badge, null) and s.terminal.?.status == .running) labelText(c, "1");

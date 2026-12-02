@@ -26,6 +26,7 @@ pub const Host = struct {
         view.eligible = eligible;
         view.source = source;
         view.deadline = null;
+        view.hide_payloads = app.config.general.redact_private_values;
         view.trace.enabled = app.config.editor.flag(.debugger_log_dap_communications, null) and root != null;
         view.trace.formatted = app.config.editor.flag(.debugger_format_dap_log_messages, null);
         if (!view.trace.enabled) view.trace.count = 0;
@@ -40,12 +41,15 @@ pub const Host = struct {
                 const state = session.snapshot();
                 view.status = state.status;
                 view.supports_granularity = state.supports_granularity;
+                view.inspection = state.inspection;
+                view.stopping = state.stopping;
                 session.log.setEnabled(app.io, view.trace.enabled);
                 if (view.trace.enabled) view.trace.count = session.log.snapshot(app.io, &view.trace.entries).len;
                 if (state.done or (state.deadline != 0 and GetTickCount64() >= state.deadline)) {
                     const status: View.Status = if (state.done) state.status else if (state.stopping) .stopped else .timed_out;
                     self.release(app);
                     view.status = status;
+                    view.stopping = false;
                 }
                 if (self.session != null and state.deadline != 0) view.deadline = state.deadline;
             } else if (p.done.load(.acquire)) {
@@ -97,6 +101,8 @@ pub const Host = struct {
                 const plan = p.result catch unreachable;
                 self.session = .{ .p = p, .plan = plan };
                 view.trace.count = 0;
+                view.inspection = .{};
+                view.stopping = false;
                 self.session.?.log.setEnabled(app.io, view.trace.enabled);
                 store.save(app, p.source, p.line) catch {
                     view.breakpoint_store_failed = true;
@@ -136,6 +142,9 @@ pub const Host = struct {
         app.shell.debugger.deadline = null;
         app.shell.debugger.status = .idle;
         app.shell.debugger.trace.count = 0;
+        app.shell.debugger.inspection = .{};
+        app.shell.debugger.stopping = false;
+        app.shell.debugger.setup = false;
         app.shell.debugger.breakpoint_store_failed = false;
         if (app.shell.debugger.line) |*line| line.setText("") catch {};
         self.line_key = null;
@@ -144,6 +153,7 @@ pub const Host = struct {
 
     fn release(self: *Host, app: *Workbench) void {
         app.shell.debugger.approval = null;
+        app.shell.debugger.inspection.clearStopped();
         if (self.session) |*session| session.join();
         self.session = null;
         if (self.preparation) |p| {
@@ -259,6 +269,7 @@ test {
     _ = store;
     _ = @import("debugger_log.zig");
     _ = @import("debugger_tcp.zig");
+    _ = @import("debugger_inspect.zig");
 }
 
 test "debug target accepts only ordinary workspace-relative executables" {

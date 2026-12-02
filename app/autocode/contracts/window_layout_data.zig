@@ -32,7 +32,7 @@ pub const fields = [_]Field{
     toggle(.status, "status_bar.line_endings_button", false, title("Line Endings Button", "换行符按钮"), title("Show the current line endings in the status bar.", "在状态栏显示当前换行符。")),
     toggle(.status, "terminal.button", true, title("Terminal Button", "终端按钮"), title("Show the terminal button in the status bar.", "在状态栏显示终端按钮。")),
     toggle(.status, "diagnostics.button", true, title("Diagnostics Button", "诊断按钮"), title("Show the project diagnostics button in the status bar.", "在状态栏显示项目诊断按钮。")),
-    toggle(.status, "debugger.button", true, title("Debugger Button", "调试器按钮"), title("Show the debugger button in the status bar.", "在状态栏显示调试器按钮。")),
+    toggle(.status, "debugger.button", true, title("Debugger Button", "调试器按钮"), title("Show the debugger button in the activity bar, or in the status bar when the activity bar is hidden.", "在活动栏显示调试器按钮；活动栏隐藏时改在状态栏显示。")),
     toggle(.status, "status_bar.show_active_file", false, title("Active File Name", "当前文件名"), title("Show the active file name in the status bar.", "在状态栏显示当前文件名。")),
 
     toggle(.title, "title_bar.show_branch_status_icon", false, title("Show Branch Status Icon", "显示分支状态图标"), title("Show Git status indicators on the branch icon.", "在分支图标上显示 Git 状态指示。")),

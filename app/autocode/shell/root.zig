@@ -55,6 +55,7 @@ pub const Shell = struct {
     /// Previous layout's terminal focus, used only when its subtree moves.
     terminal_focus: ui.Id = 0,
     terminal_frame_dock: ?TerminalSettings.Dock = null,
+    terminal_below_debugger: bool = false,
     active_tab: Tab = .overview,
     workspace_open: bool = true,
     general: General = .{},
@@ -294,6 +295,7 @@ pub const Shell = struct {
             (s.active_tab == .keymap and s.keymap.editing) or
             s.settings_menu.open or (s.preferences.open and !s.preferences.detached) or s.navigation.open or
             s.title_worktrees.open or
+            (s.debugger.open and (s.debugger.setup or s.debugger.approval != null)) or
             s.document_nav.open or s.path_dialog_open or s.git_diff.open or s.git_history.open or s.git_actions.review or s.security.prompt.kind != null or
             s.git_remote.menu_open or s.git_remote.review != null or s.git_remote.prompt != null or
             (if (s.workspace.definition_results) |result| result.open and result.mode == .picker else false);
@@ -352,6 +354,7 @@ pub const Shell = struct {
         if (s.active_tab != .workspace) s.document_nav.open = false;
         s.document_nav.draw(c, s.locale, &s.workspace);
         s.debugger.schedule(c);
+        s.debugger.drawDialogs(c, s.locale);
         s.drawPathDialog(c);
         s.git_diff.draw(c, s.locale, &s.workspace.editor_settings, if (s.git_panel) |*result| result else null, &s.git_actions, s.security.mode == .trusted or s.security.mode == .blanket);
         s.git_actions.drawReview(c, s.locale, &s.workspace.editor_settings, if (s.git_panel) |*result| result else null);

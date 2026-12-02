@@ -12,11 +12,8 @@ pub const State = struct {
     count: usize = 0,
     entries: [trace.capacity]trace.Entry = undefined,
 
-    pub fn draw(self: *State, c: *ui.Context, locale: Locale) void {
-        if (!self.enabled) return;
-        const title = tr(locale, "DAP Communications", "DAP 通信");
-        if (ui.button(c, title, .{ .key = "dap-communications", .selected = self.open, .variant = .ghost }).clicked) self.open = !self.open;
-        if (!self.open) return;
+    pub fn drawEntries(self: *State, c: *ui.Context, locale: Locale) void {
+        if (!self.enabled or !self.open) return;
         ui.text(c, tr(locale, "Protocol metadata only; payloads are omitted.", "仅显示协议元数据，不记录消息载荷。"), .{ .wrap = true, .color = c.theme.muted });
         if (self.count == 0) return ui.text(c, tr(locale, "No DAP messages yet.", "暂无 DAP 消息。"), .{ .wrap = true });
         const line = c.text.lineHeight(.{ .size = c.theme.font_size, .mono = true }) + 4;

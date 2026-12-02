@@ -206,7 +206,7 @@ pub fn addWorkbench(
     git_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shell, .filters = &.{ "Git ", "Version Control settings", "comparison aligns", "inline blame" } })).step);
     const debugger_tests = b.step("test-autocode-debugger", "Check Debugger settings and local DAP behavior");
     debugger_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = settings, .filters = &.{"Debugger settings"} })).step);
-    debugger_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shell, .filters = &.{ "Debugger settings", "debugger step", "debugger trace", "debugger deadline" } })).step);
+    debugger_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shell, .filters = &.{ "Debugger settings", "debugger step", "debugger trace", "debugger deadline", "configured search and debugger", "debugger panel" } })).step);
     if (target.result.os.tag != .windows) return;
     const provider_tests = b.addRunArtifact(b.addTest(.{ .root_module = provider }));
     b.step("test-model-services", "Run model service configuration and discovery tests").dependOn(&provider_tests.step);
@@ -346,7 +346,7 @@ pub fn addWorkbench(
     keymap_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{"keymap settings hands off"} })).step);
     chat_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{"local chat history"} })).step);
     panel_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{"file selection reuses a project"} })).step);
-    debugger_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{ "Debugger settings", "debugger step", "debugger trace", "debugger breakpoints", "debugger TCP", "debug target", "reject reverse requests" } })).step);
+    debugger_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{ "Debugger settings", "debugger step", "debugger trace", "debugger breakpoints", "debugger TCP", "debugger inspection", "debug target", "reject reverse requests" } })).step);
     git_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{ "Git remote", "Git avatar" } })).step);
     exe.subsystem = .windows;
     b.installArtifact(exe);

@@ -1,5 +1,6 @@
 //! DAP transcript metadata only. Never retain adapter-supplied strings or payloads.
 pub const capacity = 128;
+pub const inspection = @import("debugger_inspection.zig");
 
 pub const Entry = struct {
     direction: enum { sent, received },
@@ -30,4 +31,7 @@ pub const Name = enum {
     output,
     breakpoint,
     other,
+    stackTrace,
+    scopes,
+    variables,
 };

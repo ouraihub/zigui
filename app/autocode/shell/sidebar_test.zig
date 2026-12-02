@@ -455,3 +455,18 @@ test "configured search and debugger docks preserve the central document" {
     try t.expect(debugger.y >= shortened.y + shortened.h);
     try t.expect(app.searchPanelOpen() == false and app.workspace_open);
 }
+
+test "debugger panel puts the bottom terminal beneath its side dock" {
+    var terminal: shell_module.TerminalPane = .{};
+    var app: Shell = .{ .locale = .en, .terminal = &terminal, .terminal_open = true, .active_tab = .workspace };
+    defer app.deinit(t.allocator);
+    app.toggleSidebar(.debugger);
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 1000, .h = 700 } });
+    defer tester.deinit();
+    tester.frame(ui.View.init(&app, Shell.view));
+    const tabs = try tester.find("Stack Frames");
+    const term = try tester.find(app.locale.text(.terminal_pane));
+    const center = try tester.find("Document pane");
+    try t.expect(term.contains(.{ .x = tabs.center().x, .y = term.center().y }));
+    try t.expect(term.y > (try tester.find("Console")).y and term.x + term.w <= center.x);
+}

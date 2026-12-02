@@ -79,6 +79,9 @@ pub const Preparation = struct {
         for ([_][]const u8{ "SystemRoot", "WINDIR", "TEMP", "TMP" }) |name| {
             if (runtime.env.get(name)) |value| try env.put(name, value);
         }
+        // Older Windows LLDB releases open a console even for internalConsole.
+        // Keep it from stealing focus while the adapter owns the debuggee.
+        try env.put("LLDB_LAUNCH_INFERIORS_WITHOUT_CONSOLE", "true");
         const port = if (self.tcp_timeout != null) blk: {
             const network = try tcp.Runtime.init();
             defer network.deinit();
@@ -127,6 +130,7 @@ pub const Session = struct {
         stopping: bool = false,
         deadline: u64 = 0,
         supports_granularity: bool = false,
+        inspection: View.Inspection.Snapshot = .{},
     };
 
     pub fn snapshot(self: *Session) Progress {
@@ -164,7 +168,9 @@ pub const Session = struct {
     pub fn run(self: *Session) void {
         const status = self.drive() catch |err| @import("debugger.zig").failureForSession(err);
         self.mutex.lockUncancelable(self.p.io);
-        self.progress = .{ .status = if (self.stopping) .stopped else status, .done = true };
+        self.progress.status = if (self.stopping) .stopped else status;
+        self.progress.done = true;
+        self.progress.inspection.clearStopped();
         self.mutex.unlock(self.p.io);
         self.p.waker.wake();
     }
@@ -257,6 +263,9 @@ pub const Session = struct {
         var awaiting_stop = false;
         var stop_sent = false;
         var paused: ?struct { thread: u32, breakpoint: bool } = null;
+        var inspect: @import("debugger_inspect.zig").Inspect = .{};
+        var output_dirty = false;
+        var output_wake: u64 = 0;
         while (true) {
             self.mutex.lockUncancelable(p.io);
             const stop = self.stopping;
@@ -275,9 +284,16 @@ pub const Session = struct {
                 pending = request;
                 awaiting_stop = request.action != .continue_target;
                 paused = null;
+                inspect.clear();
+                self.updateInspection(&inspect.snapshot, false);
                 self.publish(.running, null, operation_ms);
                 const granularity = if (startup.supports_stepping_granularity) @tagName(self.plan.granularity) else null;
                 try request.sendRequest(p.gpa, transport.writer, p.io, &self.log, queued.?.thread, granularity);
+            }
+            if (output_dirty and GetTickCount64() >= output_wake) {
+                output_dirty = false;
+                output_wake = GetTickCount64() + 80;
+                self.updateInspection(&inspect.snapshot, true);
             }
             if (transport.reader.bufferedLen() == 0 and !(try transport.poll(transport.context, p.io))) {
                 try p.io.sleep(.fromMilliseconds(25), .awake);
@@ -291,6 +307,21 @@ pub const Session = struct {
             if (stop_sent) {
                 if (message == .ended or (message == .response and message.response.id == next)) return .stopped;
                 continue;
+            }
+            if (!stop and try inspect.receive(message, p.io, p.gpa, transport.writer, &self.log, &next)) {
+                self.updateInspection(&inspect.snapshot, true);
+                continue;
+            }
+            if (!stop and message == .ignore and std.mem.eql(u8, wire.text(wire.field(parsed.value, "event")), "output")) {
+                const body = wire.field(parsed.value, "body");
+                const category = wire.text(wire.field(body, "category"));
+                // Windows LLDB 22 may deliver inferior text as console events.
+                if (std.mem.eql(u8, category, "stdout") or std.mem.eql(u8, category, "stderr") or
+                    (startup.launch_ok and startup.configuration_ok and std.mem.eql(u8, category, "console")))
+                {
+                    inspect.snapshot.output(wire.text(wire.field(body, "output")));
+                    output_dirty = true;
+                }
             }
             const step = try startup.accept(message);
             if (step == .launch) self.setCapabilities(startup.supports_stepping_granularity);
@@ -308,7 +339,7 @@ pub const Session = struct {
                         .console = "internalConsole",
                         .stopOnEntry = false,
                         .disableASLR = false,
-                        .disableSTDIO = true,
+                        .disableSTDIO = false,
                         .shellExpandArguments = false,
                         .detachOnError = false,
                         .initCommands = .{"settings set target.load-script-from-symbol-file false"},
@@ -322,7 +353,10 @@ pub const Session = struct {
                 if (target_pin.*) |pin| pin.close(p.io);
                 target_pin.* = null;
             }
-            if (message == .ended) return if (startup.launch_ok) .ended else error.LaunchFailed;
+            if (message == .ended) {
+                if (output_dirty) self.updateInspection(&inspect.snapshot, false);
+                return if (startup.launch_ok) .ended else error.LaunchFailed;
+            }
             if (message == .stopped) {
                 paused = .{ .thread = message.stopped.thread, .breakpoint = message.stopped.breakpoint };
                 awaiting_stop = false;
@@ -332,9 +366,20 @@ pub const Session = struct {
             if (startup.configuration_ok and startup.launch_ok and pending == null and
                 (step == .ready or message == .stopped or resumed))
             {
-                if (paused) |at| self.publish(if (at.breakpoint) .breakpoint else .paused, at.thread, 0) else self.publish(.running, null, if (awaiting_stop) operation_ms else 0);
+                if (paused) |at| {
+                    try inspect.stopped(at.thread, p.io, p.gpa, transport.writer, &self.log, &next);
+                    self.updateInspection(&inspect.snapshot, false);
+                    self.publish(if (at.breakpoint) .breakpoint else .paused, at.thread, 0);
+                } else self.publish(.running, null, if (awaiting_stop) operation_ms else 0);
             }
         }
+    }
+
+    fn updateInspection(self: *Session, snapshot_value: *const View.Inspection.Snapshot, wake: bool) void {
+        self.mutex.lockUncancelable(self.p.io);
+        self.progress.inspection = snapshot_value.*;
+        self.mutex.unlock(self.p.io);
+        if (wake) self.p.waker.wake();
     }
 
     fn setCapabilities(self: *Session, supports_granularity: bool) void {

@@ -38,14 +38,20 @@ pub fn drawBody(s: *Shell, c: *ui.Context) ui.Id {
     const sides = @max(0, c.size.w - rail_width - center_min);
     const bottom_budget = height - center_height_min;
     const min_bottom = bottom_min + grip;
+    const side = s.left.active;
+    const position = panels.position(s, side);
+    const open = !s.center.zoomed and s.left.panel.open;
+    const debugger_terminal = open and side == .debugger and position != .bottom and
+        s.terminal_open and s.terminal != null and s.terminal.?.prefs.dock == .bottom and
+        sides >= min_side and height >= 2 * bottom_min + 90;
     const dock: ?Dock = if (!s.center.zoomed and s.terminal_open) blk: {
         const terminal = s.terminal orelse break :blk null;
         break :blk switch (terminal.prefs.dock) {
-            .bottom => if (bottom_budget >= min_bottom and c.size.w >= rail_width + side_min) Dock.bottom else null,
+            .bottom => if (debugger_terminal or (bottom_budget >= min_bottom and c.size.w >= rail_width + side_min)) Dock.bottom else null,
             .left, .right => if (sides >= min_side and height >= bottom_min) terminal.prefs.dock else null,
         };
     } else null;
-    if (s.terminal_frame_dock != dock) {
+    if (s.terminal_frame_dock != dock or s.terminal_below_debugger != debugger_terminal) {
         const had_focus = c.focus != 0 and c.focus == s.terminal_focus;
         if (s.terminal) |terminal| {
             if (s.terminal_frame_dock != null and s.terminal_open) terminal.resetInteraction();
@@ -53,15 +59,13 @@ pub fn drawBody(s: *Shell, c: *ui.Context) ui.Id {
         }
         if (had_focus and dock == null) s.focus_request = .center;
         s.terminal_frame_dock = dock;
+        s.terminal_below_debugger = debugger_terminal;
     }
     s.terminal_focus = 0;
 
     // Reserve space for the center and the invoked terminal before other side docks.
     const terminal_side = dock == .left or dock == .right;
     const side_budget = sides - (if (terminal_side) min_side else @as(f32, 0));
-    const side = s.left.active;
-    const position = panels.position(s, side);
-    const open = !s.center.zoomed and s.left.panel.open;
     const left = open and position == .left and side_budget >= min_side;
     const panel_right = open and position == .right and side_budget >= min_side;
     const right = panel_right or (!s.center.zoomed and s.right.open and
@@ -79,7 +83,7 @@ pub fn drawBody(s: *Shell, c: *ui.Context) ui.Id {
 
     const prefs = &s.workspace.editor_settings;
     const bottom_layout = prefs.choice(BottomLayout, .bottom_dock_layout, null);
-    const bottom_terminal = dock == .bottom;
+    const bottom_terminal = dock == .bottom and !debugger_terminal;
     const output_max = bottom_budget - (if (bottom_terminal) min_bottom else @as(f32, 0)) - grip;
     const panel_bottom = open and position == .bottom and output_max >= bottom_min;
     const output = panel_bottom or (!s.center.zoomed and s.bottom.open and output_max >= bottom_min);
@@ -105,7 +109,10 @@ pub fn drawBody(s: *Shell, c: *ui.Context) ui.Id {
         const group = ui.div(c).row().w(left_taken).h(over_left).shrink(0);
         defer group.end();
         if (left) {
-            sidebar = sidePane(s, c, side, .left, left_w, over_left);
+            sidebar = if (debugger_terminal)
+                debuggerColumn(s, c, .left, left_w, over_left, grip)
+            else
+                sidePane(s, c, side, .left, left_w, over_left);
             resizePanel(s, c, side, .left, left_w, side_min, capacity - right_w - terminal_w, grip);
         }
         if (dock == .left) {
@@ -131,7 +138,10 @@ pub fn drawBody(s: *Shell, c: *ui.Context) ui.Id {
         if (right) {
             if (panel_right) {
                 resizePanel(s, c, side, .right, right_w, side_min, capacity - left_w - terminal_w, grip);
-                sidebar = sidePane(s, c, side, .right, right_w, over_right);
+                sidebar = if (debugger_terminal)
+                    debuggerColumn(s, c, .right, right_w, over_right, grip)
+                else
+                    sidePane(s, c, side, .right, right_w, over_right);
             } else {
                 resize(c, @tagName(Message.resize_right), s.locale.text(.resize_right), .right, &s.right.extent, side_min, capacity - left_w - terminal_w, grip);
                 dockPane(s, c, .right, right_w);
@@ -163,6 +173,17 @@ pub fn drawBody(s: *Shell, c: *ui.Context) ui.Id {
     if (sidebar) |id| pane_layout.hover(s, c, id);
     panels.updateFocus(s, c, sidebar, focus);
     return if (rail_right) activity.draw(s, c, rail_width) else left_anchor;
+}
+
+fn debuggerColumn(s: *Shell, c: *ui.Context, dock: Dock, width: f32, height: f32, grip: f32) ui.Id {
+    const column = ui.div(c).w(width).h(height).shrink(0).clip();
+    defer column.end();
+    const max = height - grip - 145;
+    const terminal_h = terminalExtent(s, .bottom, bottom_min, max);
+    const panel = sidePane(s, c, .debugger, dock, width, height - terminal_h - grip);
+    resizeTerminal(s, c, .bottom, terminal_h, bottom_min, max, grip);
+    terminalPane(s, c, width, terminal_h);
+    return panel;
 }
 
 fn terminalExtent(s: *const Shell, dock: Dock, min: f32, max: f32) f32 {
@@ -245,7 +266,7 @@ fn sidePane(s: *Shell, c: *ui.Context, kind: Sidebar, dock: Dock, extent: f32, p
     const b = ui.div(c).p(m.gap).gap(m.inset).clip().shrink(0)
         .bg(if (dock == .bottom) c.theme.content_background orelse c.theme.background else c.theme.panel_background orelse c.theme.surface);
     defer b.end();
-    _ = if (dock == .bottom) b.wFull().h(extent) else b.w(extent).hFull();
+    _ = if (dock == .bottom) b.wFull().h(extent) else b.w(extent).h(pane_height);
     c.node(b.index).semantic = .group;
     const heading: Message = switch (kind) {
         .project => .files,
@@ -260,6 +281,15 @@ fn sidePane(s: *Shell, c: *ui.Context, kind: Sidebar, dock: Dock, extent: f32, p
     if (c.focus == b.id()) _ = b.border(c.theme.focus, m.focus_width);
     if (kind == .git) {
         @import("git_dock.zig").draw(s, c, @max(0, pane_height - 2 * m.gap));
+        return b.id();
+    }
+    if (kind == .debugger) {
+        _ = b.p(0).gap(0);
+        switch (s.debugger.drawDock(c, s.locale, pane_height, dock == .bottom, s.terminalOpen())) {
+            .none => {},
+            .settings => s.preferences.show(.debugger),
+            .terminal => s.toggleTerminal(c),
+        }
         return b.id();
     }
     const label = ui.div(c).row().wFull().h(c.theme.font_size * 1.5).itemsCenter().gap(m.gap).shrink(0);
@@ -289,8 +319,7 @@ fn sidePane(s: *Shell, c: *ui.Context, kind: Sidebar, dock: Dock, extent: f32, p
             @import("outline_panel.zig").draw(c, s.locale, &s.workspace, height, if (s.git_panel) |*result| result else null)
         else
             ui.text(c, s.locale.text(.select_file), .{ .color = c.theme.muted, .wrap = true }),
-        .git => unreachable,
-        .debugger => s.debugger.drawDock(c, s.locale),
+        .git, .debugger => unreachable,
     }
     return b.id();
 }
