@@ -247,3 +247,40 @@ test "Git blame attributes only the captured HEAD text and does not guess at anc
     try t.expectEqual(.unsupported, hidden.status);
     try t.expectEqualStrings("", hidden.path);
 }
+
+test "Git tracking counts exclusive merge ancestry and distinguishes gone from unknown" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = tmp.dir;
+    var model = try modelFor(dir);
+    defer model.deinit();
+    var cancel: std.atomic.Value(bool) = .init(false);
+    const empty = try object(dir, "tree", "");
+    const base = try commit(dir, empty, &.{}, 9, "Base");
+    const side = try commit(dir, empty, &.{base}, 3, "Side");
+    const local = try commit(dir, empty, &.{ base, side }, 2, "Local merge");
+    const remote = try commit(dir, empty, &.{base}, 4, "Remote");
+    try writeRef(dir, ".git/refs/heads/main", local);
+    try writeRef(dir, ".git/refs/remotes/origin/custom/trunk", remote);
+    try dir.writeFile(io, .{ .sub_path = ".git/HEAD", .data = "ref: refs/heads/main\n" });
+    try dir.writeFile(io, .{ .sub_path = ".git/config", .data = "[remote \"origin\"]\nurl = ../remote.git\nfetch = +refs/heads/*:refs/remotes/origin/custom/*\n[branch \"main\"]\nremote = origin\nmerge = refs/heads/trunk\n" });
+    {
+        var snapshot = try history.scan(&model, &cancel);
+        defer snapshot.deinit();
+        const counts = snapshot.remote_plan.?.tracking.tracked;
+        try t.expectEqual(@as(usize, 1), counts.behind);
+        try t.expectEqualSlices(Oid, &.{ local, side }, counts.ahead);
+    }
+    try dir.deleteFile(io, ".git/refs/remotes/origin/custom/trunk");
+    {
+        var snapshot = try history.scan(&model, &cancel);
+        defer snapshot.deinit();
+        try t.expectEqual(.gone, std.meta.activeTag(snapshot.remote_plan.?.tracking));
+    }
+    try writeRef(dir, ".git/refs/remotes/origin/custom/trunk", @splat(0x55));
+    {
+        var snapshot = try history.scan(&model, &cancel);
+        defer snapshot.deinit();
+        try t.expectEqual(.unknown, std.meta.activeTag(snapshot.remote_plan.?.tracking));
+    }
+}

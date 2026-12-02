@@ -16,18 +16,20 @@ const max_value = 4 * 1024;
 const max_remotes = 64;
 
 pub fn plan(model: *Model, allocator: Allocator) Error!Plan {
-    var result: Plan = .{ .arena = .init(allocator) };
-    errdefer result.deinit();
     const dir = try history.openRepo(model.io, model.root);
     defer dir.close(model.io);
-    const arena = result.arena.allocator();
-    if (try git.readOptional(allocator, model.io, dir, "HEAD", 4096)) |head| {
-        defer allocator.free(head);
-        result.branch = try headBranch(arena, head);
-    }
-    const config = (try git.readOptional(allocator, model.io, dir, "config", max_config)) orelse return result;
-    defer allocator.free(config);
-    try fill(&result, config);
+    const head = try git.readOptional(allocator, model.io, dir, "HEAD", 4096);
+    defer if (head) |bytes| allocator.free(bytes);
+    return read(allocator, model.io, dir, head orelse "");
+}
+
+pub fn read(allocator: Allocator, io: std.Io, dir: std.Io.Dir, head: []const u8) git.Error!Plan {
+    var result: Plan = .{ .arena = .init(allocator) };
+    errdefer result.deinit();
+    result.branch = try headBranch(result.arena.allocator(), head);
+    const config = try git.readOptional(allocator, io, dir, "config", max_config);
+    defer if (config) |bytes| allocator.free(bytes);
+    try fill(&result, config orelse "");
     return result;
 }
 
@@ -51,17 +53,25 @@ pub fn validRemote(name: []const u8) bool {
 pub fn fill(result: *Plan, text: []const u8) git.Error!void {
     const arena = result.arena.allocator();
     var remotes: std.ArrayList(Plan.Remote) = .empty;
+    var fetch_refs: std.ArrayList(Plan.FetchRef) = .empty;
+    var includes = false;
+    var ambiguous_merge = false;
     var push_default: ?[]const u8 = null;
     var b_remote: ?[]const u8 = null;
     var b_merge: ?[]const u8 = null;
     var b_push: ?[]const u8 = null;
     var parser: Parser = .{ .text = text, .arena = arena };
     while (try parser.next()) |e| {
+        if (std.mem.eql(u8, e.section, "include") or std.mem.eql(u8, e.section, "includeif")) includes = true;
         if (std.mem.eql(u8, e.section, "remote")) {
             const sub = e.sub orelse {
                 if (std.mem.eql(u8, e.key, "pushdefault")) push_default = e.value;
                 continue;
             };
+            if (std.mem.eql(u8, e.key, "fetch") and validRemote(sub)) {
+                if (fetch_refs.items.len == 128) includes = true else
+                    try fetch_refs.append(arena, .{ .remote = sub, .spec = e.value });
+            }
             if (!std.mem.eql(u8, e.key, "url") or !validRemote(sub) or remotes.items.len >= max_remotes) continue;
             for (remotes.items) |r| {
                 if (std.mem.eql(u8, r.name, sub)) break;
@@ -70,11 +80,18 @@ pub fn fill(result: *Plan, text: []const u8) git.Error!void {
             const branch = result.branch orelse continue;
             if (!std.mem.eql(u8, e.sub orelse continue, branch)) continue;
             if (std.mem.eql(u8, e.key, "remote")) b_remote = e.value;
-            if (std.mem.eql(u8, e.key, "merge")) b_merge = e.value;
+            if (std.mem.eql(u8, e.key, "merge")) {
+                ambiguous_merge = b_merge != null;
+                b_merge = e.value;
+            }
             if (std.mem.eql(u8, e.key, "pushremote")) b_push = e.value;
         }
     }
     result.remotes = remotes.items;
+    result.fetch_refs = fetch_refs.items;
+    result.tracking_uncertain = includes or ambiguous_merge;
+    if (!result.tracking_uncertain and result.branch != null and (b_remote == null or b_merge == null))
+        result.tracking = .unpublished;
     if (b_remote) |remote| if (b_merge) |merge| {
         const prefix = "refs/heads/";
         if (result.find(remote) != null and std.mem.startsWith(u8, merge, prefix) and validBranch(merge[prefix.len..]))

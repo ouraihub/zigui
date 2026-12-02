@@ -6,27 +6,23 @@ const Workbench = @import("workbench.zig").Workbench;
 const trust = @import("workspace_trust.zig");
 const runner = @import("platform/windows/git_remote_run.zig");
 const askpass = @import("platform/windows/git_askpass.zig");
-const Plan = @import("autocode_project_contract").git_remote.Plan;
 
 pub const State = struct {
-    plan: ?Plan = null,
-    /// Root and trust identity the plan was read for.
-    plan_inode: ?std.Io.File.INode = null,
     run: ?*runner.Run = null,
     server: ?*askpass.Server = null,
     prompt_title: [64]u8 = undefined,
     prompt_text: [askpass.max_message]u8 = undefined,
 
-    /// Each frame: keep the plan current while the Git dock is visible; deliver prompts and results.
+    /// Drives only explicit requests; the history worker publishes the read-only plan.
     pub fn handle(self: *State, app: *Workbench) void {
         const view = &app.shell.git_remote;
         const allowed = trust.executionRoot(app) != null and !app.config.editor.flag(.git_disable_git, null);
         if (!allowed) {
             self.stop(app);
-            self.clearPlan(app);
+            view.request = null;
+            view.cancel_requested = false;
             return;
         }
-        if (app.shell.panelSelected(.git) and (self.plan == null or self.plan_inode != app.workspace_trust.inode or app.shell.git_dock.refresh_requested)) self.loadPlan(app);
         if (view.cancel_requested) {
             view.cancel_requested = false;
             if (self.run) |run| run.cancel();
@@ -39,29 +35,24 @@ pub const State = struct {
         }
     }
 
-    fn loadPlan(self: *State, app: *Workbench) void {
-        self.clearPlan(app);
-        const root = trust.executionRoot(app) orelse return;
-        var model = project.Model.init(app.allocator, app.io, root, .{}) catch return;
-        defer model.deinit();
-        self.plan = project.git_remote_config.plan(&model, app.allocator) catch null;
-        self.plan_inode = app.workspace_trust.inode;
-        app.shell.git_remote.plan = if (self.plan) |*plan| plan else null;
-    }
-
-    fn clearPlan(self: *State, app: *Workbench) void {
-        app.shell.git_remote.plan = null;
-        app.shell.git_remote.review = null;
-        if (self.plan) |*plan| plan.deinit();
-        self.plan = null;
-        self.plan_inode = null;
-    }
-
     fn start(self: *State, app: *Workbench, request: runner.Request) void {
         const view = &app.shell.git_remote;
         view.outcome = null;
         if (!trust.validateExecutionRoot(app)) return;
         const root = trust.executionRoot(app) orelse return;
+        // Re-read the reviewed targets before spawning Git, in case a checkout or config edit
+        // raced the worker's snapshot. Do not do ancestry or ref scans on the UI thread.
+        const reviewed = view.plan orelse return;
+        var model = project.Model.init(app.allocator, app.io, root, .{}) catch return self.failStart(app);
+        defer model.deinit();
+        if (model.resolver.root_inode != app.workspace_trust.inode) return self.failStart(app);
+        var latest = project.git_remote_config.plan(&model, app.allocator) catch return self.failStart(app);
+        defer latest.deinit();
+        if (!reviewed.sameTargets(&latest)) {
+            view.outcome = .plan_changed;
+            app.shell.git_dock.refresh_requested = true;
+            return;
+        }
         const env = app.terminal_env orelse return;
         var arena: std.heap.ArenaAllocator = .init(app.allocator);
         defer arena.deinit();
@@ -155,7 +146,6 @@ pub const State = struct {
 
     pub fn deinit(self: *State, app: *Workbench) void {
         self.stop(app);
-        self.clearPlan(app);
     }
 };
 

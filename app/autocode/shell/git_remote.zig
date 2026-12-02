@@ -7,13 +7,19 @@ const tr = @import("settings_content.zig").localized;
 const Plan = remote.Plan;
 const Request = remote.Request;
 const Outcome = remote.Outcome;
+const menu = @import("git_remote_menu.zig");
+const Branch = @import("autocode_project_contract").GitHistory.Branch;
 
 /// A credential question from git, owned by the host until answered or canceled.
 pub const Prompt = struct { title: []const u8, text: []const u8, secret: bool };
 
 pub const State = struct {
-    /// Host-owned snapshot of the repository's remotes, refreshed when the dock opens.
+    /// Borrowed from the current worker history snapshot.
     plan: ?*const Plan = null,
+    branches: []const Branch = &.{},
+    menu_open: bool = false,
+    menu_seen: bool = false,
+    request_branch: [256]u8 = undefined,
     /// A reviewed operation for the host to start; strings borrow `plan`.
     request: ?Request = null,
     running: ?enum { fetch, pull, push } = null,
@@ -34,6 +40,10 @@ pub const State = struct {
         remote: usize = 0,
         force: bool = false,
         rebase: bool = false,
+        pick_branch: bool = false,
+        branch: ?[256]u8 = null,
+        branch_len: usize = 0,
+        publish: bool = false,
     };
 
     pub fn deinit(self: *State) void {
@@ -62,27 +72,26 @@ pub const State = struct {
         self.kept_len = 0;
     }
 
-    /// Fetch, Pull and Push for the branch row. Pull, push and multi-remote fetch open a review.
+    /// The branch row has one primary action and a menu for the alternatives.
     pub fn drawButtons(self: *State, c: *ui.Context, locale: Locale, trusted: bool, size: f32) void {
-        const plan = self.plan;
-        const has_remote = plan != null and plan.?.remotes.len != 0;
-        const busy = self.running != null;
-        const fetch_label = tr(locale, "Fetch", "获取");
-        if (busy) {
+        if (self.running != null) {
+            self.menu_open = false;
             if (ui.iconButton(c, "git-remote-cancel", tr(locale, "Cancel Remote Operation", "取消远程操作"), .close, .{ .size = size }).clicked) self.cancel_requested = true;
             return;
         }
-        if (ui.iconButton(c, "git-fetch", fetch_label, .arrow_down, .{ .size = size, .disabled = !trusted or !has_remote }).clicked) {
-            if (plan.?.remotes.len == 1) {
-                self.request = .{ .fetch = plan.?.remotes[0].name };
-            } else self.review = .{ .kind = .fetch };
-        }
-        if (ui.iconButton(c, "git-pull", tr(locale, "Pull", "拉取"), .refresh, .{ .size = size, .disabled = !trusted or !has_remote or plan.?.branch == null }).clicked) {
-            self.review = .{ .kind = .pull, .remote = pullRemote(plan.?) };
-        }
-        if (ui.iconButton(c, "git-push", tr(locale, "Push", "推送"), .arrow_up, .{ .size = size, .disabled = !trusted or !has_remote or plan.?.branch == null }).clicked) {
-            self.review = .{ .kind = .push, .remote = defaultRemote(plan.?) };
-        }
+        const plan = self.plan orelse return;
+        if (!trusted or plan.remotes.len == 0) return;
+        self.menu_seen = true;
+        const action = menu.draw(c, locale, plan, &self.menu_open, size) orelse return;
+        self.review = switch (action) {
+            .fetch => blk: {
+                self.request = .{ .fetch = null }; // Rust's Fetch action fetches all remotes.
+                break :blk null;
+            },
+            .fetch_from => .{ .kind = .fetch, .remote = pullRemote(plan) },
+            .pull, .pull_from, .rebase => .{ .kind = .pull, .remote = pullRemote(plan), .rebase = action == .rebase, .pick_branch = action == .pull_from },
+            .push, .push_to, .force, .publish, .republish => .{ .kind = .push, .remote = if (action == .republish) pullRemote(plan) else defaultRemote(plan), .force = action == .force, .publish = action == .publish or action == .republish },
+        };
     }
 
     pub fn drawNotice(self: *const State, c: *ui.Context, locale: Locale, row_h: f32) f32 {
@@ -102,6 +111,8 @@ pub const State = struct {
     /// Dialogs: the push / multi-remote fetch review and the credential prompt.
     pub fn drawDialogs(self: *State, c: *ui.Context, locale: Locale, trusted: bool) void {
         if (!trusted) self.review = null;
+        if (!self.menu_seen) self.menu_open = false;
+        self.menu_seen = false;
         if (self.prompt) |prompt| self.drawPrompt(c, locale, prompt);
         if (self.review != null) self.drawReview(c, locale);
     }
@@ -167,24 +178,35 @@ pub const State = struct {
         defer dialog.end();
         dialog.setName(title);
         ui.text(c, title, .{ .weight = .semibold });
-        for (plan.remotes, 0..) |item, index| {
-            // The label (name and URL) is unique per remote and is the row's identity.
-            const label = c.alloc().print("{s}  ·  {s}", .{ item.name, item.url }) catch @panic("Git remote label");
-            if (ui.button(c, label, .{ .variant = if (index == review.remote) .primary else .ghost, .truncate = true }).clicked) review.remote = index;
+        {
+            const row_h = c.text.lineHeight(.{ .size = c.theme.font_size }) + 2 * m.button_pad_y;
+            const budget = @max(row_h, @min(c.size.h, 380) * 0.31);
+            const remotes = ui.scrollArea(c, "git-review-remotes", @min(budget, row_h * @as(f32, @floatFromInt(plan.remotes.len))));
+            defer remotes.end();
+            for (plan.remotes, 0..) |item, index| {
+                const label = c.alloc().print("{s}  ·  {s}", .{ item.name, item.url }) catch @panic("Git remote label");
+                if (ui.button(c, label, .{ .variant = if (index == review.remote) .primary else .ghost, .truncate = true, .height = row_h }).clicked and review.remote != index) {
+                    review.remote = index;
+                    review.branch = null;
+                }
+            }
         }
         const target = plan.remotes[review.remote];
         var request: Request = .{ .fetch = target.name };
+        var can_confirm = true;
         if (review.kind == .push) {
             const local = plan.branch.?;
             const upstream = if (plan.upstream) |u| if (std.mem.eql(u8, u.remote, target.name)) u else null else null;
             const remote_branch = if (upstream) |u| u.branch else local;
             ui.textf(c, .{ .wrap = true }, "{s}: {s} → {s}/{s}", .{ tr(locale, "Branch", "分支"), local, target.name, remote_branch });
-            if (upstream == null) ui.text(c, tr(locale, "Sets this remote branch as the upstream.", "将把该远程分支设为上游。"), .{ .color = c.theme.muted, .wrap = true });
+            const set_upstream = review.publish or upstream == null;
+            if (set_upstream) ui.text(c, tr(locale, "Sets this remote branch as the upstream.", "将把该远程分支设为上游。"), .{ .color = c.theme.muted, .wrap = true });
             _ = ui.checkbox(c, tr(locale, "Force push (with lease)", "强制推送（带租约保护）"), &review.force);
-            request = .{ .push = .{ .remote = target.name, .local = local, .remote_branch = remote_branch, .set_upstream = upstream == null, .force_with_lease = review.force } };
+            request = .{ .push = .{ .remote = target.name, .local = local, .remote_branch = remote_branch, .set_upstream = set_upstream, .force_with_lease = review.force } };
         } else if (review.kind == .pull) {
             const local = plan.branch.?;
-            const branch = pullBranch(plan, target.name);
+            const branch = if (review.pick_branch) self.chooseBranch(c, locale, review, target.name) orelse "" else pullBranch(plan, target.name);
+            can_confirm = branch.len != 0;
             ui.textf(c, .{ .wrap = true }, "{s}: {s} ← {s}/{s}", .{ tr(locale, "Branch", "分支"), local, target.name, branch });
             ui.text(c, tr(locale, "Updates the working tree. Uncommitted changes git cannot merge stop the pull.", "会更新工作区。若有 Git 无法合并的未提交更改，拉取会中止。"), .{ .color = c.theme.muted, .wrap = true });
             _ = ui.checkbox(c, tr(locale, "Pull (Rebase)", "拉取（变基）"), &review.rebase);
@@ -204,12 +226,56 @@ pub const State = struct {
             .pull => tr(locale, "Confirm Pull", "确认拉取"),
             .fetch => tr(locale, "Confirm Fetch", "确认获取"),
         };
-        if (ui.button(c, confirm, .{ .key = "git-remote-confirm", .variant = .primary }).clicked) {
+        if (ui.button(c, confirm, .{ .key = "git-remote-confirm", .variant = .primary, .disabled = !can_confirm }).clicked) {
+            if (review.pick_branch) {
+                const branch = request.pull.branch;
+                @memcpy(self.request_branch[0..branch.len], branch);
+                request.pull.branch = self.request_branch[0..branch.len];
+            }
             self.request = request;
             dialog.dismiss();
         }
         if (ui.button(c, tr(locale, "Cancel", "取消"), .{ .key = "git-remote-cancel-review" }).clicked) dialog.dismiss();
         if (self.request != null or !open) self.review = null;
+    }
+
+    fn chooseBranch(self: *const State, c: *ui.Context, locale: Locale, review: *Review, name: []const u8) ?[]const u8 {
+        var choices: std.ArrayList([]const u8) = .empty;
+        const a = c.alloc();
+        var seen: std.StringHashMapUnmanaged(void) = .empty;
+        for (self.plan.?.fetch_refs) |entry| {
+            if (!std.mem.eql(u8, entry.remote, name)) continue;
+            if (std.mem.startsWith(u8, entry.spec, "^")) {
+                ui.text(c, tr(locale, "Remote branch selection is unavailable for this fetch configuration.", "此获取配置不支持选择远程分支。"), .{ .wrap = true, .color = c.theme.muted });
+                return null;
+            }
+            for (self.branches) |row| {
+                var buf: [256]u8 = undefined;
+                const source = Plan.mapFetchRef(entry.spec, row.ref, true, &buf) orelse continue;
+                const prefix = "refs/heads/";
+                if (!std.mem.startsWith(u8, source, prefix) or source.len <= prefix.len or source.len > buf.len) continue;
+                const branch = source[prefix.len..];
+                if (seen.contains(branch)) continue;
+                const saved = a.dupe(u8, branch) catch @panic("Git branch");
+                seen.put(a, saved, {}) catch @panic("Git branches");
+                choices.append(a, saved) catch @panic("Git branches");
+            }
+        }
+        if (choices.items.len == 0) {
+            ui.text(c, tr(locale, "No remote branches found. Fetch from this remote first.", "未找到远程分支，请先从该远程仓库获取。"), .{ .wrap = true, .color = c.theme.muted });
+            return null;
+        }
+        const previous = if (review.branch) |*buf| buf[0..review.branch_len] else "";
+        const selected = for (choices.items, 0..) |item, i| {
+            if (std.mem.eql(u8, item, previous)) break i;
+        } else null;
+        const response = ui.select(c, tr(locale, "Remote Branch", "远程分支"), choices.items, selected, .{ .key = "git-pull-from-branch", .placeholder = tr(locale, "Choose a branch", "选择分支") });
+        const index = response.picked orelse selected orelse return null;
+        const value = choices.items[index];
+        if (review.branch == null) review.branch = @splat(0);
+        @memcpy(review.branch.?[0..value.len], value);
+        review.branch_len = value.len;
+        return value;
     }
 };
 
@@ -243,6 +309,7 @@ fn outcomeText(c: *ui.Context, locale: Locale, outcome: Outcome) []const u8 {
         .canceled => tr(locale, "Remote operation canceled", "远程操作已取消"),
         .failed => |message| c.alloc().print("{s}: {s}", .{ tr(locale, "Git failed", "Git 失败"), message }) catch @panic("Git outcome"),
         .git_missing => tr(locale, "Git was not found on PATH.", "PATH 中找不到 Git。"),
+        .plan_changed => tr(locale, "The branch or remotes changed. Review the operation again.", "分支或远程仓库已变化，请重新确认操作。"),
     };
 }
 
@@ -263,157 +330,6 @@ fn pulledText(c: *ui.Context, locale: Locale, p: remote.Pulled) []const u8 {
     }) catch @panic("Git outcome");
 }
 
-test "Git push is reviewed, offers force with lease, and credential prompts mask secrets" {
-    const t = std.testing;
-    const Fixture = struct {
-        state: State = .{},
-        trusted: bool = true,
-
-        fn draw(self: *@This(), c: *ui.Context) void {
-            const row = ui.div(c).row().wFull().h(32);
-            self.state.drawButtons(c, .en, self.trusted, 28);
-            row.end();
-            self.state.drawDialogs(c, .en, self.trusted);
-        }
-    };
-    var plan: Plan = .{
-        .arena = .init(t.allocator),
-        .remotes = &.{ .{ .name = "origin", .url = "https://example.test/a.git" }, .{ .name = "fork", .url = "C:\\fork" } },
-        .branch = "main",
-        .upstream = .{ .remote = "origin", .branch = "trunk" },
-        .push_remote = "fork",
-    };
-    defer plan.deinit();
-    var fixture: Fixture = .{ .state = .{ .plan = &plan } };
-    defer fixture.state.deinit();
-    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 800, .h = 600 } });
-    defer tester.deinit();
-    const view = ui.View.init(&fixture, Fixture.draw);
-    tester.frame(view);
-    try tester.click("Push");
-    tester.frame(view);
-    // pushRemote wins; a remote other than the upstream's sets the upstream.
-    try tester.expectText("Branch: main → fork/main");
-    try tester.expectText("Sets this remote branch as the upstream.");
-    try tester.click("origin  ·  https://example.test/a.git");
-    tester.frame(view);
-    try tester.expectText("Branch: main → origin/trunk");
-    try tester.click("Force push (with lease)");
-    try tester.click("Confirm Push");
-    const push = fixture.state.request.?.push;
-    try t.expectEqualStrings("origin", push.remote);
-    try t.expectEqualStrings("trunk", push.remote_branch);
-    try t.expect(push.force_with_lease and !push.set_upstream);
-    tester.frame(view);
-    try t.expect(fixture.state.review == null);
-
-    // Two remotes: Fetch asks which one, or all.
-    fixture.state.request = null;
-    try tester.click("Fetch");
-    tester.frame(view);
-    try tester.click("Fetch All Remotes");
-    try t.expectEqual(@as(?[]const u8, null), fixture.state.request.?.fetch);
-
-    fixture.state.request = null;
-    fixture.state.running = .push;
-    fixture.state.prompt = .{ .title = "git push origin", .text = "Password for 'https://ada@example.test':", .secret = true };
-    tester.frame(view);
-    try tester.expectText("git push origin");
-    try t.expect(!tester.has("Fetch"));
-    try tester.click("Cancel");
-    try t.expect(fixture.state.reply.? == .cancel);
-    fixture.state.clearReply();
-    tester.frame(view);
-    try tester.click("Cancel Remote Operation");
-    try t.expect(fixture.state.cancel_requested);
-
-    // Untrusted projects cannot start remote operations.
-    fixture.state = .{ .plan = &plan };
-    fixture.trusted = false;
-    tester.frame(view);
-    try tester.click("Push");
-    tester.frame(view);
-    try t.expect(fixture.state.review == null and fixture.state.request == null);
-}
-
-test "Git pull is reviewed, offers rebase, and reports what git did" {
-    const t = std.testing;
-    const Fixture = struct {
-        state: State = .{},
-        trusted: bool = true,
-
-        fn draw(self: *@This(), c: *ui.Context) void {
-            const row = ui.div(c).row().wFull().h(32);
-            self.state.drawButtons(c, .en, self.trusted, 28);
-            row.end();
-            _ = self.state.drawNotice(c, .en, 24);
-            self.state.drawDialogs(c, .en, self.trusted);
-        }
-    };
-    var plan: Plan = .{
-        .arena = .init(t.allocator),
-        .remotes = &.{ .{ .name = "origin", .url = "https://example.test/a.git" }, .{ .name = "fork", .url = "C:\\fork" } },
-        .branch = "main",
-        .upstream = .{ .remote = "origin", .branch = "trunk" },
-        .push_remote = "fork",
-    };
-    defer plan.deinit();
-    var fixture: Fixture = .{ .state = .{ .plan = &plan } };
-    defer fixture.state.deinit();
-    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 800, .h = 600 } });
-    defer tester.deinit();
-    const view = ui.View.init(&fixture, Fixture.draw);
-    tester.frame(view);
-
-    // Pull defaults to the upstream's remote and branch, not pushRemote.
-    try tester.click("Pull");
-    tester.frame(view);
-    try tester.expectText("Branch: main ← origin/trunk");
-    try tester.click("Confirm Pull");
-    const first = fixture.state.request.?.pull;
-    try t.expectEqualStrings("origin", first.remote);
-    try t.expectEqualStrings("trunk", first.branch);
-    try t.expect(!first.rebase);
-
-    // Another remote has no upstream, so the current branch name is pulled; rebase is opt-in.
-    fixture.state.request = null;
-    tester.frame(view);
-    try tester.click("Pull");
-    tester.frame(view);
-    try tester.click("fork  ·  C:\\fork");
-    tester.frame(view);
-    try tester.expectText("Branch: main ← fork/main");
-    try tester.click("Pull (Rebase)");
-    try tester.click("Confirm Pull");
-    const second = fixture.state.request.?.pull;
-    try t.expectEqualStrings("fork", second.remote);
-    try t.expectEqualStrings("main", second.branch);
-    try t.expect(second.rebase);
-    tester.frame(view);
-    try t.expect(fixture.state.review == null);
-
-    // While pulling, only Cancel shows; the outcome replaces it afterwards.
-    fixture.state.request = null;
-    fixture.state.running = .pull;
-    tester.frame(view);
-    try tester.expectText("Pulling…");
-    try t.expect(!tester.has("Pull"));
-    fixture.state.running = null;
-    fixture.state.outcome = .{ .pulled = .{ .remote = "origin", .kind = .merged, .files = 3 } };
-    tester.frame(view);
-    try tester.expectText("Merged 3 file changes from origin");
-    fixture.state.outcome = .{ .pulled = .{ .remote = "origin", .kind = .fast_forward, .files = 1 } };
-    tester.frame(view);
-    try tester.expectText("Received 1 file change from origin");
-    fixture.state.outcome = .{ .pulled = .{ .remote = "fork", .kind = .rebased } };
-    tester.frame(view);
-    try tester.expectText("Successfully rebased from fork");
-
-    // Untrusted projects cannot pull.
-    fixture.state = .{ .plan = &plan };
-    fixture.trusted = false;
-    tester.frame(view);
-    try tester.click("Pull");
-    tester.frame(view);
-    try t.expect(fixture.state.review == null and fixture.state.request == null);
+test {
+    _ = @import("git_remote_test.zig");
 }

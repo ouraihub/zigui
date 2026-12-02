@@ -118,8 +118,50 @@ fn fill(a: Allocator, io: Io, dir: Dir, cancel: Cancel, result: *History) Error!
     if (refs.partial) result.status = .partial;
     var store: objects.Store = .{ .a = a, .io = io, .dir = dir, .cancel = cancel };
     defer store.deinit();
+    if (@import("git_remote_config.zig").read(a, io, dir, head_raw)) |plan| {
+        result.remote_plan = plan;
+        if (result.remote_plan) |*owned| fillTracking(&store, owned, result.head, &refs) catch |err| {
+            if (err == error.Canceled) return err;
+        };
+        // Share the pack cache, not the independent budgets for ancestry and display.
+        store.reads_left = 1024;
+        store.bytes_left = 32 * 1024 * 1024;
+    } else |_| {}
     try collectCommits(&store, result);
     try objects.check(cancel);
+}
+
+fn fillTracking(store: *objects.Store, plan: *@import("git_remote_config.zig").Plan, head: ?Oid, refs: *const RefScan) Error!void {
+    const upstream = plan.upstream orelse return;
+    const local = head orelse return;
+    if (plan.tracking_uncertain) return;
+    var source_buf: [256]u8 = undefined;
+    const source = std.fmt.bufPrint(&source_buf, "refs/heads/{s}", .{upstream.branch}) catch return;
+    var ref_buf: [256]u8 = undefined;
+    var target: ?[]const u8 = null;
+    for (plan.fetch_refs) |entry| {
+        if (!std.mem.eql(u8, entry.remote, upstream.remote)) continue;
+        // Exclusions or multiple destinations make this local projection ambiguous.
+        if (std.mem.startsWith(u8, entry.spec, "^")) return;
+        var buf: [256]u8 = undefined;
+        const mapped = @TypeOf(plan.*).mapFetchRef(entry.spec, source, false, &buf) orelse continue;
+        if (!git.validRef(mapped)) return;
+        if (target) |old| {
+            if (!std.mem.eql(u8, old, mapped)) return;
+        } else {
+            @memcpy(ref_buf[0..mapped.len], mapped);
+            target = ref_buf[0..mapped.len];
+        }
+    }
+    const ref = target orelse return;
+    const tip = if (!refs.partial and (std.mem.startsWith(u8, ref, local_prefix) or std.mem.startsWith(u8, ref, remote_prefix)) and !remoteHeadAlias(ref)) blk: {
+        if (refs.rows.get(ref)) |record| break :blk record.oid orelse return;
+        break :blk null;
+    } else try git.resolveRef(store.a, store.io, store.dir, ref, store.cancel);
+    if (tip) |oid| {
+        const counts = try merge_base.divergence(store, plan.arena.allocator(), local, oid);
+        plan.tracking = .{ .tracked = counts };
+    } else plan.tracking = .gone;
 }
 
 const Tip = struct { oid: ?Oid, loose: bool };

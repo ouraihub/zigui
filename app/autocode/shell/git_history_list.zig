@@ -71,6 +71,8 @@ pub fn draw(state: *State, c: *ui.Context, locale: Locale, prefs: *const E.Setti
     const file_h = line + m.inset;
     const available = view.availableHeight(c, locale, data.status, line, height) orelse return;
     const commits = view.headHistory(c.alloc(), data) catch @panic("Git history list");
+    const plan = if (data.remote_plan) |*value| value else null;
+    const ahead = if (plan != null and plan.?.tracking == .tracked) plan.?.tracking.tracked.ahead else &.{};
     if (commits.len == 0) {
         const empty = ui.div(c).wFull().h(available).center().clip();
         defer empty.end();
@@ -98,7 +100,9 @@ pub fn draw(state: *State, c: *ui.Context, locale: Locale, prefs: *const E.Setti
     var i = first;
     while (i < rows.len and bottom < offset + area.height + commit_h) : (i += 1) {
         switch (rows[i]) {
-            .commit => |commit| drawCommit(state, c, locale, commit, avatars, now, commit_h),
+            .commit => |commit| drawCommit(state, c, locale, commit, avatars, now, commit_h, for (ahead) |oid| {
+                if (std.mem.eql(u8, &oid, &commit.oid)) break true;
+            } else false),
             .file => |index| drawFile(state, c, locale, prefs, index, file_h),
             .status => |text| {
                 const row = indented(c, file_h);
@@ -137,7 +141,7 @@ fn buildRows(state: *State, c: *ui.Context, locale: Locale, commits: []const *co
     return rows.items;
 }
 
-fn drawCommit(state: *State, c: *ui.Context, locale: Locale, commit: *const History.Commit, avatars: ?view.AvatarSource, now: i64, height: f32) void {
+fn drawCommit(state: *State, c: *ui.Context, locale: Locale, commit: *const History.Commit, avatars: ?view.AvatarSource, now: i64, height: f32, unpushed: bool) void {
     const m = c.theme.controls;
     const key = view.oidLabel(c, commit.oid, false);
     c.key(key);
@@ -158,14 +162,23 @@ fn drawCommit(state: *State, c: *ui.Context, locale: Locale, commit: *const Hist
     }
     ui.icon(c, if (expanded) .chevron_down else .chevron_right, null);
     if (avatars != null) view.drawAvatar(c, avatars, commit.oid, 14);
-    const text = ui.div(c).w(0).grow(1).justifyCenter().clip();
-    defer text.end();
-    ui.text(c, summary, .{ .truncate = true });
-    ui.textf(c, .{ .size = c.theme.font_size * 0.83, .color = c.theme.muted, .truncate = true }, "{s}  ·  {s}  ·  {s}", .{
-        if (commit.author.len != 0) commit.author else tr(locale, "Unknown author", "未知作者"),
-        date.relative(c.alloc(), locale, commit.timestamp, now),
-        key[0..7],
-    });
+    {
+        const text = ui.div(c).w(0).grow(1).justifyCenter().clip();
+        defer text.end();
+        ui.text(c, summary, .{ .truncate = true });
+        ui.textf(c, .{ .size = c.theme.font_size * 0.83, .color = c.theme.muted, .truncate = true }, "{s}  ·  {s}  ·  {s}", .{
+            if (commit.author.len != 0) commit.author else tr(locale, "Unknown author", "未知作者"),
+            date.relative(c.alloc(), locale, commit.timestamp, now),
+            key[0..7],
+        });
+    }
+    if (unpushed) {
+        const label = tr(locale, "Contains Unpushed Changes", "包含未推送的更改");
+        const badge = ui.div(c).size(m.icon_size + 4, m.icon_size + 4).shrink(0).center().rounded(c.theme.radius).bg(c.theme.surface).border(c.theme.border, m.stroke);
+        ui.icon(c, .arrow_up, label);
+        badge.end();
+        ui.tooltip(c, hit.id, label);
+    }
 }
 
 fn drawFile(state: *State, c: *ui.Context, locale: Locale, prefs: *const E.Settings, index: usize, height: f32) void {
@@ -236,6 +249,7 @@ test "Git history list expands a commit inline, delays loading text, and opens a
     var fixture: Fixture = .{ .history = .{
         .arena = .init(t.allocator),
         .head = head,
+        .remote_plan = .{ .arena = .init(t.allocator), .tracking = .{ .tracked = .{ .ahead = &.{base} } } },
         .commits = &.{
             .{ .oid = @splat(3), .parents = &.{}, .author = "B", .timestamp = 100, .summary = "Other branch" },
             .{ .oid = head, .parents = &.{base}, .author = "Ada", .timestamp = 100, .summary = "Current tip" },
@@ -250,6 +264,9 @@ test "Git history list expands a commit inline, delays loading text, and opens a
     tester.frame(view_fn);
     try tester.expectText("Ada  ·  1 week ago  ·  0101010");
     try t.expect(!tester.has("Other branch"));
+    const badge = try tester.find("Contains Unpushed Changes");
+    try t.expect((try tester.find("Base")).contains(badge.center()));
+    try t.expect(!(try tester.find("Current tip")).contains(badge.center()));
 
     tester.ctx.time_ms = 1000;
     try tester.click("Current tip");

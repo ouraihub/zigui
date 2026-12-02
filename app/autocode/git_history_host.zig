@@ -89,9 +89,18 @@ pub const State = struct {
         const request = self.request orelse return;
         if (!self.generation.isCurrent(result.generation)) return;
         if (request.graph) {
-            clearGraph(app);
+            const view = &app.shell.git_remote;
+            const next = if (result.graph) |*graph| if (graph.remote_plan) |*plan| plan else null else null;
+            if (view.plan == null or next == null or !view.plan.?.sameTargets(next.?)) {
+                view.review = null;
+                view.menu_open = false;
+            }
+            if (app.shell.git_history_data) |*old| old.deinit();
             app.shell.git_history_data = result.graph;
             result.graph = null;
+            const data = if (app.shell.git_history_data) |*graph| graph else null;
+            view.plan = if (data) |graph| if (graph.remote_plan) |*plan| plan else null else null;
+            view.branches = if (data) |graph| graph.branches else &.{};
         }
         if (request.blame and app.generation.isCurrent(request.selection)) {
             const space = &app.shell.workspace;
@@ -103,6 +112,12 @@ pub const State = struct {
 };
 
 fn clearGraph(app: *Workbench) void {
+    const view = &app.shell.git_remote;
+    view.plan = null;
+    view.branches = &.{};
+    view.review = null;
+    view.menu_open = false;
+    view.request = null;
     if (app.shell.git_history_data) |*old| old.deinit();
     app.shell.git_history_data = null;
 }

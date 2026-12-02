@@ -80,6 +80,8 @@ pub const GitHistory = struct {
     /// Within this snapshot, every descendant precedes its parents.
     commits: []const Commit = &.{},
     branches: []const Branch = &.{},
+    /// Read from the same HEAD as this snapshot. The plan owns its strings and counts.
+    remote_plan: ?git_remote.Plan = null,
 
     pub const Commit = struct {
         oid: GitOid,
@@ -98,6 +100,7 @@ pub const GitHistory = struct {
     };
 
     pub fn deinit(self: *GitHistory) void {
+        if (self.remote_plan) |*plan| plan.deinit();
         self.arena.deinit();
         self.* = undefined;
     }

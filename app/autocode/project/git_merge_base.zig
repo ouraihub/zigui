@@ -17,11 +17,44 @@ const Node = struct {
 const Graph = std.AutoArrayHashMapUnmanaged(Oid, Node);
 
 pub fn find(store: *objects.Store, head: Oid, tip: Oid) Error!?Oid {
+    var graph = try walk(store, head, tip);
+    defer graph.deinit(store.a);
+    var base: ?Oid = null;
+    for (graph.keys(), graph.values()) |oid, node| {
+        if (node.sides != 3 or node.below_common) continue;
+        if (base != null) return error.Unsupported; // Criss-cross: no unique base.
+        base = oid;
+    }
+    return base;
+}
+
+pub fn divergence(store: *objects.Store, arena: std.mem.Allocator, head: Oid, tip: Oid) Error!@import("autocode_project_contract").git_remote.Divergence {
+    if (std.mem.eql(u8, &head, &tip)) {
+        try objects.check(store.cancel);
+        return .{};
+    }
+    var graph = try walk(store, head, tip);
+    defer graph.deinit(store.a);
+    var ahead: std.ArrayList(Oid) = .empty;
+    defer ahead.deinit(store.a);
+    var behind: usize = 0;
+    for (graph.keys(), graph.values()) |oid, node| {
+        try objects.check(store.cancel);
+        switch (node.sides) {
+            1 => try ahead.append(store.a, oid),
+            2 => behind += 1,
+            else => {},
+        }
+    }
+    return .{ .ahead = try arena.dupe(Oid, ahead.items), .behind = behind };
+}
+
+fn walk(store: *objects.Store, head: Oid, tip: Oid) Error!Graph {
     try checkLayout(store);
     const a = store.a;
     const limit = store.reads_left;
     var graph: Graph = .empty;
-    defer graph.deinit(a);
+    errdefer graph.deinit(a);
     const left = try add(&graph, a, limit, head);
     const right = try add(&graph, a, limit, tip);
     graph.values()[left].sides |= 1;
@@ -50,17 +83,12 @@ pub fn find(store: *objects.Store, head: Oid, tip: Oid) Error!?Oid {
 
     // Propagate reachability in child-before-parent order. A common ancestor
     // reached from any newer common ancestor is not a best merge base.
-    var base: ?Oid = null;
     i = 0;
     while (i < queue.items.len) : (i += 1) {
         try objects.check(store.cancel);
         const index = queue.items[i];
         const node = &nodes[index];
         const common = node.sides == 3;
-        if (common and !node.below_common) {
-            if (base != null) return error.Unsupported; // Criss-cross: no unique base.
-            base = graph.keys()[index];
-        }
         for (node.parents[0..node.nparents]) |parent| {
             const next = &nodes[parent];
             next.sides |= node.sides;
@@ -70,7 +98,7 @@ pub fn find(store: *objects.Store, head: Oid, tip: Oid) Error!?Oid {
         }
     }
     if (i != nodes.len) return error.Invalid;
-    return base;
+    return graph;
 }
 
 fn add(graph: *Graph, a: std.mem.Allocator, limit: usize, oid: Oid) Error!usize {
