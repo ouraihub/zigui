@@ -229,6 +229,11 @@ pub const default_keymap: []const Binding = &.{
     defaultBinding("ctrl-p", "workspace::OpenFile"),
     defaultBinding("ctrl-e", "workspace::OpenFile"),
     defaultBinding("ctrl-g", "editor::GoToLine"),
+    // Rust default-windows.json: session-only buffer font zoom.
+    defaultBinding("ctrl-=", "autocode::IncreaseBufferFontSize"),
+    defaultBinding("ctrl-shift-=", "autocode::IncreaseBufferFontSize"),
+    defaultBinding("ctrl--", "autocode::DecreaseBufferFontSize"),
+    defaultBinding("ctrl-0", "autocode::ResetBufferFontSize"),
 };
 
 fn defaultBinding(keys: []const u8, action: []const u8) Binding {

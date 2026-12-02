@@ -100,7 +100,7 @@ pub const Translator = struct {
                     'V' => input.Key.v,
                     'X' => input.Key.x,
                     'Z' => input.Key.z,
-                    'B', 'D', 'H'...'J', 'L'...'N', 'U', 'Y', '0'...'9' => .character,
+                    'B', 'D', 'H'...'J', 'L'...'N', 'U', 'Y', '0'...'9', 0xBB, 0xBD => .character,
                     else => return false,
                 } else if (!mods.alt_gr and (mods.ctrl or (mods.alt and t.alt_keydown)) and
                     std.ascii.isAlphanumeric(vk))
@@ -110,7 +110,13 @@ pub const Translator = struct {
                 in.pushKey(.{
                     .key = k,
                     .mods = mods,
-                    .character = if (k != .character) 0 else if (mods.shift) vk else std.ascii.toLower(vk),
+                    // VK_OEM_PLUS / VK_OEM_MINUS report the unshifted key, so Ctrl+Shift+= stays
+                    // distinguishable as shift-= (Rust's "ctrl-shift-=" binding).
+                    .character = if (k != .character) 0 else switch (vk) {
+                        0xBB => '=',
+                        0xBD => '-',
+                        else => if (mods.shift) vk else std.ascii.toLower(vk),
+                    },
                 });
             },
             w.WM_CHAR, w.WM_SYSCHAR => {
@@ -285,6 +291,14 @@ test "modified alphanumeric shortcut keys use keydown without changing terminal 
     try testing.expectEqual(@as(u21, 'x'), in.keys()[0].character);
     try testing.expectEqual(@as(u21, '1'), in.keys()[1].character);
     try testing.expect(!translator.apply(&in, w.WM_KEYDOWN, '1', 0, .{}));
+    in.clearEvents();
+    try testing.expect(translator.apply(&in, w.WM_KEYDOWN, 0xBB, 0, .{ .ctrl = true }));
+    try testing.expect(translator.apply(&in, w.WM_KEYDOWN, 0xBD, 0, .{ .ctrl = true }));
+    try testing.expect(translator.apply(&in, w.WM_KEYDOWN, 0xBB, 0, .{ .ctrl = true, .shift = true }));
+    try testing.expectEqual(@as(u21, '='), in.keys()[0].character);
+    try testing.expectEqual(@as(u21, '-'), in.keys()[1].character);
+    try testing.expect(in.keys()[2].character == '=' and in.keys()[2].mods.shift);
+    try testing.expect(!translator.apply(&in, w.WM_KEYDOWN, 0xBB, 0, .{}));
 }
 
 test "right and middle buttons do not synthesize primary clicks" {

@@ -89,7 +89,7 @@ pub fn run(
             else if (languages)
                 if (zh) "编辑防抖（毫秒）" else "Edit Debounce (milliseconds)"
             else if (appearance)
-                (if (zh) "在 settings.json 中编辑：换行参考线" else "Edit in settings.json: Wrap guides")
+                (if (zh) "在 settings.json 中编辑：换行参考线" else "Edit in settings.json: Wrap Guides")
             else if (terminal)
                 (if (zh) "显示滚动条" else "Show Scrollbar")
             else if (search_files)

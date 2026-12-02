@@ -51,6 +51,8 @@ pub const Workbench = struct {
     update_text: [224]u8 = undefined,
     locale_override: ?@import("autocode_i18n").Locale = null,
     applied_theme_name: ?[]const u8 = null,
+    /// Session-only editor font size from View → Zoom; null follows settings.json.
+    buffer_zoom: ?f32 = null,
     terminal: ?*Terminal = null,
     terminal_env: ?*const std.process.Environ.Map = null,
     terminal_fixture: bool = false,

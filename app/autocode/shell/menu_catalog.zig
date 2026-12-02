@@ -35,6 +35,11 @@ pub const Command = enum {
     centered_layout,
     outline_panel,
     git_panel,
+    /// Session-only editor font size, as Rust's non-persisting Increase/Decrease/ResetBufferFontSize.
+    zoom_in,
+    zoom_out,
+    reset_zoom,
+    reset_all_zoom,
 
     /// Stable action names used by persisted global/workspace keymaps.
     pub fn keymapAction(command: Command) []const u8 {
@@ -72,6 +77,10 @@ pub const Command = enum {
             .centered_layout => "workspace::ToggleCenteredLayout",
             .outline_panel => "outline_panel::ToggleFocus",
             .git_panel => "git_panel::ToggleFocus",
+            .zoom_in => "autocode::IncreaseBufferFontSize",
+            .zoom_out => "autocode::DecreaseBufferFontSize",
+            .reset_zoom => "autocode::ResetBufferFontSize",
+            .reset_all_zoom => "autocode::ResetAllZoom",
         };
     }
 
@@ -132,6 +141,10 @@ pub const Command = enum {
             .centered_layout => .centered_layout,
             .outline_panel => .outline_panel,
             .git_panel => .git_panel,
+            .zoom_in => .zoom_in,
+            .zoom_out => .zoom_out,
+            .reset_zoom => .reset_zoom,
+            .reset_all_zoom => .reset_all_zoom,
         };
     }
 };
@@ -260,10 +273,10 @@ pub const Group = enum(u8) {
                 unavailable("复制选区", "Duplicate Selection", ""),
             },
             .view => &.{
-                unavailable("放大", "Zoom In", "Ctrl+="),
-                unavailable("缩小", "Zoom Out", "Ctrl+-"),
-                unavailable("重置缩放", "Reset Zoom", "Ctrl+0"),
-                unavailable("重置所有缩放", "Reset All Zoom", ""),
+                run(.zoom_in, "Ctrl+="),
+                run(.zoom_out, "Ctrl+-"),
+                run(.reset_zoom, "Ctrl+0"),
+                run(.reset_all_zoom, ""),
                 rule,
                 run(.sidebar, ""),
                 unavailable("切换右侧栏", "Toggle Right Dock", ""),

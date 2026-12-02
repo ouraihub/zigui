@@ -52,7 +52,9 @@ pub fn projectAppearance(self: *Workbench, buffer_size: f32) void {
         self.shell.terminal_extents = .initFill(null);
     space.editor_settings = self.config.editor;
     space.system_auto_hide_scrollbars = @import("platform/windows/appearance.zig").autoHideScrollbars();
-    space.buffer_typeface = a.buffer;
+    var buffer_face = a.buffer;
+    buffer_face.size = buffer_size;
+    space.buffer_typeface = buffer_face;
     var prose = a.ui;
     prose.size = a.markdown_size orelse buffer_size;
     prose.font.family = a.markdown_family orelse a.ui.font.family;
@@ -71,30 +73,38 @@ pub fn settingsChanged(ptr: *anyopaque) void {
     const name = picker.effectiveName();
     const prefs = self.config.projectNamedTheme(name) orelse self.config.projectUi(system);
     self.applied_theme_name = name;
-    var theme = prefs.theme;
-    if (self.shell.preferences.density == .compact) {
-        theme.controls.gap *= 0.75;
-        theme.controls.button_pad_x *= 0.75;
-        theme.controls.button_pad_y *= 0.75;
-    }
+    const theme = prefs.theme;
     self.window.ctx.theme = theme;
     if (self.settings_window) |window| {
         window.ctx.theme = settingsWindowTheme(theme, name);
         if (!window.closed) window.waker().wake();
     }
-    self.shell.workspace.font_size = prefs.buffer_font_size;
+    const buffer_size = self.buffer_zoom orelse prefs.buffer_font_size;
+    self.shell.workspace.font_size = buffer_size;
     self.shell.workspace.syntax = prefs.syntax;
     const locale_before = self.shell.locale;
-    projectAppearance(self, prefs.buffer_font_size);
+    projectAppearance(self, buffer_size);
     if (locale_before != self.shell.locale) {
         if (self.extensions) |host| host.refresh(&self.shell.extensions, self.shell.locale);
     }
-    projectTerminal(self, prefs.buffer_font_size);
+    projectTerminal(self, buffer_size);
     projectGeneral(self);
     trust.settingsChanged(self);
     if (self.shell.conversation) |chat|
         chat.submit = if (self.config.chat_modifier_enter) .modifier_enter else .enter;
     _ = file_icons.sync(self);
+}
+
+/// Rust `adjust_buffer_font_size` / `reset_buffer_font_size`: a session override of the
+/// configured size, clamped to 6–100 px and never written to settings.json. The app has no
+/// separate UI-font zoom, so Reset All Zoom clears the same override.
+fn applyZoom(self: *Workbench, step: @import("autocode_shell").SettingsZoom) void {
+    const current = self.buffer_zoom orelse self.config.appearance.buffer.size;
+    self.buffer_zoom = switch (step) {
+        .in => std.math.clamp(current + 1, 6, 100),
+        .out => std.math.clamp(current - 1, 6, 100),
+        .reset, .reset_all => null,
+    };
 }
 
 pub fn projectGeneral(self: *Workbench) void {
@@ -275,8 +285,8 @@ pub fn afterFrame(self: *Workbench) void {
     if (page.requested) |change| {
         page.requested = null;
         switch (change) {
-            .density => |density| {
-                page.density = density;
+            .zoom => |step| {
+                applyZoom(self, step);
                 update_appearance = true;
             },
             .terminal => |edit| applyTerminalSettings(self, .{ .terminal = edit }),

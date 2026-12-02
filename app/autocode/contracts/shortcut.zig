@@ -22,34 +22,47 @@ pub fn parse(text: []const u8) ?Shortcut {
 
 fn stroke(word: []const u8) ?Event {
     var lower: [128]u8 = undefined;
-    const token = std.ascii.lowerString(lower[0..word.len], word);
-    var parts = std.mem.splitAny(u8, token, "-+");
+    var rest: []const u8 = std.ascii.lowerString(lower[0..word.len], word);
     var mods: input.Mods = .{};
-    while (parts.next()) |part| {
-        const more = parts.peek() != null;
-        if (!more) {
-            const modified = mods.ctrl or mods.alt;
-            if (part.len == 1 and std.ascii.isAlphanumeric(part[0])) {
-                if (!modified) return null;
-                return .{ .key = .character, .character = part[0], .mods = mods };
-            }
-            const key = if (std.mem.eql(u8, part, ",")) .comma else std.meta.stringToEnum(input.Key, part) orelse return null;
-            switch (key) {
-                .f1, .f2, .f3, .f4, .f5, .f6, .f7, .f8, .f9, .f11, .f12 => {},
-                .tab, .escape, .f10, .character => return null,
-                else => if (!modified) return null,
-            }
-            if (mods.alt and !mods.ctrl and (key == .f4 or key == .space)) return null;
-            if (key == .comma and (!mods.ctrl or mods.alt)) return null;
-            return .{ .key = key, .mods = mods };
+    // Consume "name-" / "name+" modifier prefixes; what remains is the key, which may itself be
+    // '-', '=' or '+' as in Rust's "ctrl--", "ctrl-=" and "ctrl-+".
+    while (modifier(rest)) |m| {
+        switch (m.mod) {
+            .ctrl => if (mods.ctrl) return null else {
+                mods.ctrl = true;
+            },
+            .shift => if (mods.shift) return null else {
+                mods.shift = true;
+            },
+            .alt => if (mods.alt) return null else {
+                mods.alt = true;
+            },
         }
-        if (std.mem.eql(u8, part, "ctrl") and !mods.ctrl) {
-            mods.ctrl = true;
-        } else if (std.mem.eql(u8, part, "shift") and !mods.shift) {
-            mods.shift = true;
-        } else if (std.mem.eql(u8, part, "alt") and !mods.alt) {
-            mods.alt = true;
-        } else return null;
+        rest = rest[m.len..];
+    }
+    if (rest.len == 0) return null;
+    const modified = mods.ctrl or mods.alt;
+    if (rest.len == 1 and (std.ascii.isAlphanumeric(rest[0]) or std.mem.indexOfScalar(u8, "=-+", rest[0]) != null)) {
+        if (!modified) return null;
+        return .{ .key = .character, .character = rest[0], .mods = mods };
+    }
+    const key = if (std.mem.eql(u8, rest, ",")) .comma else std.meta.stringToEnum(input.Key, rest) orelse return null;
+    switch (key) {
+        .f1, .f2, .f3, .f4, .f5, .f6, .f7, .f8, .f9, .f11, .f12 => {},
+        .tab, .escape, .f10, .character => return null,
+        else => if (!modified) return null,
+    }
+    if (mods.alt and !mods.ctrl and (key == .f4 or key == .space)) return null;
+    if (key == .comma and (!mods.ctrl or mods.alt)) return null;
+    return .{ .key = key, .mods = mods };
+}
+
+/// A leading modifier name followed by '-' or '+', with at least one byte after it.
+fn modifier(text: []const u8) ?struct { mod: enum { ctrl, shift, alt }, len: usize } {
+    inline for (.{ .{ "ctrl", .ctrl }, .{ "shift", .shift }, .{ "alt", .alt } }) |pair| {
+        const name = pair[0];
+        if (text.len > name.len + 1 and std.mem.startsWith(u8, text, name) and (text[name.len] == '-' or text[name.len] == '+'))
+            return .{ .mod = pair[1], .len = name.len + 1 };
     }
     return null;
 }
@@ -90,7 +103,16 @@ test "shortcut notation normalizes modifier order and matches Windows letter key
     var buf: [128]u8 = undefined;
     try std.testing.expectEqualStrings("ctrl-shift-p alt-x", parsed.format(&buf));
     try std.testing.expect(matches(parsed.strokes[0], .{ .key = .p, .mods = .{ .ctrl = true, .shift = true } }));
-    for ([_][]const u8{ "a", "ctrl-ctrl-p", "alt-f4", "ctrl-tab", "f10", "f1 f2 f3" }) |text| {
+    for ([_][]const u8{ "a", "ctrl-ctrl-p", "alt-f4", "ctrl-tab", "f10", "f1 f2 f3", "ctrl-", "=", "ctrl-shift" }) |text| {
         try std.testing.expect(parse(text) == null);
     }
+}
+
+test "zoom shortcuts parse symbol keys after a dash separator" {
+    var buf: [128]u8 = undefined;
+    for ([_][2][]const u8{ .{ "ctrl-=", "ctrl-=" }, .{ "ctrl--", "ctrl--" }, .{ "ctrl-0", "ctrl-0" }, .{ "ctrl-+", "ctrl-+" }, .{ "ctrl+shift+=", "ctrl-shift-=" } }) |case| {
+        try std.testing.expectEqualStrings(case[1], parse(case[0]).?.format(&buf));
+    }
+    try std.testing.expect(matches(parse("ctrl--").?.strokes[0], .{ .key = .character, .character = '-', .mods = .{ .ctrl = true } }));
+    try std.testing.expect(!matches(parse("ctrl-=").?.strokes[0], .{ .key = .character, .character = '-', .mods = .{ .ctrl = true } }));
 }

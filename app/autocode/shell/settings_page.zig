@@ -17,12 +17,12 @@ pub const ModelServices = @import("zigui_model_services_view").Page;
 pub const CodingPartners = @import("coding_partners.zig").Page;
 pub const Section = nav.Section;
 
-/// Session-only spacing preference; it does not change editor text size.
-pub const Density = enum { standard, compact };
+/// Session-only editor font size step, never written to settings.json (Rust's `persist: false`).
+pub const Zoom = enum { in, out, reset, reset_all };
 
 /// One preference change for the host to apply after building the view.
 pub const Change = union(enum) {
-    density: Density,
+    zoom: Zoom,
     terminal: settings.Terminal.Change,
     edit_terminal_json: void,
     reload_terminal_json: void,
@@ -38,7 +38,7 @@ pub const Change = union(enum) {
     editor: settings.editor.Change,
 };
 
-/// Retains page visibility and the workbench's current density; no config or I/O ownership.
+/// Retains page visibility; no config or I/O ownership.
 pub const Page = struct {
     open: bool = false,
     section: Section = .appearance,
@@ -56,7 +56,6 @@ pub const Page = struct {
     /// The native host renders this page in its own window, never in the workbench frame.
     native: bool = false,
     native_caption: bool = false,
-    density: Density = .standard,
     requested: ?Change = null,
     /// Installed icon theme metadata and the confirmed choice, borrowed from config.
     icon_themes: []const settings.ThemeInfo = &.{},

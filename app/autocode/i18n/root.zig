@@ -124,9 +124,6 @@ pub const Message = enum {
     settings_title,
     settings_close,
     settings_theme,
-    settings_density,
-    settings_density_default,
-    settings_density_compact,
     settings_language,
     theme_search,
     theme_results,
@@ -248,6 +245,10 @@ pub const Message = enum {
     search_panel,
     outline_panel,
     git_panel,
+    zoom_in,
+    zoom_out,
+    reset_zoom,
+    reset_all_zoom,
 };
 
 const catalog = [@typeInfo(Message).@"enum".field_names.len][2][]const u8{
@@ -362,10 +363,7 @@ const catalog = [@typeInfo(Message).@"enum".field_names.len][2][]const u8{
     .{ "设置", "Settings" },
     .{ "关闭设置", "Close settings" },
     .{ "主题", "Theme" },
-    .{ "界面密度", "UI density" },
-    .{ "标准", "Standard" },
-    .{ "紧凑", "Compact" },
-    .{ "界面语言", "Display language" },
+    .{ "界面语言", "Interface Language" },
     .{ "搜索主题…", "Search themes…" },
     .{ "主题候选", "Theme results" },
     .{ "没有匹配的主题。", "No matching themes." },
@@ -495,4 +493,8 @@ const catalog = [@typeInfo(Message).@"enum".field_names.len][2][]const u8{
     .{ "搜索面板", "Search Panel" },
     .{ "大纲面板", "Outline Panel" },
     .{ "Git 面板", "Git Panel" },
+    .{ "放大", "Zoom In" },
+    .{ "缩小", "Zoom Out" },
+    .{ "重置缩放", "Reset Zoom" },
+    .{ "重置所有缩放", "Reset All Zoom" },
 };

@@ -33,6 +33,9 @@ test "application menu takes keyboard focus and dispatches only the chosen comma
     try expectFocus(&tester, "Open File…");
     tester.key(.right, .{});
     for (0..2) |_| tester.key(.right, .{});
+    // View opens on Zoom In, as in Rust; the four zoom items precede the dock toggles.
+    try expectFocus(&tester, "Zoom In");
+    for (0..4) |_| tester.key(.down, .{});
     try expectFocus(&tester, "Toggle left sidebar");
     tester.key(.down, .{});
     try expectFocus(&tester, "Toggle terminal panel");
@@ -90,6 +93,33 @@ test "File menu and Ctrl+O queue the correct action without conflicting with IME
     try t.expectEqual(@as(?shell_module.Shell.OpenKind, .folder), shell.open_location);
 }
 
+test "Ctrl+= / Ctrl+- / Ctrl+0 and the View menu request session zoom" {
+    var shell: shell_module.Shell = .{ .locale = .en };
+    defer shell.deinit(t.allocator);
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 900, .h = 600 } });
+    defer tester.deinit();
+    const view = ui.View.init(&shell, shell_module.Shell.view);
+    tester.frame(view);
+    const ctrl: ui.input.Mods = .{ .ctrl = true };
+    const cases = [_]struct { char: u21, mods: ui.input.Mods, want: shell_module.SettingsZoom }{
+        .{ .char = '=', .mods = ctrl, .want = .in },
+        .{ .char = '=', .mods = .{ .ctrl = true, .shift = true }, .want = .in },
+        .{ .char = '-', .mods = ctrl, .want = .out },
+        .{ .char = '0', .mods = ctrl, .want = .reset },
+    };
+    for (cases) |case| {
+        shell.preferences.requested = null;
+        tester.ctx.input.pushKey(.{ .key = .character, .character = case.char, .mods = case.mods });
+        tester.frame(view);
+        try t.expectEqual(case.want, shell.preferences.requested.?.zoom);
+    }
+    shell.preferences.requested = null;
+    try tester.click("Application menu");
+    try tester.click("View");
+    try tester.click("Reset All Zoom");
+    try t.expectEqual(shell_module.SettingsZoom.reset_all, shell.preferences.requested.?.zoom);
+}
+
 test "pointer menus switch groups, dismiss without click-through and preserve workspace" {
     var shell: shell_module.Shell = .{ .locale = .en };
     defer shell.deinit(t.allocator);
@@ -101,7 +131,7 @@ test "pointer menus switch groups, dismiss without click-through and preserve wo
     try tester.click("Application menu");
     try expectFocus(&tester, "Settings…");
     tester.moveTo((try tester.find("View")).center());
-    try expectFocus(&tester, "Toggle left sidebar");
+    try expectFocus(&tester, "Zoom In");
     const panel = try tester.find("app-menu-popup");
     try t.expect(panel.x >= 0 and panel.x + panel.w <= tester.ctx.size.w);
     try t.expect(panel.y >= 0 and panel.y + panel.h <= tester.ctx.size.h);
@@ -355,16 +385,16 @@ test "settings use both entries and keep the workbench and focus intact" {
     try t.expect(panel.x >= 0 and panel.x + panel.w <= tester.ctx.size.w);
     try t.expect(panel.y >= 0 and panel.y + panel.h <= tester.ctx.size.h);
     try t.expect(panel.contains(close.center()));
-    try expectFocus(&tester, "Display language");
+    try expectFocus(&tester, "Interface Language");
     tester.key(.enter, .{});
     try expectFocus(&tester, "System");
     tester.key(.escape, .{});
     try t.expect(shell.preferences.open);
-    try expectFocus(&tester, "Display language");
+    try expectFocus(&tester, "Interface Language");
     tester.key(.enter, .{});
     try tester.click("简体中文");
     try t.expect(shell.preferences.requested.?.appearance.ui_language == .zh_cn);
-    const language = (try tester.node("Display language")).id;
+    const language = (try tester.node("Interface Language")).id;
     shell.locale = .zh_cn;
     tester.frame(view);
     try tester.expectText("关闭设置");

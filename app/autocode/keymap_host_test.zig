@@ -70,3 +70,58 @@ test "keymap settings hands off to the editor and saved shortcuts dispatch witho
     try t.expectEqualStrings("ctrl-alt-p", last.keystrokes);
     try t.expectEqualStrings("command_palette::Toggle", last.action.name);
 }
+
+test "zoom shortcuts change the editor font size for this session only" {
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var config = try Config.load(t.allocator, t.io, tmp.dir);
+    defer config.deinit();
+    var text = try ui.FakeText.init(t.allocator);
+    defer text.deinit();
+    var window: ui.platform.Window = undefined;
+    var app: Workbench = .{
+        .allocator = t.allocator,
+        .config = &config,
+        .config_dir = tmp.dir,
+        .window = &window,
+        .log = .disabled,
+        .io = t.io,
+        .terminal_fixture = true,
+        .locale_override = .en,
+        .shell = .{ .locale = .en },
+    };
+    app.shell.setKeymap(config.keymap());
+    try window.init(t.allocator, text.system(), ui.View.init(&app.shell, @TypeOf(app.shell).view), .{
+        .size = .{ .w = 900, .h = 650 },
+        .visible = false,
+        .gpu = null,
+        .frame_hooks = .{ .ptr = &app, .before = Workbench.beforeFrame, .after = Workbench.afterFrame },
+    });
+    defer window.deinit();
+    defer app.deinit();
+    settings_window.settingsChanged(&app);
+    const configured = app.shell.workspace.font_size;
+    const ctrl: ui.input.Mods = .{ .ctrl = true };
+    const press = struct {
+        fn key(w: *ui.platform.Window, char: u21, mods: ui.input.Mods) void {
+            w.ctx.input.pushKey(.{ .key = .character, .character = char, .mods = mods });
+            w.frame();
+        }
+    }.key;
+    press(&window, '=', ctrl);
+    press(&window, '=', ctrl);
+    try t.expectEqual(configured + 2, app.shell.workspace.font_size);
+    try t.expectEqual(configured + 2, app.shell.workspace.buffer_typeface.?.size);
+    press(&window, '-', ctrl);
+    try t.expectEqual(configured + 1, app.shell.workspace.font_size);
+    for (0..120) |_| press(&window, '=', ctrl);
+    try t.expectEqual(@as(f32, 100), app.shell.workspace.font_size);
+    press(&window, '0', ctrl);
+    try t.expectEqual(configured, app.shell.workspace.font_size);
+    try t.expectEqual(@as(?f32, null), app.buffer_zoom);
+    for (0..20) |_| press(&window, '-', ctrl);
+    try t.expectEqual(@as(f32, 6), app.shell.workspace.font_size);
+    // Session-only: nothing is written to settings.json.
+    try t.expectError(error.FileNotFound, tmp.dir.statFile(t.io, "settings.json", .{}));
+}

@@ -198,13 +198,13 @@ test "settings search finds controls in both languages without changing other br
     try tester.click("Expand Editor");
     try tester.expectText("Auto Save");
     tester.key(.f, .{ .ctrl = true });
-    tester.typeText("界面密度");
+    tester.typeText("主题模式");
     try t.expect(!tester.has("Auto Save"));
     tester.key(.enter, .{});
     try t.expectEqual(Section.appearance, page.section);
     try t.expect(page.topic_index != null);
-    try tester.expectText("UI density");
-    try t.expect(!tester.has("Display language"));
+    try tester.expectText("Theme Mode");
+    try t.expect(!tester.has("Interface Language"));
     try tester.click("Clear settings search");
     try tester.expectText("Auto Save");
     tester.typeText("__missing_setting__");
@@ -387,7 +387,7 @@ test "appearance rows align controls and save the requested theme and editor val
     var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 900, .h = 3320 } });
     defer tester.deinit();
     tester.frame(ui.View.init(&page, View.draw));
-    const lang = try tester.find("Display language");
+    const lang = try tester.find("Interface Language");
     const font = try tester.find("Buffer font family");
     try t.expectApproxEqAbs(lang.x + lang.w, font.x + font.w, 1);
     try t.expectApproxEqAbs(@as(f32, 28), font.h, 1);
@@ -400,10 +400,17 @@ test "appearance rows align controls and save the requested theme and editor val
     tester.typeText("Consolas");
     tester.key(.enter, .{});
     try t.expectEqualStrings("Consolas", page.requested.?.appearance.buffer_font_family.?);
-    try tester.click("Cursor blink");
+    try tester.click("Cursor Blink");
     try t.expect(!page.requested.?.appearance.cursor_blink);
+    // Buffer Font and UI Font both show "Font Size" as in Rust; the editor row says so and
+    // changes the editor font size, not the UI one.
+    try tester.expectText("Font size for editor text.");
+    try tester.click("Increase Buffer font size");
+    try t.expectEqual(@as(?f32, 16), page.requested.?.appearance.buffer_font_size);
+    try tester.click("Increase UI font size");
+    try t.expectEqual(@as(?f32, 17), page.requested.?.appearance.ui_font_size);
     try tester.scroll("Appearance preferences", .{ .y = 10000 });
-    try tester.click("Edit in settings.json: Wrap guides");
+    try tester.click("Edit in settings.json: Wrap Guides");
     try t.expect(page.requested.? == .edit_appearance_json);
 }
 

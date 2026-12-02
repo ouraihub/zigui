@@ -15,6 +15,7 @@ const nav = @import("navigation.zig");
 const document_nav = @import("document_nav.zig");
 pub const WorkspaceSecurity = @import("workspace_security.zig");
 pub const SettingsPage = settings_page.Page;
+pub const SettingsZoom = settings_page.Zoom;
 pub const ModelServices = settings_page.ModelServices;
 pub const CodingPartnerProvider = @import("coding_partners.zig").Provider;
 pub const extensions_page = @import("extensions_page.zig");
@@ -436,6 +437,10 @@ pub const Shell = struct {
                 s.path_notice = if (copied) .relative_path_copied else .relative_path_copy_failed;
                 c.changed = true;
             },
+            .zoom_in => s.preferences.requested = .{ .zoom = .in },
+            .zoom_out => s.preferences.requested = .{ .zoom = .out },
+            .reset_zoom => s.preferences.requested = .{ .zoom = .reset },
+            .reset_all_zoom => s.preferences.requested = .{ .zoom = .reset_all },
         }
     }
 

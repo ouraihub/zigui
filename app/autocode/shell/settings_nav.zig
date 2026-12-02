@@ -101,9 +101,9 @@ const categories = std.EnumArray(Section, Category).init(.{
         .{ .title = title("Auto Update", "自动更新"), .content = .general_update },
     } },
     .appearance = .{ .title = title("Appearance", "外观"), .content = .appearance, .topics = &.{
-        .{ .title = title("Language", "语言"), .content = .language, .terms = title("Display language English", "界面语言 简体中文") },
-        .{ .title = title("Theme", "主题"), .content = .theme, .terms = title("UI density standard compact file icon theme light dark", "界面密度 标准 紧凑 文件图标主题 浅色 深色") },
-        .{ .title = title("Buffer Font", "缓冲区字体"), .content = .buffer_font, .terms = title("font family weight size line height properties fallbacks", "字体族 字号 字重 行高 字体特性 后备字体") },
+        .{ .title = title("Language", "语言"), .content = .language, .terms = title("Interface Language English", "界面语言 简体中文") },
+        .{ .title = title("Theme", "主题"), .content = .theme, .terms = title("theme mode name icon theme light dark", "主题模式 主题名称 图标主题 浅色 深色") },
+        .{ .title = title("Buffer Font", "缓冲区字体"), .content = .buffer_font, .terms = title("editor text font family weight size line height features fallbacks", "编辑器 文本 字体族 字号 字重 行高 字体特性 后备字体") },
         .{ .title = title("UI Font", "界面字体"), .content = .ui_font, .terms = title("interface typeface font family weight size", "界面 字体族 字号 字重") },
         .{ .title = title("Markdown Preview Font", "Markdown 预览字体"), .content = .markdown_font, .terms = title("markdown code font size family", "代码字体族 字号") },
         .{ .title = title("Text Rendering", "文本渲染"), .content = .text_rendering },
