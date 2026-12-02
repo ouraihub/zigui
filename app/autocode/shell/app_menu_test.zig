@@ -237,7 +237,7 @@ test "theme picker restores the composer or gear and preserves the draft" {
 
     try t.expect(shell.theme_picker.requested == null);
     try tester.click("Manage");
-    try tester.click("Select theme…");
+    try tester.click("Themes…");
     try tester.expectText("Applies until exit");
     tester.typeText("mdnght");
     try tester.click("Midnight");
@@ -247,7 +247,7 @@ test "theme picker restores the composer or gear and preserves the draft" {
     shell.theme_picker.choice = choice;
     shell.theme_picker.requested = null;
     try tester.click("Manage");
-    try tester.click("Select theme…");
+    try tester.click("Themes…");
     try t.expect((try tester.node("Midnight")).semantic.button.selected.?);
     tester.key(.down, .{});
     try t.expectEqualStrings("autocode Dark", shell.theme_picker.effectiveName());
@@ -309,7 +309,7 @@ test "keymap viewer shows effective bindings from either menu and restores focus
     defer tester.deinit();
     tester.frame(view);
     try tester.click("Manage");
-    try tester.click("View keymap…");
+    try tester.click("Keymap");
     try tester.click("Close keymap");
     try expectFocus(&tester, "Manage");
 
@@ -328,10 +328,53 @@ test "keymap viewer shows effective bindings from either menu and restores focus
     tester.key(.escape, .{});
     try expectFocus(&tester, "Workspace");
     try tester.click("Manage");
-    try tester.click("View keymap…");
+    try tester.click("Keymap");
     try tester.expectText("editor::Save");
     try tester.click("Close keymap");
     try expectFocus(&tester, "Manage");
+}
+
+test "gear menu mirrors the activity rail and shows effective shortcuts" {
+    var shell: shell_module.Shell = .{ .locale = .en };
+    defer shell.deinit(t.allocator);
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 800, .h = 540 } });
+    defer tester.deinit();
+    const view = ui.View.init(&shell, shell_module.Shell.view);
+    tester.frame(view);
+    const gear = try tester.find("Manage");
+    try tester.click("Manage");
+    const menu = try tester.find("Manage menu");
+    try t.expectApproxEqAbs(gear.x + gear.w, menu.x, 0.5);
+    try t.expectApproxEqAbs(gear.y + gear.h, menu.y + menu.h, 0.5);
+    var y: f32 = menu.y;
+    for ([_][]const u8{ "Settings", "Keymap", "Themes…", "Icon Themes…", "Extensions" }) |label| {
+        const next = (try tester.find(label)).center().y;
+        try t.expect(next > y);
+        y = next;
+    }
+    try tester.expectText("Ctrl-,");
+    try tester.expectText("Ctrl-K Ctrl-S");
+    try tester.expectText("Ctrl-K Ctrl-T");
+    try tester.expectText("Ctrl-Shift-X");
+    try t.expect(!tester.has("Coding Partners") and !tester.has("Model Services"));
+    try expectFocus(&tester, "Settings");
+    tester.key(.down, .{});
+    try expectFocus(&tester, "Keymap");
+    tester.key(.down, .{});
+    try expectFocus(&tester, "Themes…");
+    tester.key(.down, .{});
+    try expectFocus(&tester, "Extensions"); // No icon catalog; skip the unavailable row.
+    tester.key(.escape, .{});
+    try expectFocus(&tester, "Manage");
+    shell.workspace.editor_settings.global[@backingInt(settings.editor.Id.activity_bar_position)] = .{ .choice = 1 };
+    shell.setKeymap(&.{.{ .context = "Workspace", .keystrokes = "alt-k", .action = .{ .name = "command_palette::OpenKeymap" }, .use_key_equivalents = false }});
+    tester.frame(view);
+    const right = try tester.find("Manage");
+    try tester.click("Manage");
+    const mirrored = try tester.find("Manage menu");
+    try t.expectApproxEqAbs(right.x, mirrored.x + mirrored.w, 0.5);
+    try tester.expectText("Alt-K");
+    try t.expect(!tester.has("Ctrl-K Ctrl-S") and !tester.has("Ctrl-,"));
 }
 
 test "keymap viewer scrolls virtual rows with the keyboard" {

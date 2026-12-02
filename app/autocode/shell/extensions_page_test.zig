@@ -29,7 +29,7 @@ test "both menus open one extensions tab; filters, search and uninstall confirma
     tester.frame(view);
 
     try tester.click("Manage");
-    try tester.click("Extensions…");
+    try tester.click("Extensions");
     try t.expectEqual(shell_module.Tab.extensions, shell.active_tab);
     try t.expectEqual((try tester.node("Search extensions…")).id, tester.ctx.focus);
     for ([_][]const u8{ "Moon", "Sun", "Broken", "Failed to load" }) |name| try t.expect(shown(&tester, name));

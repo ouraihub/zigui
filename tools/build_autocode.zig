@@ -177,6 +177,10 @@ pub fn addWorkbench(
         all.dependOn(&tests.step);
     }
     b.step("test-autocode-shell", "Test the shell without backend implementations").dependOn(&shell_tests.step);
+    b.step("test-autocode-manage-menu", "Check the activity rail menu and its targets").dependOn(&b.addRunArtifact(b.addTest(.{
+        .root_module = shell,
+        .filters = &.{ "gear menu", "theme picker restores", "keymap viewer shows", "both menus open", "application menu takes" },
+    })).step);
     const chat_tests = b.step("test-autocode-agent-chat", "Check Agent Chat settings and conversation presentation");
     chat_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = settings, .filters = &.{ "Agent Chat", "agent send shortcut" } })).step);
     chat_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shell, .filters = &.{ "Agent Chat", "local conversation submission", "streamed blocks and consent", "a recording renders", "live Markdown follows", "backend selection sends", "composer picker scopes", "managed default and explicit selection", "completion replaces only the token", "a long draft leaves the send button" } })).step);

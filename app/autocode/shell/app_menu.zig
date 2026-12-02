@@ -129,7 +129,11 @@ pub const Menu = struct {
     }
 
     fn shortcutText(self: *const Menu, item: catalog.Item) []const u8 {
-        const command = item.action orelse return item.shortcut;
+        return self.commandShortcut(item.action orelse return item.shortcut);
+    }
+
+    /// Returns a live workbench binding, excluding shadowed or unreachable chords.
+    pub fn commandShortcut(self: *const Menu, command: Command) []const u8 {
         for (self.bindings) |binding| {
             if (commandFor(binding) != command) continue;
             const keys = bindingShortcut(binding) orelse continue;

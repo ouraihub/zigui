@@ -306,7 +306,7 @@ pub const Shell = struct {
         ui.divider(c);
         @import("workbench_status.zig").draw(s, c);
         s.center.observe(s, c);
-        if (s.settings_menu.draw(c, s.locale, manage_anchor)) |cmd| s.dispatchMenu(c, cmd);
+        if (s.settings_menu.draw(c, s, manage_anchor)) |cmd| s.dispatchMenu(c, cmd);
         s.theme_picker.draw(c, s.locale);
         s.icon_picker.draw(c, s.locale);
         s.settings_menu.drawKeymap(c, s.locale);
