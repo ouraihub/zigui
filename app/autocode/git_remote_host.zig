@@ -1,5 +1,5 @@
-//! Workbench boundary for Fetch / Push: refreshes the remote plan, starts one reviewed git run in
-//! a trusted project, relays credential prompts, and reports the outcome.
+//! Workbench boundary for Fetch / Pull / Push: refreshes the remote plan, starts one reviewed git
+//! run in a trusted project, relays credential prompts, and reports the outcome.
 const std = @import("std");
 const project = @import("autocode_project");
 const Workbench = @import("workbench.zig").Workbench;
@@ -85,7 +85,11 @@ pub const State = struct {
         };
         self.server = server;
         self.run = run;
-        view.running = if (request == .push) .push else .fetch;
+        view.running = switch (request) {
+            .fetch => .fetch,
+            .pull => .pull,
+            .push => .push,
+        };
     }
 
     fn failStart(_: *State, app: *Workbench) void {
@@ -109,6 +113,7 @@ pub const State = struct {
         @memcpy(self.prompt_text[0..text.len], text);
         const title = if (self.run) |run| switch (run.request) {
             .fetch => |remote| std.fmt.bufPrint(&self.prompt_title, "git fetch {s}", .{remote orelse "--all"}),
+            .pull => |p| std.fmt.bufPrint(&self.prompt_title, "git pull {s} {s}", .{ p.remote, p.branch }),
             .push => |p| std.fmt.bufPrint(&self.prompt_title, "git push {s}", .{p.remote}),
         } catch "git" else "git";
         view.prompt = .{ .title = title, .text = self.prompt_text[0..text.len], .secret = question.secret };
@@ -123,7 +128,8 @@ pub const State = struct {
         view.prompt = null;
         view.clearReply();
         self.release(app);
-        // Fetch moves remote-tracking refs and push may set an upstream: refresh local Git views.
+        // Fetch moves remote-tracking refs, pull rewrites the worktree and push may set an
+        // upstream: refresh local Git views.
         app.shell.git_dock.refresh_requested = true;
     }
 
@@ -159,6 +165,7 @@ fn copyOutcome(view: *@import("autocode_shell").GitRemote, outcome: runner.Outco
         .failed => |text| .{ .failed = view.keep(text) },
         .fetched => |name| .{ .fetched = if (name) |n| view.keep(n) else null },
         .pushed => |p| .{ .pushed = .{ .branch = view.keep(p.branch), .remote = view.keep(p.remote) } },
+        .pulled => |p| .{ .pulled = .{ .remote = view.keep(p.remote), .kind = p.kind, .files = p.files } },
         else => outcome,
     };
 }

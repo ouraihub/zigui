@@ -1,4 +1,4 @@
-//! Runs one reviewed `git fetch` / `git push` with the system git on a worker thread.
+//! Runs one reviewed `git fetch` / `git pull` / `git push` with the system git on a worker thread.
 //! Credentials go through the askpass helper; git's own terminal prompts are disabled.
 const std = @import("std");
 const project = @import("autocode_project");
@@ -59,6 +59,15 @@ pub fn argv(arena: Allocator, git_path: []const u8, request: Request) (Allocator
             const spec = try std.mem.concat(arena, u8, &.{ local, ":", remote });
             list.appendSliceAssumeCapacity(&.{ "--", p.remote, spec });
         },
+        .pull => |p| {
+            if (!project.git_remote_config.validRemote(p.remote)) return error.InvalidName;
+            const branch = try headRef(arena, p.branch);
+            list.appendAssumeCapacity("pull");
+            // No editor is reachable from the worker, so never open one for the merge message.
+            list.appendAssumeCapacity("--no-edit");
+            if (p.rebase) list.appendAssumeCapacity("--rebase");
+            list.appendSliceAssumeCapacity(&.{ "--", p.remote, branch });
+        },
     }
     return list.items;
 }
@@ -68,8 +77,10 @@ fn headRef(arena: Allocator, branch: []const u8) (Allocator.Error || error{Inval
     return if (branch.len != 0 and branch[0] != '-' and project.git.validRef(ref)) ref else error.InvalidName;
 }
 
-/// Mirrors the Rust remote_output.rs classification. Strings are arena-owned.
-pub fn outcome(arena: Allocator, request: Request, exit_code: u32, stderr: []const u8, canceled_by_user: bool) Allocator.Error!Outcome {
+/// Standard output's first and newest bytes; only pull reads them.
+pub const Stdout = struct { head: []const u8 = "", tail: []const u8 = "" };
+
+pub fn outcome(arena: Allocator, request: Request, exit_code: u32, stdout: Stdout, stderr: []const u8, canceled_by_user: bool) Allocator.Error!Outcome {
     if (canceled_by_user) return .canceled;
     if (exit_code != 0) return .{ .failed = try failure(arena, stderr, exit_code) };
     return switch (request) {
@@ -80,7 +91,31 @@ pub fn outcome(arena: Allocator, request: Request, exit_code: u32, stderr: []con
             .up_to_date
         else
             .{ .pushed = .{ .branch = try arena.dupe(u8, p.local), .remote = try arena.dupe(u8, p.remote) } },
+        .pull => |p| try pulled(arena, p.remote, stdout, stderr),
     };
+}
+
+/// Rust remote_output.rs reads pull's stdout: "Already up to date.", "Updating" (fast-forward),
+/// "Merge" (merge commit), else "Successfully rebased". Git 2.50 prints the rebase line on
+/// stderr, so both streams are checked for it.
+fn pulled(arena: Allocator, remote: []const u8, stdout: Stdout, stderr: []const u8) Allocator.Error!Outcome {
+    const text = std.mem.trimEnd(u8, stdout.tail, "\r\n");
+    if (std.mem.endsWith(u8, text, "Already up to date.")) return .up_to_date;
+    const name = try arena.dupe(u8, remote);
+    if (std.mem.startsWith(u8, stdout.head, "Updating"))
+        return .{ .pulled = .{ .remote = name, .kind = .fast_forward, .files = fileCount(text) } };
+    if (std.mem.startsWith(u8, stdout.head, "Merge"))
+        return .{ .pulled = .{ .remote = name, .kind = .merged, .files = fileCount(text) } };
+    if (std.mem.indexOf(u8, stdout.tail, "Successfully rebased") != null or std.mem.indexOf(u8, stderr, "Successfully rebased") != null)
+        return .{ .pulled = .{ .remote = name, .kind = .rebased } };
+    return .{ .pulled = .{ .remote = name, .kind = .other } };
+}
+
+/// Leading count of git's last summary line ("3 files changed, ..."); null when absent.
+fn fileCount(text: []const u8) ?u32 {
+    const start = if (std.mem.lastIndexOfScalar(u8, text, '\n')) |at| at + 1 else 0;
+    var words = std.mem.tokenizeAny(u8, text[start..], " \t\r");
+    return std.fmt.parseInt(u32, words.next() orelse return null, 10) catch null;
 }
 
 /// Last meaningful stderr line, with URL credentials removed, control bytes blanked and at most
@@ -140,6 +175,7 @@ pub const Run = struct {
     request: Request,
     thread: std.Thread = undefined,
     stderr: Capture = .{},
+    stdout: Capture = .{},
     canceled: std.atomic.Value(bool) = .init(false),
     done: std.atomic.Value(bool) = .init(false),
     outcome: Outcome = .canceled,
@@ -159,6 +195,11 @@ pub const Run = struct {
                 .remote_branch = try a.dupe(u8, p.remote_branch),
                 .set_upstream = p.set_upstream,
                 .force_with_lease = p.force_with_lease,
+            } },
+            .pull => |p| .{ .pull = .{
+                .remote = try a.dupe(u8, p.remote),
+                .branch = try a.dupe(u8, p.branch),
+                .rebase = p.rebase,
             } },
         };
         self.argv = try argv(a, try a.dupe(u8, options.git), self.request);
@@ -208,7 +249,7 @@ pub const Run = struct {
         child.closeStdin();
         // Terminating the job closes every write end, so both readers finish before joining.
         const code: ?u32 = blk: {
-            const out = try std.Thread.spawn(.{}, discard, .{ self.io, child.stdoutFile() });
+            const out = try std.Thread.spawn(.{}, Capture.read, .{ &self.stdout, self.io, child.stdoutFile() });
             defer {
                 child.terminate();
                 out.join();
@@ -223,14 +264,17 @@ pub const Run = struct {
             }
             break :blk null;
         };
-        return outcome(a, self.request, code orelse return .canceled, self.stderr.slice(), self.canceled.load(.acquire));
+        const stdout: Stdout = .{ .head = self.stdout.head[0..self.stdout.head_len], .tail = self.stdout.slice() };
+        return outcome(a, self.request, code orelse return .canceled, stdout, self.stderr.slice(), self.canceled.load(.acquire));
     }
 };
 
-/// Keeps the newest bytes: classification only reads the tail.
+/// Keeps the newest bytes, which classification reads, plus the first few for pull's prefix.
 const Capture = struct {
     bytes: [max_capture]u8 = undefined,
     len: usize = 0,
+    head: [16]u8 = undefined,
+    head_len: usize = 0,
 
     fn read(self: *Capture, io: Io, file: Io.File) void {
         while (true) {
@@ -241,6 +285,9 @@ const Capture = struct {
             }
             const n = file.readStreaming(io, &.{self.bytes[self.len..]}) catch return;
             if (n == 0) return;
+            const first = @min(n, self.head.len - self.head_len);
+            @memcpy(self.head[self.head_len..][0..first], self.bytes[self.len..][0..first]);
+            self.head_len += first;
             self.len += n;
         }
     }
@@ -249,11 +296,6 @@ const Capture = struct {
         return self.bytes[0..self.len];
     }
 };
-
-fn discard(io: Io, file: Io.File) void {
-    var buffer: [4096]u8 = undefined;
-    while ((file.readStreaming(io, &.{&buffer}) catch return) != 0) {}
-}
 
 test "Git remote argv places validated names after options and refspecs as full refs" {
     const t = std.testing;
@@ -266,6 +308,8 @@ test "Git remote argv places validated names after options and refspecs as full 
         .{ .request = .{ .fetch = null }, .tail = &.{ "fetch", "--all" } },
         .{ .request = .{ .push = .{ .remote = "origin", .local = "feature/x", .remote_branch = "main", .set_upstream = false, .force_with_lease = false } }, .tail = &.{ "push", "--", "origin", "refs/heads/feature/x:refs/heads/main" } },
         .{ .request = .{ .push = .{ .remote = "up", .local = "a", .remote_branch = "a", .set_upstream = true, .force_with_lease = true } }, .tail = &.{ "push", "--set-upstream", "--force-with-lease", "--", "up", "refs/heads/a:refs/heads/a" } },
+        .{ .request = .{ .pull = .{ .remote = "origin", .branch = "main", .rebase = false } }, .tail = &.{ "pull", "--no-edit", "--", "origin", "refs/heads/main" } },
+        .{ .request = .{ .pull = .{ .remote = "up", .branch = "feature/x", .rebase = true } }, .tail = &.{ "pull", "--no-edit", "--rebase", "--", "up", "refs/heads/feature/x" } },
     };
     for (cases) |case| {
         const got = try argv(a, git, case.request);
@@ -276,10 +320,12 @@ test "Git remote argv places validated names after options and refspecs as full 
     for ([_][]const u8{ "-u", "--upload-pack=evil", "a b", "a:b", "", "a\x01", "../x", "o/" }) |bad| {
         try t.expectError(error.InvalidName, argv(a, git, .{ .fetch = bad }));
         try t.expectError(error.InvalidName, argv(a, git, .{ .push = .{ .remote = bad, .local = "a", .remote_branch = "a", .set_upstream = false, .force_with_lease = false } }));
+        try t.expectError(error.InvalidName, argv(a, git, .{ .pull = .{ .remote = bad, .branch = "a", .rebase = false } }));
     }
     for ([_][]const u8{ "-f", "a:b", "a..b", "a b", "", "x.lock", "a@{1}", "a^" }) |bad| {
         try t.expectError(error.InvalidName, argv(a, git, .{ .push = .{ .remote = "origin", .local = bad, .remote_branch = "a", .set_upstream = false, .force_with_lease = false } }));
         try t.expectError(error.InvalidName, argv(a, git, .{ .push = .{ .remote = "origin", .local = "a", .remote_branch = bad, .set_upstream = false, .force_with_lease = false } }));
+        try t.expectError(error.InvalidName, argv(a, git, .{ .pull = .{ .remote = "origin", .branch = bad, .rebase = false } }));
     }
 }
 
@@ -289,20 +335,50 @@ test "Git remote outcome classifies git output and redacts credentials from fail
     defer arena.deinit();
     const a = arena.allocator();
     const push: Request = .{ .push = .{ .remote = "origin", .local = "dev", .remote_branch = "dev", .set_upstream = false, .force_with_lease = false } };
-    try t.expect(try outcome(a, .{ .fetch = "origin" }, 0, "", false) == .up_to_date);
-    try t.expectEqualStrings("origin", (try outcome(a, .{ .fetch = "origin" }, 0, "From x\n * branch\n", false)).fetched.?);
-    try t.expect((try outcome(a, .{ .fetch = null }, 0, "Fetching origin\n", false)).fetched == null);
-    try t.expect(try outcome(a, push, 0, "Everything up-to-date\n", false) == .up_to_date);
-    const pushed = (try outcome(a, push, 0, "To x\n   1..2  dev -> dev\n", false)).pushed;
+    const none: Stdout = .{};
+    try t.expect(try outcome(a, .{ .fetch = "origin" }, 0, none, "", false) == .up_to_date);
+    try t.expectEqualStrings("origin", (try outcome(a, .{ .fetch = "origin" }, 0, none, "From x\n * branch\n", false)).fetched.?);
+    try t.expect((try outcome(a, .{ .fetch = null }, 0, none, "Fetching origin\n", false)).fetched == null);
+    try t.expect(try outcome(a, push, 0, none, "Everything up-to-date\n", false) == .up_to_date);
+    const pushed = (try outcome(a, push, 0, none, "To x\n   1..2  dev -> dev\n", false)).pushed;
     try t.expectEqualStrings("dev", pushed.branch);
     try t.expectEqualStrings("origin", pushed.remote);
-    try t.expect(try outcome(a, push, 128, "fatal: x\n", true) == .canceled);
+    try t.expect(try outcome(a, push, 128, none, "fatal: x\n", true) == .canceled);
     const stderr = "remote: Invalid username or token.\nfatal: Authentication failed for 'https://bob:ghp_secret@github.com/o/r.git/'\nhint: try again\n\n";
-    try t.expectEqualStrings("fatal: Authentication failed for 'https://github.com/o/r.git/'", (try outcome(a, push, 128, stderr, false)).failed);
-    try t.expectEqualStrings("git exited with code 1", (try outcome(a, push, 1, "hint: only hints\n", false)).failed);
+    try t.expectEqualStrings("fatal: Authentication failed for 'https://github.com/o/r.git/'", (try outcome(a, push, 128, none, stderr, false)).failed);
+    try t.expectEqualStrings("git exited with code 1", (try outcome(a, push, 1, none, "hint: only hints\n", false)).failed);
     var long: [407]u8 = undefined;
     @memcpy(long[0..7], "fatal: ");
     for (0..200) |i| @memcpy(long[7 + 2 * i ..][0..2], "\xc3\xa9");
-    const clipped = (try outcome(a, .{ .fetch = null }, 1, &long, false)).failed;
+    const clipped = (try outcome(a, .{ .fetch = null }, 1, none, &long, false)).failed;
     try t.expect(clipped.len <= 300 and std.unicode.utf8ValidateSlice(clipped));
+}
+
+test "Git pull outcome follows Rust remote_output from real git 2.50 streams" {
+    const t = std.testing;
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const pull: Request = .{ .pull = .{ .remote = "origin", .branch = "main", .rebase = false } };
+    const fetch_noise = "From C:/up\n * branch            main       -> FETCH_HEAD\n";
+    const out = struct {
+        fn of(text: []const u8) Stdout {
+            return .{ .head = text[0..@min(text.len, 16)], .tail = text };
+        }
+    }.of;
+    try t.expect(try outcome(a, pull, 0, out("Already up to date.\n"), fetch_noise, false) == .up_to_date);
+    const merged = (try outcome(a, pull, 0, out("Merge made by the 'ort' strategy.\n f1 | 1 +\n f2 | 1 +\n 3 files changed, 3 insertions(+)\n"), fetch_noise, false)).pulled;
+    try t.expect(merged.kind == .merged and merged.files.? == 3);
+    try t.expectEqualStrings("origin", merged.remote);
+    // Git ends a fast-forward with "create mode" lines; Rust then reports no file count.
+    const ff = (try outcome(a, pull, 0, out("Updating 71d3930..a7d207e\nFast-forward\n b | 1 +\n 1 file changed, 1 insertion(+)\n create mode 100644 b\n"), fetch_noise, false)).pulled;
+    try t.expect(ff.kind == .fast_forward and ff.files == null);
+    const ff_one = (try outcome(a, pull, 0, out("Updating 1..2\nFast-forward\n a | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)\n"), fetch_noise, false)).pulled;
+    try t.expect(ff_one.files.? == 1);
+    // Rebase reports on stderr with stdout empty.
+    const rebased = (try outcome(a, pull, 0, out(""), fetch_noise ++ "Rebasing (1/1)\nSuccessfully rebased and updated refs/heads/main.\n", false)).pulled;
+    try t.expect(rebased.kind == .rebased);
+    try t.expect((try outcome(a, pull, 0, out(""), fetch_noise, false)).pulled.kind == .other);
+    // A dirty worktree makes git refuse; the last stderr line is shown.
+    try t.expectEqualStrings("Merge with strategy ort failed.", (try outcome(a, pull, 2, out(""), "error: Your local changes would be overwritten by merge:\nPlease commit your changes or stash them before you merge.\nAborting\nMerge with strategy ort failed.\n", false)).failed);
 }
