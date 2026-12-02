@@ -14,6 +14,12 @@ pub const GitMark = struct {
     pub const Kind = enum { added, modified, deleted };
 };
 
+pub const GitWorktree = struct {
+    name: []const u8,
+    path: []const u8,
+    branch: ?[]const u8 = null,
+};
+
 pub const GitChange = struct {
     path: []const u8,
     staged: ?Status = null,

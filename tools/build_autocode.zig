@@ -193,8 +193,9 @@ pub fn addWorkbench(
     search_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shell, .filters = &.{ "file finder", "project search waits", "document search", "search seeds", "Markdown find", "live Markdown navigation", "search excerpt" } })).step);
     search_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = settings, .filters = &.{"Search & Files settings"} })).step);
     const decoration_tests = b.step("test-autocode-window-decorations", "Check window decoration settings and caption controls");
-    decoration_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shell, .filters = &.{"system decoration"} })).step);
+    decoration_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shell, .filters = &.{ "system decoration", "client decoration", "Git branch picker" } })).step);
     decoration_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = settings, .filters = &.{"window decoration preference"} })).step);
+    decoration_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = project, .filters = &.{"Git worktree"} })).step);
     const panel_tests = b.step("test-autocode-panels", "Check panel settings, docking, and local Git status");
     panel_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = settings, .filters = &.{"Panels settings"} })).step);
     panel_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = project, .filters = &.{ "Git panel reads", "Git writes", "project tree operations" } })).step);

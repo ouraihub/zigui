@@ -38,6 +38,7 @@ pub const State = struct {
         app.shell.git_history_list = .{};
         app.shell.git_history.open = false;
         app.shell.git_dock = .{};
+        @import("title_worktree_host.zig").resetPicker(app);
     }
 
     pub fn refresh(self: *State, app: *Workbench) void {

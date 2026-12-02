@@ -36,6 +36,7 @@ pub const max_search_query = contract.max_search_query;
 pub const git = @import("git.zig");
 pub const git_history = @import("git_history.zig");
 pub const git_remote_config = @import("git_remote_config.zig");
+pub const git_worktrees = @import("git_worktrees.zig");
 pub const git_write = @import("git_write.zig");
 pub const editor_file = @import("editor_file.zig");
 pub const privatePath = @import("privacy.zig").private;
@@ -351,6 +352,7 @@ test {
     _ = editor_file;
     _ = git_write;
     _ = git_history;
+    _ = git_worktrees;
     _ = @import("privacy.zig");
     _ = @import("scan_test.zig");
     if (builtin.os.tag == .windows) _ = @import("worker.zig");

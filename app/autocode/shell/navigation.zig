@@ -22,6 +22,7 @@ const search_debounce_ms = 250;
 pub const Picker = struct {
     mode: Mode = .files,
     open: bool = false,
+    anchor: ?ui.Id = null,
     query: ?ui.EditBuffer = null,
     selected: usize = 0,
     initial_focus: bool = true,
@@ -70,12 +71,22 @@ pub const Picker = struct {
             .project => .find_project,
             .recent => .open_recent,
         });
-        const dialog = ui.dialog(c, "navigation-picker", &self.open, .{ .w = 640, .h = 365 }) orelse
+        const anchor = self.anchor;
+        const rect = if (anchor) |id| c.rectOf(id) else null;
+        if (anchor != null and rect == null) {
+            self.open = false;
             return null;
-        defer dialog.end();
-        dialog.setName(title);
-        const selection = self.drawContents(c, locale, space, available, recent, @min(c.size.h, 365), dialog.panel.id());
-        if (selection != null) dialog.dismiss();
+        }
+        const height = @min(365, if (rect) |r| @max(0, c.size.h - r.y - r.h) else c.size.h);
+        const dialog = if (rect) |r|
+            ui.contextMenu(c, "navigation-picker", &self.open, anchor.?, .{ .x = r.x, .y = r.y + r.h }, .{ .w = 420, .h = height })
+        else
+            ui.dialog(c, "navigation-picker", &self.open, .{ .w = 640, .h = height });
+        const popup = dialog orelse return null;
+        defer popup.end();
+        popup.setName(title);
+        const selection = self.drawContents(c, locale, space, available, recent, height, popup.panel.id());
+        if (selection != null) popup.dismiss();
         return selection;
     }
 

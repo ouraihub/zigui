@@ -24,6 +24,7 @@ pub const State = struct {
     return_to: ?View = null,
     selected: ?Oid = null,
     reveal: bool = false,
+    branch_anchor: ?ui.Id = null,
 
     pub fn show(self: *State, view: View) void {
         self.* = .{ .open = true, .view = view };
@@ -32,9 +33,18 @@ pub const State = struct {
     pub fn draw(self: *State, c: *ui.Context, locale: Locale, prefs: *const E.Settings, history: ?*const History, blame: ?*const project.GitBlame, avatars: ?AvatarSource) void {
         if (prefs.flag(.git_disable_git, null)) self.open = false;
         const m = c.theme.controls;
-        const width = @min(c.size.w, if (self.view == .branches) @as(f32, 660) else 930);
-        const height = c.size.h * 0.83;
-        const dialog = ui.dialog(c, "git-history", &self.open, .{ .w = width, .h = height }) orelse return;
+        const anchor = if (self.view == .branches) self.branch_anchor else null;
+        const rect = if (anchor) |id| c.rectOf(id) else null;
+        if (anchor != null and rect == null) {
+            self.open = false;
+            return;
+        }
+        const width = @min(c.size.w, if (anchor != null) @as(f32, 420) else if (self.view == .branches) @as(f32, 660) else 930);
+        const height = if (rect) |r| @min(336, @max(0, c.size.h - r.y - r.h)) else c.size.h * 0.83;
+        const dialog = (if (rect) |r|
+            ui.contextMenu(c, "git-history", &self.open, anchor.?, .{ .x = r.x, .y = r.y + r.h }, .{ .w = width, .h = height })
+        else
+            ui.dialog(c, "git-history", &self.open, .{ .w = width, .h = height })) orelse return;
         defer dialog.end();
         const title = switch (self.view) {
             .branches => tr(locale, "Local Branches", "本地分支"),
@@ -55,6 +65,7 @@ pub const State = struct {
             flexText(c, title, .{ .weight = .semibold });
             if (self.view == .graph) ui.text(c, tr(locale, "Dates in UTC", "日期使用 UTC"), .{ .color = c.theme.muted, .truncate = true });
             if (ui.iconButton(c, "close-git-history", tr(locale, "Close Git History", "关闭 Git 历史"), .close, .{ .size = row_h }).clicked) dialog.dismiss();
+            if (c.focus == 0) c.setFocus(c.preferredFocusWithin(header.id()) orelse 0);
         }
         const body_h = @max(0, height - row_h - 3 * m.gap);
         switch (self.view) {

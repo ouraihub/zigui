@@ -54,12 +54,22 @@ pub fn scan(model: *Model, cancel: *const std.atomic.Value(bool)) error{Canceled
     try objects.check(cancel);
     var result: History = .{ .arena = .init(model.allocator) };
     errdefer result.deinit();
-    const dir = openRepo(model.io, model.root) catch |err| {
+    var linked: ?@import("git_worktrees.zig").LinkedRepo = null;
+    const dir = openRepo(model.io, model.root) catch |err| fallback: {
+        if (err == error.Unsupported) {
+            linked = @import("git_worktrees.zig").openLinked(model.io, model.root_path, model.root) catch null;
+            if (linked) |repo| break :fallback repo.common;
+        }
         result.status = statusFor(err);
         return result;
     };
     defer dir.close(model.io);
-    fill(model.allocator, model.io, dir, cancel, &result) catch |err| {
+    if (linked != null) checkLayout(model.io, dir) catch |err| {
+        result.status = statusFor(err);
+        return result;
+    };
+    const linked_head = if (linked) |*repo| repo.head() else null;
+    fill(model.allocator, model.io, dir, cancel, &result, linked_head) catch |err| {
         if (err == error.Canceled) return error.Canceled;
         if (result.commits.len != 0 or result.branches.len != 0) {
             result.status = .partial;
@@ -68,7 +78,7 @@ pub fn scan(model: *Model, cancel: *const std.atomic.Value(bool)) error{Canceled
     return result;
 }
 
-fn fill(a: Allocator, io: Io, dir: Dir, cancel: Cancel, result: *History) Error!void {
+fn fill(a: Allocator, io: Io, dir: Dir, cancel: Cancel, result: *History, linked_head: ?[]const u8) Error!void {
     const arena = result.arena.allocator();
     var refs: RefScan = .{ .a = a, .arena = arena, .io = io, .cancel = cancel };
     defer refs.rows.deinit(a);
@@ -85,8 +95,9 @@ fn fill(a: Allocator, io: Io, dir: Dir, cancel: Cancel, result: *History) Error!
         if (err == error.OutOfMemory or err == error.Canceled) return err;
         refs.partial = true;
     };
-    const head_raw = try git.readBounded(a, io, dir, "HEAD", 256);
-    defer a.free(head_raw);
+    const direct_head = if (linked_head == null) try git.readBounded(a, io, dir, "HEAD", 256) else null;
+    defer if (direct_head) |bytes| a.free(bytes);
+    const head_raw = direct_head orelse linked_head.?;
     const head_line = std.mem.trim(u8, head_raw, " \t\r\n");
     var current: []const u8 = "";
     if (std.mem.startsWith(u8, head_line, "ref: ")) {
@@ -118,7 +129,8 @@ fn fill(a: Allocator, io: Io, dir: Dir, cancel: Cancel, result: *History) Error!
     if (refs.partial) result.status = .partial;
     var store: objects.Store = .{ .a = a, .io = io, .dir = dir, .cancel = cancel };
     defer store.deinit();
-    if (@import("git_remote_config.zig").read(a, io, dir, head_raw)) |plan| {
+    // Read shared refs and objects for linked history, not repository write or remote plans.
+    if (linked_head == null) if (@import("git_remote_config.zig").read(a, io, dir, head_raw)) |plan| {
         result.remote_plan = plan;
         if (result.remote_plan) |*owned| fillTracking(&store, owned, result.head, &refs) catch |err| {
             if (err == error.Canceled) return err;
@@ -126,7 +138,7 @@ fn fill(a: Allocator, io: Io, dir: Dir, cancel: Cancel, result: *History) Error!
         // Share the pack cache, not the independent budgets for ancestry and display.
         store.reads_left = 1024;
         store.bytes_left = 32 * 1024 * 1024;
-    } else |_| {}
+    } else |_| {};
     try collectCommits(&store, result);
     try objects.check(cancel);
 }

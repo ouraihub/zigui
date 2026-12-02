@@ -58,6 +58,14 @@ pub fn handle(app: *Workbench) bool {
             return true;
         };
     }
+    const picker = &app.shell.title_worktrees;
+    if (picker.picked) |picked| {
+        picker.picked = null;
+        if (trust.executionRoot(app) != null and trust.validateExecutionRoot(app))
+            _ = choose(app, .folder, picked, false);
+        return true;
+    }
+    @import("title_worktree_host.zig").loadPicker(app);
     if (app.shell.recent_request) |picked| {
         app.shell.recent_request = null;
         _ = choose(app, .folder, picked, true);
@@ -319,6 +327,9 @@ pub fn close(app: *Workbench) void {
     app.shell.project_name = null;
     app.shell.absolute_root = null;
     app.shell.git_branch = null;
+    app.shell.git_worktree = null;
+    app.linked_title = null;
+    app.git_branch = .{};
     if (app.workspace_path) |value| app.allocator.free(value);
     app.workspace_path = null;
     app.shell.open_failed = false;

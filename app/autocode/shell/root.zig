@@ -69,6 +69,8 @@ pub const Shell = struct {
     focus_request: ?FocusDestination = null,
     project_name: ?[]const u8 = null,
     git_branch: ?[]const u8 = null,
+    title_worktrees: @import("title_worktrees.zig").Picker = .{},
+    git_worktree: ?[]const u8 = null,
     absolute_root: ?[]const u8 = null,
     centered_layout: bool = false,
     security: WorkspaceSecurity.State = .{},
@@ -117,13 +119,6 @@ pub const Shell = struct {
         s.left.active = .conversations;
         s.active_tab = .chat;
         s.workspace_open = false;
-    }
-
-    pub fn caption(s: *const Shell, buf: []u8) []const u8 {
-        if (s.workspace.editor_settings.flag(.title_bar_show_project_items, null)) if (s.project_name) |name| {
-            return std.fmt.bufPrint(buf, "Autocode  /  {s}", .{name}) catch "Autocode";
-        };
-        return "Autocode";
     }
 
     pub fn windowTitle(s: *const Shell, buf: []u8) []const u8 {
@@ -298,6 +293,7 @@ pub const Shell = struct {
         return s.theme_picker.open or s.icon_picker.open or
             (s.active_tab == .keymap and s.keymap.editing) or
             s.settings_menu.open or (s.preferences.open and !s.preferences.detached) or s.navigation.open or
+            s.title_worktrees.open or
             s.document_nav.open or s.path_dialog_open or s.git_diff.open or s.git_history.open or s.git_actions.review or s.security.prompt.kind != null or
             s.git_remote.menu_open or s.git_remote.review != null or s.git_remote.prompt != null or
             (if (s.workspace.definition_results) |result| result.open and result.mode == .picker else false);
@@ -352,6 +348,7 @@ pub const Shell = struct {
             .command => |cmd| s.dispatchMenu(c, cmd),
             .hit => |hit| s.navigation.picked_hit = hit,
         };
+        s.title_worktrees.draw(c, s.locale);
         if (s.active_tab != .workspace) s.document_nav.open = false;
         s.document_nav.draw(c, s.locale, &s.workspace);
         s.debugger.schedule(c);

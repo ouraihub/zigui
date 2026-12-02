@@ -81,6 +81,8 @@ pub const Workbench = struct {
     lines: ?[][]const u8 = null,
     git_marks: ?[]@import("autocode_project").git.Mark = null,
     git_branch: @import("autocode_project").git.Branch = .{},
+    title_worktree_data: ?project.git_worktrees.Snapshot = null,
+    linked_title: ?project.git_worktrees.LinkedHead = null,
     git_panel_generation: base.Generation = .{},
     git_panel_requested: bool = false,
     git_history_request: @import("git_history_host.zig").State = .{},
@@ -198,7 +200,7 @@ pub const Workbench = struct {
         }
         if (update.branch) |branch| {
             self.git_branch = branch;
-            self.shell.git_branch = if (self.config.editor.flag(.git_disable_git, null)) null else self.git_branch.name();
+            @import("title_worktree_host.zig").updateTitle(self);
         }
         if (update.tree) |tree| {
             if (tree) |snapshot| {
@@ -636,7 +638,10 @@ pub const Workbench = struct {
         const linked = self.shell.workspace.linked_preview;
         old.* = next;
         if (!next.editor.flag(.restore_on_file_reopen, null)) self.file_views.clear(self.allocator);
-        if (next.editor.flag(.git_disable_git, null)) self.shell.git_branch = null;
+        if (next.editor.flag(.git_disable_git, null)) {
+            self.shell.git_branch = null;
+            self.shell.git_worktree = null;
+        }
         if (self.git_marks) |marks| self.allocator.free(marks);
         self.git_marks = null;
         self.shell.workspace.git_markers = null;

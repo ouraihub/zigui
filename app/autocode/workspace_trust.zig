@@ -180,6 +180,7 @@ pub fn settingsChanged(app: *Workbench) void {
     if (next != security.mode and (next == .restricted or security.mode == .restricted)) stop(app);
     if (security.mode != next) {
         security.mode = next;
+        @import("title_worktree_host.zig").updateTitle(app);
         app.window.waker().wake();
     }
 }
