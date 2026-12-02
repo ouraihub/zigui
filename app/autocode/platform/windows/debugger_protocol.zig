@@ -20,10 +20,10 @@ pub fn send(gpa: std.mem.Allocator, out: *std.Io.Writer, seq: u32, command: []co
     if (log) |trace| trace.sent(io, command, seq, body.len);
 }
 
-pub fn initialize(gpa: std.mem.Allocator, out: *std.Io.Writer, io: std.Io, log: ?*Trace) !void {
+pub fn initialize(gpa: std.mem.Allocator, out: *std.Io.Writer, io: std.Io, log: ?*Trace, adapter_id: []const u8) !void {
     try send(gpa, out, 1, "initialize", .{
         .clientID = "autocode",
-        .adapterID = "lldb-dap",
+        .adapterID = adapter_id,
         .linesStartAt1 = true,
         .columnsStartAt1 = true,
         .pathFormat = "path",
@@ -32,6 +32,20 @@ pub fn initialize(gpa: std.mem.Allocator, out: *std.Io.Writer, io: std.Io, log: 
         .@"$__lldb_sourceInitFile" = false,
     }, io, log);
 }
+
+pub const PendingPause = struct {
+    id: u32,
+
+    pub fn sendRequest(self: PendingPause, gpa: std.mem.Allocator, out: *std.Io.Writer, io: std.Io, log: ?*Trace, thread: u32) !void {
+        try send(gpa, out, self.id, "pause", .{ .threadId = thread }, io, log);
+    }
+
+    pub fn accept(self: PendingPause, message: Message) !bool {
+        if (message != .response or message.response.id != self.id) return false;
+        if (!message.response.ok or !std.mem.eql(u8, message.response.command, "pause")) return error.PauseFailed;
+        return true;
+    }
+};
 
 pub const Resume = enum {
     continue_target,
@@ -66,6 +80,23 @@ pub const PendingResume = struct {
         if (message != .response or message.response.id != self.id) return false;
         if (!message.response.ok or !std.mem.eql(u8, message.response.command, self.action.command())) return error.ResumeFailed;
         return true;
+    }
+};
+
+pub const PendingThreads = struct {
+    id: u32,
+
+    pub fn sendRequest(self: PendingThreads, gpa: std.mem.Allocator, out: *std.Io.Writer, io: std.Io, log: ?*Trace) !void {
+        try send(gpa, out, self.id, "threads", struct {}{}, io, log);
+    }
+
+    pub fn thread(self: PendingThreads, message: Message) !?u32 {
+        if (message != .response or message.response.id != self.id) return null;
+        if (!message.response.ok or !std.mem.eql(u8, message.response.command, "threads")) return error.PauseFailed;
+        const list = field(message.response.body, "threads");
+        if (list != .array) return error.PauseFailed;
+        for (list.array.items) |item| if (positive(field(item, "id"))) |id| return id;
+        return error.PauseFailed;
     }
 };
 

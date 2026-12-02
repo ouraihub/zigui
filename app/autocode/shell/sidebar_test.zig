@@ -450,7 +450,7 @@ test "configured search and debugger docks preserve the central document" {
     const document = try tester.find("Document pane");
     try t.expect(search.x >= document.x + document.w);
     try tester.click("Debugger Panel");
-    const debugger = try tester.find("Review launch");
+    const debugger = try tester.find("New Debug Session");
     const shortened = try tester.find("Document pane");
     try t.expect(debugger.y >= shortened.y + shortened.h);
     try t.expect(app.searchPanelOpen() == false and app.workspace_open);

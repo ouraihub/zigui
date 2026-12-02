@@ -1,4 +1,4 @@
-//! Explicit one-run approval for one local LLDB DAP session. No workspace configuration is executed.
+//! Owns local debug sessions and their separate one-run build and launch approvals.
 const std = @import("std");
 const Workbench = @import("../../workbench.zig").Workbench;
 const View = @import("autocode_shell").Debugger;
@@ -10,11 +10,62 @@ const Preparation = dap.Preparation;
 const Session = dap.Session;
 const store = @import("debugger_breakpoints.zig");
 const E = @import("autocode_settings_contract").editor;
-const adapter_command = "lldb-dap";
+const build = @import("debugger_build.zig");
+const Runtime = @import("../../lsp/controller.zig").Runtime;
+
+const Slot = struct {
+    prep: Preparation,
+    title: []const u8,
+    kind: View.Build,
+    task: ?*build.Run = null,
+    build_state: build.Snapshot = .{},
+    session: ?Session = null,
+    checking_launch: bool = false,
+    status: View.Status = .preparing,
+    inspection: View.Inspection.Snapshot = .{},
+
+    fn pending(slot: *const Slot) bool {
+        return slot.session == null and (slot.task != null or slot.checking_launch or slot.status == .approval);
+    }
+
+    fn start(slot: *Slot, runtime: Runtime) !void {
+        const p = &slot.prep;
+        if (slot.kind == .none) return slot.checkLaunch(runtime);
+        slot.task = try build.Run.start(.{
+            .gpa = p.gpa, .io = p.io, .env = runtime.env, .config = runtime.config, .exe = runtime.exe,
+            .root = p.root, .root_inode = p.inode, .kind = slot.kind, .waker = p.waker,
+        });
+    }
+
+    fn checkLaunch(slot: *Slot, runtime: Runtime) !void {
+        const p = &slot.prep;
+        p.done.store(false, .monotonic);
+        p.thread = try std.Thread.spawn(.{}, Preparation.run, .{ p, runtime });
+        slot.checking_launch = true;
+        slot.status = .preparing;
+    }
+
+    fn release(slot: *Slot) void {
+        if (slot.task) |task| task.deinit();
+        slot.task = null;
+        if (slot.session) |*session| session.join();
+        slot.session = null;
+        if (slot.checking_launch) slot.prep.thread.join();
+        slot.checking_launch = false;
+        slot.inspection.clearStopped();
+    }
+
+    fn destroy(slot: *Slot, a: std.mem.Allocator) void {
+        slot.release();
+        slot.prep.arena.deinit();
+        a.destroy(slot);
+    }
+};
 
 pub const Host = struct {
-    preparation: ?*Preparation = null,
-    session: ?Session = null,
+    slots: [View.max_sessions]?*Slot = @splat(null),
+    active: ?usize = null,
+    notice: ?View.Status = null,
     line_key: ?[32]u8 = null,
     line_persisted: bool = false,
 
@@ -22,146 +73,232 @@ pub const Host = struct {
         const view = &app.shell.debugger;
         const root = trust.executionRoot(app);
         const source = if (root != null) sourcePath(app) else null;
-        const eligible = app.language.runtime != null and if (source) |path| adapterAllowed(app, path) else false;
+        const eligible = app.language.runtime != null and if (source) |path| adapterAllowed(app, path, view.adapter) else false;
         view.eligible = eligible;
         view.source = source;
         view.deadline = null;
+        view.approval = null;
+        view.review_build = false;
+        view.build_output = null;
+        view.stopping = false;
+        view.supports_granularity = false;
+        view.inspection = .{};
         view.hide_payloads = app.config.general.redact_private_values;
         view.trace.enabled = app.config.editor.flag(.debugger_log_dap_communications, null) and root != null;
         view.trace.formatted = app.config.editor.flag(.debugger_format_dap_log_messages, null);
-        if (!view.trace.enabled) view.trace.count = 0;
-        if (view.open and self.preparation == null) self.restoreLine(app, if (eligible) source else null);
-        if (self.preparation) |p| {
-            if (root == null or app.workspace_trust.inode != p.inode or !std.mem.eql(u8, root.?, p.root) or
-                !adapterAllowed(app, p.source) or privacy.private(app.config.general, p.source) or
-                privacy.private(app.config.general, p.target))
-            {
-                self.stop(app);
-            } else if (self.session) |*session| {
-                const state = session.snapshot();
-                view.status = state.status;
-                view.supports_granularity = state.supports_granularity;
-                view.inspection = state.inspection;
-                view.stopping = state.stopping;
-                session.log.setEnabled(app.io, view.trace.enabled);
-                if (view.trace.enabled) view.trace.count = session.log.snapshot(app.io, &view.trace.entries).len;
-                if (state.done or (state.deadline != 0 and GetTickCount64() >= state.deadline)) {
-                    const status: View.Status = if (state.done) state.status else if (state.stopping) .stopped else .timed_out;
-                    self.release(app);
-                    view.status = status;
-                    view.stopping = false;
-                }
-                if (self.session != null and state.deadline != 0) view.deadline = state.deadline;
-            } else if (p.done.load(.acquire)) {
-                if (p.result) |plan| {
-                    if (source != null and std.mem.eql(u8, source.?, p.source)) {
-                        view.approval = plan.details;
-                        view.status = .approval;
-                    } else self.stop(app);
-                } else |err| {
-                    self.release(app);
-                    view.status = failureForSession(err);
-                }
+        view.trace.count = 0;
+        view.sessions = @splat(.{});
+        var pending = false;
+        for (&self.slots, 0..) |*entry, at| {
+            const slot = entry.* orelse continue;
+            if (!valid(app, slot)) {
+                slot.destroy(app.allocator);
+                entry.* = null;
+                if (self.active == at) self.active = null;
+                continue;
+            }
+            const active = self.active == at;
+            if (slot.pending() and (!view.open or !currentSource(app, slot))) {
+                slot.release();
+                slot.status = .stopped;
+            }
+            self.refresh(app, slot, active);
+            view.sessions[at] = .{ .title = slot.title, .status = slot.status };
+            pending = pending or slot.pending();
+        }
+        const slot = self.selected();
+        view.selected = self.active;
+        view.can_create = !pending and self.available() != null;
+        view.can_rerun = !pending and if (slot) |s| s.session == null and currentSource(app, s) else false;
+        if (view.open and !pending) self.restoreLine(app, if (eligible) source else null);
+        if (slot) |s| {
+            view.status = s.status;
+            view.inspection = s.inspection;
+            view.build_output = if (s.status == .building or s.build_state.inspection.console_count != 0) &s.build_state.inspection else null;
+        } else view.status = if (root == null or app.language.runtime == null) .restricted else if (source == null) .no_source else if (!eligible) .disabled else .idle;
+        if (self.notice) |status| view.status = status;
+    }
+
+    fn refresh(_: *Host, app: *Workbench, slot: *Slot, active: bool) void {
+        const view = &app.shell.debugger;
+        if (slot.task) |task| {
+            slot.build_state = task.snapshot();
+            const state = &slot.build_state;
+            slot.status = switch (state.status) {
+                .checking => .preparing,
+                .approval => .approval,
+                .running => .building,
+                .succeeded => .preparing,
+                .canceled => .stopped,
+                .missing => .build_missing,
+                .changed => .changed,
+                .failed => .build_failed,
+            };
+            if (state.status == .approval and active) {
+                view.approval = state.reviewedDetails();
+                view.review_build = true;
+            }
+            switch (state.status) {
+                .succeeded, .canceled, .missing, .changed, .failed => {
+                    if (state.exit_code) |code| if (code != 0) {
+                        var text: [64]u8 = undefined;
+                        slot.build_state.inspection.output(std.fmt.bufPrint(&text, "Build exited with code {d}", .{code}) catch unreachable);
+                    };
+                    if (state.errorMessage().len != 0) slot.build_state.inspection.output(state.errorMessage());
+                    task.deinit();
+                    slot.task = null;
+                    if (state.status == .succeeded and currentSource(app, slot)) {
+                        slot.checkLaunch(app.language.runtime.?) catch { slot.status = .failed; };
+                    }
+                },
+                else => {},
             }
         }
-        if (self.preparation == null) {
-            if (root == null or app.language.runtime == null) {
-                view.status = .restricted;
-            } else if (source == null) {
-                view.status = .no_source;
-            } else if (!eligible) {
-                view.status = .disabled;
-            } else if (view.status == .restricted or view.status == .no_source or view.status == .disabled) {
-                view.status = .idle;
+        if (slot.session) |*session| {
+            const state = session.snapshot();
+            slot.status = state.status;
+            slot.inspection = state.inspection;
+            session.log.setEnabled(app.io, view.trace.enabled);
+            if (active and view.trace.enabled) view.trace.count = session.log.snapshot(app.io, &view.trace.entries).len;
+            if (state.done or (state.deadline != 0 and GetTickCount64() >= state.deadline)) {
+                slot.status = if (state.done) state.status else if (state.stopping) .stopped else .timed_out;
+                slot.release();
+            } else {
+                if (state.deadline != 0) view.deadline = @min(view.deadline orelse state.deadline, state.deadline);
+                if (active) {
+                    view.stopping = state.stopping;
+                    view.supports_granularity = state.supports_granularity;
+                }
             }
+        } else if (slot.checking_launch and slot.prep.done.load(.acquire)) {
+            slot.prep.thread.join();
+            slot.checking_launch = false;
+            if (slot.prep.result) |_| {
+                slot.status = .approval;
+            } else |err| slot.status = failureForSession(err);
         }
+        if (active and slot.task == null and slot.status == .approval)
+            view.approval = if (slot.prep.result) |plan| plan.details else |_| null;
     }
 
     pub fn afterFrame(self: *Host, app: *Workbench) void {
         const view = &app.shell.debugger;
-        if (!view.open) {
-            if (self.preparation != null and self.session == null) self.stop(app);
-            view.request = null;
+        defer view.request = null;
+        defer view.select = null;
+        if (!view.open) return;
+        if (view.select) |at| {
+            if (at < self.slots.len and self.slots[at] != null and !self.hasPending()) {
+                self.active = at;
+                self.notice = null;
+                app.window.waker().wake();
+            }
             return;
         }
         const request = view.request orelse return;
-        view.request = null;
+        if (request == .docs) {
+            @import("links.zig").open(app.allocator, "https://zed.dev/docs/debugger") catch { self.notice = .docs_failed; };
+            app.window.waker().wake();
+            return;
+        }
+        self.notice = null;
+        defer app.window.waker().wake();
+        if (request == .prepare or request == .rerun) {
+            self.prepare(app, request == .rerun) catch |err| { self.notice = failureForSession(err); };
+            return;
+        }
+        const slot = self.selected() orelse return;
         switch (request) {
-            .prepare => if (self.preparation == null) {
-                self.prepare(app) catch |err| {
-                    view.status = failureForSession(err);
-                };
-            },
-            .approve => if (self.preparation != null and self.session == null and view.approval != null) {
-                if (!trust.validateExecutionRoot(app)) return;
-                const p = self.preparation orelse return;
-                const source = sourcePath(app) orelse return self.stop(app);
-                if (!std.mem.eql(u8, source, p.source) or !adapterAllowed(app, source) or
-                    privacy.private(app.config.general, p.target)) return self.stop(app);
-                const plan = p.result catch unreachable;
-                self.session = .{ .p = p, .plan = plan };
-                view.trace.count = 0;
-                view.inspection = .{};
-                view.stopping = false;
-                self.session.?.log.setEnabled(app.io, view.trace.enabled);
-                store.save(app, p.source, p.line) catch {
-                    view.breakpoint_store_failed = true;
-                };
-                const s = &self.session.?;
-                s.thread = std.Thread.spawn(.{}, Session.run, .{s}) catch {
-                    self.session = null;
-                    self.release(app);
-                    view.status = .failed;
-                    return;
-                };
-                view.approval = null;
-                view.status = .starting;
-            },
+            .approve => self.approve(app, slot),
             .deny => {
-                self.release(app);
-                view.status = .denied;
+                slot.release();
+                slot.status = .denied;
             },
-            .continue_target, .next, .step_in, .step_out => if (self.session) |*session| session.resumeTarget(switch (request) {
+            .pause => if (slot.session) |*session| session.pauseTarget(),
+            .continue_target, .next, .step_in, .step_out => if (slot.session) |*session| session.resumeTarget(switch (request) {
                 .continue_target => .continue_target,
                 .next => .next,
                 .step_in => .step_in,
                 .step_out => .step_out,
                 else => unreachable,
             }),
-            .stop => if (self.session) |*session| {
-                session.disconnect();
-            } else self.stop(app),
+            .stop => if (slot.session) |*session| session.disconnect() else if (slot.pending()) {
+                slot.release();
+                slot.status = .stopped;
+            },
+            else => unreachable,
         }
-        app.window.waker().wake();
+    }
+
+    fn approve(_: *Host, app: *Workbench, slot: *Slot) void {
+        const view = &app.shell.debugger;
+        if (slot.status != .approval or view.approval == null or slot.session != null) return;
+        // Failed revalidation may revoke trust and free every slot.
+        if (!trust.validateExecutionRoot(app)) return;
+        if (!currentSource(app, slot)) {
+            slot.release();
+            slot.status = .changed;
+            return;
+        }
+        view.approval = null;
+        if (slot.task) |task| {
+            task.approve();
+            slot.status = .building;
+            view.show_build = true;
+            view.take_terminal = true;
+            return;
+        }
+        const p = &slot.prep;
+        const plan = p.result catch return;
+        slot.session = .{ .p = p, .plan = plan };
+        const session = &slot.session.?;
+        session.log.setEnabled(app.io, view.trace.enabled);
+        session.thread = std.Thread.spawn(.{}, Session.run, .{session}) catch {
+            slot.session = null;
+            slot.status = .failed;
+            return;
+        };
+        store.save(app, p.source, p.line) catch { view.breakpoint_store_failed = true; };
+        slot.status = .starting;
     }
 
     pub fn stop(self: *Host, app: *Workbench) void {
-        self.release(app);
-        app.shell.debugger.request = null;
-        app.shell.debugger.source = null;
-        app.shell.debugger.deadline = null;
-        app.shell.debugger.status = .idle;
-        app.shell.debugger.trace.count = 0;
-        app.shell.debugger.inspection = .{};
-        app.shell.debugger.stopping = false;
-        app.shell.debugger.setup = false;
-        app.shell.debugger.breakpoint_store_failed = false;
-        if (app.shell.debugger.line) |*line| line.setText("") catch {};
-        self.line_key = null;
-        self.line_persisted = false;
+        const view = &app.shell.debugger;
+        view.approval = null;
+        view.build_output = null;
+        view.sessions = @splat(.{});
+        view.selected = null;
+        view.select = null;
+        view.request = null;
+        view.source = null;
+        view.deadline = null;
+        view.status = .idle;
+        view.trace.count = 0;
+        view.inspection = .{};
+        view.stopping = false;
+        view.setup = false;
+        view.picker = false;
+        view.take_terminal = false;
+        view.breakpoint_store_failed = false;
+        if (view.target) |*target| target.setText("") catch {};
+        if (view.line) |*line| line.setText("") catch {};
+        for (self.slots) |entry| if (entry) |slot| slot.destroy(app.allocator);
+        self.* = .{};
     }
 
-    fn release(self: *Host, app: *Workbench) void {
-        app.shell.debugger.approval = null;
-        app.shell.debugger.inspection.clearStopped();
-        if (self.session) |*session| session.join();
-        self.session = null;
-        if (self.preparation) |p| {
-            p.thread.join();
-            p.arena.deinit();
-            app.allocator.destroy(p);
-        }
-        self.preparation = null;
+    fn selected(self: *const Host) ?*Slot {
+        return if (self.active) |at| self.slots[at] else null;
+    }
+
+    fn hasPending(self: *const Host) bool {
+        for (self.slots) |entry| if (entry) |slot| if (slot.pending()) return true;
+        return false;
+    }
+
+    fn available(self: *const Host) ?usize {
+        for (self.slots, 0..) |entry, at| if (entry == null) return at;
+        // Reuse a finished slot, never evict a running or reviewing session.
+        for (self.slots, 0..) |entry, at| if (entry.?.session == null and !entry.?.pending() and self.active != at) return at;
+        return if (self.selected()) |s| (if (s.session == null and !s.pending()) self.active else null) else null;
     }
 
     fn restoreLine(self: *Host, app: *Workbench, source: ?[]const u8) void {
@@ -191,41 +328,47 @@ pub const Host = struct {
         }
     }
 
-    fn prepare(self: *Host, app: *Workbench) !void {
+    fn prepare(self: *Host, app: *Workbench, rerun: bool) !void {
         const runtime = app.language.runtime orelse return error.Restricted;
-        if (!trust.validateExecutionRoot(app)) return error.Restricted;
+        if (self.hasPending() or !trust.validateExecutionRoot(app)) return error.Restricted;
         const root = trust.executionRoot(app) orelse return error.Restricted;
         const source = sourcePath(app) orelse return error.InvalidInput;
-        if (!adapterAllowed(app, source)) return error.InvalidInput;
         const view = &app.shell.debugger;
-        const target = if (view.target) |*field| field.text() else return error.InvalidInput;
-        const line_text = if (view.line) |*field| field.text() else return error.InvalidInput;
-        for (line_text) |ch| if (!std.ascii.isDigit(ch)) return error.InvalidInput;
-        const line = std.fmt.parseInt(u31, line_text, 10) catch return error.InvalidInput;
-        if (line == 0 or !targetPath(target) or privacy.private(app.config.general, target)) return error.InvalidInput;
-        const p = try app.allocator.create(Preparation);
-        errdefer app.allocator.destroy(p);
-        p.* = .{
-            .arena = .init(app.allocator),
-            .gpa = app.allocator,
-            .io = app.io,
-            .waker = app.window.waker(),
-            .inode = app.workspace_trust.inode,
-            .root = undefined,
-            .source = undefined,
-            .target = undefined,
-            .line = line,
-            .granularity = app.config.editor.choice(E.debugger.SteppingGranularity, .debugger_stepping_granularity, null),
-            .tcp_timeout = if (view.tcp) @intFromFloat(app.config.editor.number(.debugger_timeout, null)) else null,
+        const previous = if (rerun) self.selected() orelse return error.InvalidInput else null;
+        if (previous) |slot| if (slot.session != null or !currentSource(app, slot)) return error.Restricted;
+        const at = if (rerun) self.active.? else self.available() orelse return error.Restricted;
+        const adapter = if (previous) |s| s.prep.adapter else view.adapter;
+        if (!adapterAllowed(app, source, adapter)) return error.AdapterDisabled;
+        const target = if (previous) |s| s.prep.target else if (view.target) |*field| field.text() else return error.InvalidInput;
+        const line = if (previous) |s| s.prep.line else blk: {
+            const text = if (view.line) |*field| field.text() else return error.InvalidInput;
+            for (text) |ch| if (!std.ascii.isDigit(ch)) return error.InvalidInput;
+            break :blk std.fmt.parseInt(u31, text, 10) catch return error.InvalidInput;
         };
-        errdefer p.arena.deinit();
-        const a = p.arena.allocator();
-        p.root = try a.dupe(u8, root);
-        p.source = try a.dupe(u8, source);
-        p.target = try a.dupe(u8, target);
-        p.thread = try std.Thread.spawn(.{}, Preparation.run, .{ p, runtime });
-        self.preparation = p;
-        view.status = .preparing;
+        if (line == 0 or !targetPath(target) or privacy.private(app.config.general, target)) return error.InvalidInput;
+        const slot = try app.allocator.create(Slot);
+        errdefer app.allocator.destroy(slot);
+        slot.* = .{
+            .prep = .{
+                .arena = .init(app.allocator), .gpa = app.allocator, .io = app.io,
+                .waker = app.window.waker(), .inode = app.workspace_trust.inode,
+                .root = undefined, .source = undefined, .target = undefined, .line = line,
+                .adapter = adapter,
+                .granularity = app.config.editor.choice(E.debugger.SteppingGranularity, .debugger_stepping_granularity, null),
+                .tcp_timeout = if (adapter == .llvm and (if (previous) |s| s.prep.tcp_timeout != null else view.tcp)) @intFromFloat(app.config.editor.number(.debugger_timeout, null)) else null,
+            },
+            .title = undefined, .kind = if (previous) |s| s.kind else view.build,
+        };
+        errdefer slot.prep.arena.deinit();
+        const a = slot.prep.arena.allocator();
+        slot.prep.root = try a.dupe(u8, root);
+        slot.prep.source = try a.dupe(u8, source);
+        slot.prep.target = try a.dupe(u8, target);
+        slot.title = try a.print("{s} ({s})", .{ std.Io.Dir.path.basename(target), adapter.label() });
+        try slot.start(runtime);
+        if (self.slots[at]) |old| old.destroy(app.allocator);
+        self.slots[at] = slot;
+        self.active = at;
     }
 };
 
@@ -236,10 +379,22 @@ fn sourcePath(app: *const Workbench) ?[]const u8 {
     return path;
 }
 
-fn adapterAllowed(app: *const Workbench, path: []const u8) bool {
+fn valid(app: *const Workbench, slot: *const Slot) bool {
+    const p = &slot.prep;
+    const root = trust.executionRoot(app) orelse return false;
+    return app.language.runtime != null and app.workspace_trust.inode == p.inode and std.mem.eql(u8, root, p.root) and
+        adapterAllowed(app, p.source, p.adapter) and !privacy.private(app.config.general, p.source) and !privacy.private(app.config.general, p.target);
+}
+
+fn currentSource(app: *const Workbench, slot: *const Slot) bool {
+    return valid(app, slot) and std.mem.eql(u8, sourcePath(app) orelse return false, slot.prep.source);
+}
+
+fn adapterAllowed(app: *const Workbench, path: []const u8, adapter: View.Adapter) bool {
     const language = app.config.matchLanguage(path) orelse return false;
     const value = app.config.editor.get(.debuggers, language.definition.name) orelse return true;
-    for (value.names) |name| if (std.mem.eql(u8, name, adapter_command)) return true;
+    const command = if (adapter == .llvm) "lldb-dap" else "codelldb";
+    for (value.names) |name| if (std.ascii.eqlIgnoreCase(name, command) or std.ascii.eqlIgnoreCase(name, adapter.label())) return true;
     return false;
 }
 
@@ -251,6 +406,8 @@ fn targetPath(path: []const u8) bool {
 pub fn failureForSession(err: anyerror) View.Status {
     return switch (err) {
         error.Restricted => .restricted,
+        error.AdapterDisabled => .disabled,
+        error.CodeLldbNotFound => .adapter_missing,
         error.InvalidInput => .invalid,
         error.FileNotFound => .missing,
         error.ExecutableChanged, error.WorkspaceChanged => .changed,

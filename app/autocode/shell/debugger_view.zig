@@ -5,7 +5,7 @@ const tr = @import("settings_content.zig").localized;
 
 pub const State = struct {
     open: bool = false,
-    request: ?enum { prepare, approve, deny, continue_target, next, step_in, step_out, stop } = null,
+    request: ?enum { prepare, approve, deny, pause, continue_target, next, step_in, step_out, stop, docs, rerun } = null,
     status: Status = .idle,
     target: ?ui.EditBuffer = null,
     line: ?ui.EditBuffer = null,
@@ -15,6 +15,21 @@ pub const State = struct {
     eligible: bool = false,
     deadline: ?u64 = null,
     tcp: bool = false,
+    adapter: Adapter = .llvm,
+    build: Build = .none,
+    review_build: bool = false,
+    build_output: ?*const Inspection.Snapshot = null,
+    build_in_terminal: bool = false,
+    show_build: bool = true,
+    icons: ?*ui.SvgCache = null,
+    sessions: [max_sessions]Session = @splat(.{}),
+    selected: ?usize = null,
+    select: ?usize = null,
+    can_rerun: bool = false,
+    can_create: bool = true,
+    picker: bool = false,
+    picker_anchor: ui.Id = 0,
+    edit_setup: bool = false,
     supports_granularity: bool = false,
     trace: @import("debugger_trace_view.zig").State = .{},
     breakpoint_store_failed: bool = false,
@@ -22,13 +37,28 @@ pub const State = struct {
     hide_payloads: bool = false,
     stopping: bool = false,
     setup: bool = false,
+    take_terminal: bool = false,
     upper: enum { frames, breakpoints } = .frames,
     lower: enum { console, variables } = .console,
     expanded: bool = false,
     split: f32 = 0.5,
 
     pub const Inspection = @import("autocode_debugger_trace").inspection;
-    const Action = enum { none, settings, terminal };
+    const Action = enum { none, terminal, reveal_terminal };
+    pub const Adapter = enum {
+        llvm,
+        codelldb,
+
+        pub fn label(self: Adapter) []const u8 {
+            return if (self == .llvm) "LLDB DAP" else "CodeLLDB";
+        }
+    };
+    pub const Build = enum { none, zig, cargo };
+    pub const max_sessions = 4;
+    pub const Session = struct {
+        title: ?[]const u8 = null,
+        status: Status = .idle,
+    };
 
     pub const Status = enum {
         idle,
@@ -38,6 +68,10 @@ pub const State = struct {
         invalid,
         preparing,
         approval,
+        building,
+        build_failed,
+        build_missing,
+        adapter_missing,
         denied,
         missing,
         changed,
@@ -52,18 +86,23 @@ pub const State = struct {
         timed_out,
         tcp_timed_out,
         failed,
+        docs_failed,
 
         fn label(self: Status, l: Locale) []const u8 {
             return switch (self) {
-                .idle => tr(l, "LLDB DAP · Native executable with debug symbols", "LLDB DAP · 带调试符号的本机程序"),
+                .idle => tr(l, "Select a native executable with debug symbols.", "请选择带调试符号的本机程序。"),
                 .restricted => tr(l, "Open and trust a local workspace to debug.", "请打开并信任本地工作区后再调试。"),
                 .no_source => tr(l, "Select a saved source file in a registered language.", "请选择已保存的已注册语言源文件。"),
-                .disabled => tr(l, "LLDB DAP is not selected in Debuggers for this language.", "此语言的「调试器」设置未选择 LLDB DAP。"),
+                .disabled => tr(l, "This adapter is not selected in Debuggers for the language.", "此语言的「调试器」设置未选择该适配器。"),
                 .invalid => tr(l, "Enter a workspace-relative .exe and a valid source line.", "请输入工作区相对路径的 .exe 文件以及有效的源代码行号。"),
                 .preparing => tr(l, "Checking the adapter and executable…", "正在检查调试适配器和可执行文件…"),
                 .approval => tr(l, "Approve these exact executables for one run as the current user. This is not a sandbox.", "允许以下指定程序以当前用户身份运行一次。此功能不提供沙箱。"),
-                .denied => tr(l, "Launch denied. Nothing was started.", "已拒绝启动。未运行任何程序。"),
-                .missing => tr(l, "Executable not found. Install LLVM lldb-dap on PATH and build the target first.", "未找到可执行文件。请先在 PATH 中安装 LLVM lldb-dap 并构建目标。"),
+                .building => tr(l, "Building debug target…", "正在构建调试目标…"),
+                .build_failed => tr(l, "Error: Build failed", "错误：构建失败"),
+                .build_missing => tr(l, "Build tool not found outside this workspace.", "未在工作区外找到构建工具。"),
+                .adapter_missing => tr(l, "CodeLLDB not found. Install CodeLLDB and put codelldb.exe on PATH.", "未找到 CodeLLDB。请安装 CodeLLDB 并将 codelldb.exe 加入 PATH。"),
+                .denied => tr(l, "Approval denied. The reviewed command was not started.", "已拒绝授权。未运行所审核的命令。"),
+                .missing => tr(l, "Executable not found. Check the adapter and build the target first.", "未找到可执行文件。请检查调试适配器并先构建目标。"),
                 .changed => tr(l, "Workspace or executable changed. Review a new launch before continuing.", "工作区或可执行文件已更改。请重新审核启动。"),
                 .incompatible => tr(l, "The adapter does not support this LLDB DAP profile.", "此适配器不支持当前 LLDB DAP 配置。"),
                 .unverified => tr(l, "LLDB could not verify the breakpoint. Check the source line and build with debug symbols.", "LLDB 无法验证断点。请检查行号，并使用调试符号构建。"),
@@ -76,6 +115,14 @@ pub const State = struct {
                 .timed_out => tr(l, "The adapter did not respond in time.", "调试适配器响应超时。"),
                 .tcp_timed_out => tr(l, "Could not connect to the local TCP adapter before the deadline.", "连接本地 TCP 调试适配器超时。"),
                 .failed => tr(l, "The debugger could not start or the session failed.", "调试器无法启动或调试会话失败。"),
+                .docs_failed => tr(l, "Could not open the debugger documentation.", "无法打开调试文档。"),
+            };
+        }
+
+        fn finished(self: Status) bool {
+            return switch (self) {
+                .denied, .missing, .adapter_missing, .build_missing, .build_failed, .changed, .incompatible, .unverified, .stopped, .ended, .timed_out, .tcp_timed_out, .failed => true,
+                else => false,
             };
         }
     };
@@ -100,24 +147,13 @@ pub const State = struct {
         const bar_h: f32 = 28;
         const compact = bottom and height < 150;
         const action = self.toolbar(c, l, bar_h, compact, terminal_open);
-        if (!compact) {
-            const session = strip(c, bar_h);
-            defer session.end();
-            const dot = ui.div(c).size(6, 6).shrink(0).rounded(3).bg(switch (self.status) {
-                .running => th.accent,
-                .breakpoint, .paused, .approval => th.focus,
-                else => th.muted,
-            });
-            dot.end();
-            const target = if (self.target) |*buffer| buffer.text() else "";
-            if (target.len == 0) ui.text(c, "LLDB DAP", .{}) else ui.textf(c, .{ .truncate = true }, "{s} (LLDB DAP)", .{target});
-        }
+        if (!compact) self.sessionBar(c, l, 24);
         ui.divider(c);
-        const footer = !compact and (bottom or height >= 192);
+        const footer = !compact and !terminal_open and (bottom or height >= 192);
         c.key("debugger-sections");
         const group = ui.div(c).wFull().h(0).grow(1).clip();
         if (bottom) _ = group.row();
-        const room = if (bottom) (c.rectOf(group.id()) orelse ui.Rect{ .w = c.size.w }).w else @max(0, height - 2 * bar_h - th.controls.stroke - if (footer) bar_h else 0);
+        const room = if (bottom) (c.rectOf(group.id()) orelse ui.Rect{ .w = c.size.w }).w else @max(0, height - bar_h - 24 - th.controls.stroke - if (footer) bar_h else 0);
         if (bottom) c.node(group.index).built_width = room;
         const grip: f32 = 4;
         const available = @max(0, room - grip);
@@ -150,27 +186,81 @@ pub const State = struct {
     fn toolbar(self: *State, c: *ui.Context, l: Locale, height: f32, compact: bool, terminal_open: bool) Action {
         const bar = strip(c, height);
         defer bar.end();
-        const paused = (self.status == .breakpoint or self.status == .paused) and !self.stopping;
-        const configure = !self.busy() and self.approval == null and !self.setup;
-        const size: f32 = 23;
-        const resume_name = if (paused) tr(l, "Continue", "继续") else tr(l, "Review launch", "审核启动");
-        if (ui.iconButton(c, "debugger-resume", resume_name, .chevron_right, .{ .size = size, .disabled = !paused and (!configure or !self.eligible) }).clicked) {
-            if (paused) self.request = .continue_target else self.setup = true;
+        const paused = (self.status == .breakpoint or self.status == .paused) and !self.stopping and !self.setup and self.approval == null;
+        const running = self.status == .running and !self.stopping and !self.setup and self.approval == null;
+        const configure = self.can_create and self.approval == null and !self.setup;
+        if (running) {
+            if (tool(self, c, "debugger-pause", tr(l, "Pause", "暂停"), .minus, "debug_pause", false).clicked) self.request = .pause;
+        } else if (tool(self, c, "debugger-resume", tr(l, "Continue", "继续"), .chevron_right, "debug_continue", !paused).clicked) self.request = .continue_target;
+        if (tool(self, c, "step-over", tr(l, "Step Over", "单步跳过"), .undo, "debug_step_over", !paused).clicked) self.request = .next;
+        if (tool(self, c, "step-into", tr(l, "Step Into", "单步进入"), .arrow_down, "debug_step_into", !paused).clicked) self.request = .step_in;
+        if (tool(self, c, "step-out", tr(l, "Step Out", "单步跳出"), .arrow_up, "debug_step_out", !paused).clicked) self.request = .step_out;
+        separator(c);
+        if (tool(self, c, "debugger-restart", tr(l, "Review restart", "审核重新启动"), .refresh, "rotate_ccw", !self.can_rerun).clicked) self.request = .rerun;
+        if (tool(self, c, "debugger-stop", tr(l, "Stop", "停止"), .close, "power", !self.busy() or self.stopping).clicked) self.request = .stop;
+        separator(c);
+        {
+            const history = ui.div(c).row().itemsCenter().shrink(0).rounded(4).border(c.theme.border, c.theme.controls.stroke);
+            defer history.end();
+            if (tool(self, c, "debugger-rerun", tr(l, "Review last session", "审核上次会话"), .undo, "history_rerun", !self.can_rerun).clicked) self.request = .rerun;
+            separator(c);
+            const picker = tool(self, c, "debugger-history", tr(l, "Debug session history", "调试会话历史"), .chevron_down, "chevron_down", self.selected == null);
+            if (picker.clicked) self.openPicker(picker.id);
         }
-        if (ui.iconButton(c, "step-over", tr(l, "Step Over", "单步跳过"), .undo, .{ .size = size, .disabled = !paused }).clicked) self.request = .next;
-        if (ui.iconButton(c, "step-into", tr(l, "Step Into", "单步进入"), .arrow_down, .{ .size = size, .disabled = !paused }).clicked) self.request = .step_in;
-        if (ui.iconButton(c, "step-out", tr(l, "Step Out", "单步跳出"), .arrow_up, .{ .size = size, .disabled = !paused }).clicked) self.request = .step_out;
-        if (ui.iconButton(c, "debugger-stop", tr(l, "Stop", "停止"), .close, .{ .size = size, .disabled = !self.busy() or self.stopping }).clicked) self.request = .stop;
         ui.spacer(c);
-        if (ui.iconButton(c, "debugger-setup", tr(l, "New Debug Session", "新建调试会话"), .plus, .{ .size = size, .disabled = !configure }).clicked) self.setup = true;
-        if (ui.iconButton(c, "debugger-settings", tr(l, "Debugger Settings", "调试器设置"), .gear, .{ .size = size }).clicked) return .settings;
-        if (self.trace.enabled and ui.iconButton(c, "debugger-dap", tr(l, "DAP Communications", "DAP 通信"), .file, .{ .size = size, .selected = self.trace.open }).clicked) {
+        if (tool(self, c, "debugger-setup", tr(l, "New Debug Session", "新建调试会话"), .plus, "plus", !configure).clicked) {
+            self.edit_setup = false;
+            self.setup = true;
+        }
+        if (tool(self, c, "debugger-config", tr(l, "Edit launch configuration", "编辑启动配置"), .gear, "code", !configure).clicked) {
+            self.edit_setup = true;
+            self.setup = true;
+        }
+        if (tool(self, c, "debugger-docs", tr(l, "Debugger documentation", "调试文档"), .file, "circle_help", false).clicked) self.request = .docs;
+        if (tool(self, c, "debugger-dap", tr(l, "DAP Communications", "DAP 通信"), .file, "notepad", !self.trace.enabled).clicked) {
             self.lower = .console;
             self.trace.open = !self.trace.open;
             self.expanded = false;
         }
-        if (compact and ui.iconButton(c, "debugger-terminal", tr(l, "Terminal", "终端"), .terminal, .{ .size = size, .selected = terminal_open }).clicked) return .terminal;
+        if (compact and ui.iconButton(c, "debugger-terminal", tr(l, "Terminal", "终端"), .terminal, .{ .size = 23, .selected = terminal_open }).clicked) return .terminal;
+        if (self.take_terminal) {
+            self.take_terminal = false;
+            return .reveal_terminal;
+        }
         return .none;
+    }
+
+    fn sessionBar(self: *State, c: *ui.Context, l: Locale, height: f32) void {
+        const row = strip(c, height);
+        defer row.end();
+        ui.spacer(c);
+        const session = if (self.selected) |at| self.sessions[at] else Session{};
+        const status = if (self.selected != null) session.status else self.status;
+        const name = if (!self.hide_payloads) session.title orelse self.adapter.label() else tr(l, "Debug session", "调试会话");
+        c.key("debugger-session");
+        const chip = ui.div(c).row().itemsCenter().h(21).gap(5).px(5).shrink(1).rounded(4).clip().bg(c.theme.background);
+        defer chip.end();
+        const it = chip.interact(.{ .name = tr(l, "Switch debug session", "切换调试会话"), .focusable = self.selected != null });
+        c.node(chip.index).semantic = .{ .button = .{ .disabled = self.selected == null } };
+        if (it.focused) _ = chip.border(c.theme.focus, c.theme.controls.focus_width);
+        if (it.clicked and self.selected != null) self.openPicker(it.id);
+        const dot = ui.div(c).size(6, 6).shrink(0).rounded(3).bg(switch (status) {
+            .running => c.theme.accent,
+            .breakpoint, .paused, .approval, .building => c.theme.focus,
+            .build_failed, .failed, .unverified, .incompatible, .adapter_missing => .hex(0xf38ba8),
+            else => c.theme.muted,
+        });
+        dot.end();
+        const label = ui.div(c).justifyCenter().shrink(1).clip();
+        ui.text(c, c.alloc().dupe(u8, name) catch @panic("debug session label"), .{ .size = c.theme.font_size * 0.88, .truncate = true, .color = if (status.finished()) c.theme.muted else c.theme.text });
+        if (status.finished()) ui.div(c).absolute(0, 8).size(c.text.width(name, c.theme.textStyle(.{ .size = c.theme.font_size * 0.88 })), 1).bg(c.theme.muted).end();
+        label.end();
+        if (self.selected != null) ui.iconColor(c, .chevrons, null, c.theme.muted);
+    }
+
+    fn openPicker(self: *State, anchor: ui.Id) void {
+        self.picker_anchor = anchor;
+        self.picker = !self.picker;
     }
 
     fn drawUpper(self: *State, c: *ui.Context, l: Locale, height: f32) void {
@@ -191,9 +281,13 @@ pub const State = struct {
                 if (line.len != 0) ui.textf(c, .{ .truncate = true }, "{s}:{s}", .{ source, line }) else muted(c, tr(l, "No breakpoint set for this file.", "当前文件未设置断点。"));
             } else muted(c, tr(l, "Select a saved source file to set a breakpoint.", "选择已保存的源文件以设置断点。"));
             if (self.breakpoint_store_failed) muted(c, tr(l, "Could not read or save the breakpoint.", "无法读取或保存断点。"));
-            if (!self.busy() and self.approval == null and ui.button(c, tr(l, "Configure breakpoint…", "配置断点…"), .{ .truncate = true }).clicked) self.setup = true;
+            if (self.can_create and self.approval == null and ui.button(c, tr(l, "Configure breakpoint…", "配置断点…"), .{ .truncate = true }).clicked) {
+                self.edit_setup = true;
+                self.setup = true;
+            }
             return;
         }
+        if (self.status.finished() and self.inspection.frame_count == 0) return;
         if (self.hide_payloads and self.inspection.thread != null) return muted(c, tr(l, "Debug details hidden by privacy settings.", "隐私设置已隐藏调试详情。"));
         if (self.inspection.thread) |thread| ui.textf(c, .{ .color = c.theme.muted, .truncate = true }, "{s} {d}", .{ tr(l, "Thread", "线程"), thread });
         if (self.inspection.frame_count == 0) return muted(c, switch (self.inspection.stack) {
@@ -235,17 +329,38 @@ pub const State = struct {
         }
         ui.text(c, if (self.stopping) tr(l, "Stopping…", "正在停止…") else self.status.label(l), .{ .wrap = true });
         if ((self.status == .paused or self.status == .breakpoint) and !self.supports_granularity) muted(c, tr(l, "Stepping uses the adapter’s default granularity.", "单步执行使用适配器的默认粒度。"));
+        if (!self.build_in_terminal) if (self.build_output) |output| self.drawBuildOutput(c, l, output);
         if (self.hide_payloads and self.inspection.console_count != 0) muted(c, tr(l, "Output hidden by privacy settings.", "隐私设置已隐藏调试输出。"));
         if (!self.hide_payloads) for (self.inspection.console[0..self.inspection.console_count]) |*line|
             ui.text(c, line.text(), .{ .mono = true, .wrap = true });
         self.trace.drawEntries(c, l);
     }
 
+    pub fn drawBuildOutput(self: *const State, c: *ui.Context, l: Locale, output: *const Inspection.Snapshot) void {
+        if (self.hide_payloads) return muted(c, tr(l, "Build output hidden by privacy settings.", "隐私设置已隐藏构建输出。"));
+        for (output.console[0..output.console_count]) |*line|
+            ui.text(c, c.alloc().dupe(u8, line.text()) catch @panic("build output"), .{ .mono = true, .wrap = true });
+    }
+
     pub fn drawDialogs(self: *State, c: *ui.Context, l: Locale) void {
-        if (!self.open) self.setup = false;
-        if (ui.dialog(c, "debugger-setup-dialog", &self.setup, .{ .w = 460, .h = 335 })) |form| {
+        if (!self.open or self.approval != null) self.setup = false;
+        if (!self.open or self.approval != null or self.setup) self.picker = false;
+        if (ui.menuAboveEnd(c, "debugger-session-picker", &self.picker, self.picker_anchor, .{ .w = 300, .h = 24 + 38 * @as(f32, @floatFromInt(max_sessions)) })) |menu| {
+            defer menu.end();
+            menu.setName(tr(l, "Debug sessions", "调试会话"));
+            for (self.sessions, 0..) |session, at| {
+                const title = session.title orelse continue;
+                const label = c.alloc().print("{d} · {s}", .{ at + 1, if (self.hide_payloads) session.status.label(l) else title }) catch @panic("debug session title");
+                c.keyInt(at);
+                if (ui.button(c, label, .{ .selected = self.selected == at, .truncate = true }).clicked) {
+                    self.select = at;
+                    menu.dismiss();
+                }
+            }
+        }
+        if (ui.dialog(c, "debugger-setup-dialog", &self.setup, .{ .w = 460, .h = 440 })) |form| {
             defer form.end();
-            form.setName(tr(l, "New Debug Session", "新建调试会话"));
+            form.setName(if (self.edit_setup) tr(l, "Edit launch configuration", "编辑启动配置") else tr(l, "New Debug Session", "新建调试会话"));
             const fields = ui.div(c).wFull().h(0).grow(1).gap(c.theme.controls.gap).scrollY();
             self.drawFields(c, l);
             fields.end();
@@ -261,14 +376,14 @@ pub const State = struct {
         const was_reviewing = reviewing;
         if (ui.dialog(c, "debugger-approval-dialog", &reviewing, .{ .w = 640, .h = 440 })) |form| {
             defer form.end();
-            form.setName(tr(l, "Review debug launch", "审核调试启动"));
-            ui.text(c, Status.approval.label(l), .{ .wrap = true });
+            form.setName(if (self.review_build) tr(l, "Review prelaunch build", "审核启动前构建") else tr(l, "Review debug launch", "审核调试启动"));
+            ui.text(c, if (self.review_build) tr(l, "Allow this build once as the current user? The project’s build scripts and dependencies may execute code. This is not a sandbox.", "允许以当前用户身份构建一次？项目的构建脚本和依赖项可能执行代码。此功能不提供沙箱。") else Status.approval.label(l), .{ .wrap = true });
             const details = ui.div(c).wFull().h(0).grow(1).scrollY();
             ui.text(c, c.alloc().dupe(u8, self.approval.?) catch @panic("Debugger approval"), .{ .wrap = true });
             details.end();
             const buttons = ui.div(c).row().wFull().gap(c.theme.controls.gap).scrollX();
             if (ui.button(c, tr(l, "Deny", "拒绝"), .{ .key = "deny" }).clicked) self.request = .deny;
-            if (ui.button(c, tr(l, "Allow and launch once", "允许并启动一次"), .{ .key = "approve" }).clicked) self.request = .approve;
+            if (ui.button(c, if (self.review_build) tr(l, "Allow and build once", "允许并构建一次") else tr(l, "Allow and launch once", "允许并启动一次"), .{ .key = "approve" }).clicked) self.request = .approve;
             buttons.end();
             if (self.request != null) form.dismiss() else if (c.focus == 0) c.setFocus(c.preferredFocusWithin(buttons.id()) orelse 0);
         }
@@ -295,21 +410,46 @@ pub const State = struct {
         _ = ui.textField(c, target, &self.target.?, .{ .key = "target", .placeholder = "app.exe" });
         ui.text(c, line, .{ .wrap = true });
         _ = ui.textField(c, line, &self.line.?, .{ .key = "line" });
-        const transport = if (self.tcp) tr(l, "Transport: Local TCP", "传输方式：本地 TCP") else tr(l, "Transport: Standard I/O", "传输方式：标准输入输出");
-        if (ui.button(c, transport, .{ .key = "debugger-transport", .disabled = !self.eligible, .truncate = true }).clicked) self.tcp = !self.tcp;
+        if (ui.button(c, self.adapter.label(), .{ .key = "debugger-adapter", .accessible_name = tr(l, "Choose debug adapter", "选择调试适配器") }).clicked) self.adapter = if (self.adapter == .llvm) .codelldb else .llvm;
+        const build_label = switch (self.build) {
+            .none => tr(l, "Prelaunch build: None", "启动前构建：无"),
+            .zig => "zig build",
+            .cargo => "cargo build",
+        };
+        if (ui.button(c, build_label, .{ .key = "debugger-build", .accessible_name = tr(l, "Choose prelaunch build", "选择启动前构建") }).clicked) self.build = switch (self.build) {
+            .none => .zig,
+            .zig => .cargo,
+            .cargo => .none,
+        };
+        if (self.adapter == .llvm) {
+            const transport = if (self.tcp) tr(l, "Transport: Local TCP", "传输方式：本地 TCP") else tr(l, "Transport: Standard I/O", "传输方式：标准输入输出");
+            if (ui.button(c, transport, .{ .key = "debugger-transport", .disabled = !self.eligible, .truncate = true }).clicked) self.tcp = !self.tcp;
+        }
     }
 
     fn busy(self: *const State) bool {
         return switch (self.status) {
-            .preparing, .starting, .running, .breakpoint, .paused => true,
+            .preparing, .building, .starting, .running, .breakpoint, .paused => true,
             else => false,
         };
     }
 };
 
+fn tool(self: *State, c: *ui.Context, key: []const u8, name: []const u8, fallback: ui.Icon, comptime glyph: []const u8, disabled: bool) ui.IconButtonResponse {
+    const button = ui.iconButton(c, key, name, fallback, .{
+        .size = 22, .icon_size = 15, .disabled = disabled,
+        .svg = if (self.icons) |cache| .{ .cache = cache, .source = @embedFile("activity_icons/" ++ glyph ++ ".svg") } else null,
+    });
+    if (!disabled and !self.picker and !self.setup and self.approval == null) ui.tooltip(c, button.id, name);
+    return button;
+}
+
+fn separator(c: *ui.Context) void {
+    ui.div(c).size(c.theme.controls.stroke, 15).shrink(0).bg(c.theme.border).end();
+}
 fn strip(c: *ui.Context, height: f32) ui.Div {
     const th = c.theme;
-    return ui.div(c).row().wFull().h(height).shrink(0).px(4).gap(2).itemsCenter().scrollX().bg(th.title_background orelse th.surface);
+    return ui.div(c).row().wFull().h(height).shrink(0).px(4).gap(1).itemsCenter().scrollX().bg(th.title_background orelse th.surface);
 }
 
 fn section(c: *ui.Context) ui.Div {
@@ -320,61 +460,7 @@ fn muted(c: *ui.Context, text: []const u8) void {
     ui.text(c, text, .{ .wrap = true, .color = c.theme.muted });
 }
 
-test "debugger deadline schedules a frame with no visible panel" {
-    const t = @import("std").testing;
-    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 300, .h = 200 } });
-    defer tester.deinit();
-    const state: State = .{ .deadline = 120 };
-    tester.ctx.time_ms = 100;
-    state.schedule(&tester.ctx);
-    try t.expectEqual(@as(?u32, 20), tester.ctx.frame_after_ms);
-    tester.ctx.time_ms = 121;
-    state.schedule(&tester.ctx);
-    try t.expectEqual(@as(?u32, 1), tester.ctx.frame_after_ms);
+test {
+    _ = @import("debugger_view_test.zig");
 }
 
-test "debugger panel keeps launch review explicit and hides stale or private inspection" {
-    const t = @import("std").testing;
-    const Harness = struct {
-        state: State = .{ .open = true, .eligible = true },
-
-        fn draw(self: *@This(), c: *ui.Context) void {
-            _ = self.state.drawDock(c, .en, c.size.h, false, false);
-            self.state.drawDialogs(c, .en);
-        }
-    };
-    var scene: Harness = .{};
-    defer scene.state.deinit();
-    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 320, .h = 600 } });
-    defer tester.deinit();
-    const view = ui.View.init(&scene, Harness.draw);
-    tester.frame(view);
-    try tester.click("New Debug Session");
-    try t.expect(scene.state.request == null);
-    try tester.expectText("Target path relative to workspace");
-    tester.key(.escape, .{});
-    scene.state.approval = "Adapter and executable checksums";
-    scene.state.status = .approval;
-    tester.frame(view);
-    tester.key(.escape, .{});
-    try t.expect(scene.state.request == .deny);
-    scene.state.approval = null;
-    scene.state.request = null;
-    scene.state.status = .breakpoint;
-    scene.state.inspection.thread = 5;
-    scene.state.inspection.variables[0] = .{};
-    scene.state.inspection.variables[0].name.set("counter");
-    scene.state.inspection.variables[0].value.set("4");
-    scene.state.inspection.variable_count = 1;
-    tester.frame(view);
-    try tester.click("Variables");
-    try tester.expectText("counter = 4");
-    scene.state.hide_payloads = true;
-    tester.frame(view);
-    try t.expect(!tester.has("counter = 4"));
-    scene.state.hide_payloads = false;
-    scene.state.inspection.clearStopped();
-    scene.state.status = .running;
-    tester.frame(view);
-    try t.expect(!tester.has("counter = 4"));
-}

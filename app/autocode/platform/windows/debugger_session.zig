@@ -17,9 +17,11 @@ const E = @import("autocode_settings_contract").editor;
 const adapter_option = "--no-lldbinit";
 const operation_ms: u64 = 15_000;
 const disconnect_ms: u64 = 600;
+const Adapter = @import("autocode_shell").Debugger.Adapter;
 
 pub const Plan = struct {
     adapter: launch.Candidate,
+    adapter_profile: Adapter,
     target: launch.Candidate,
     source: []const u8,
     details: []const u8,
@@ -39,6 +41,7 @@ pub const Preparation = struct {
     target: []const u8,
     line: u31,
     granularity: E.debugger.SteppingGranularity,
+    adapter: Adapter = .llvm,
     tcp_timeout: ?u32,
     thread: std.Thread = undefined,
     done: std.atomic.Value(bool) = .init(false),
@@ -70,7 +73,11 @@ pub const Preparation = struct {
         if (self.line > 1 + std.mem.count(u8, src.bytes, "\n")) return error.InvalidInput;
         const source = try localJoin(a, root, self.source);
         const target_path = try localJoin(a, self.root, self.target);
-        const adapter = try launch.resolve(a, self.io, runtime.env, runtime.config, runtime.exe, "lldb-dap");
+        const adapter_name = if (self.adapter == .llvm) "lldb-dap" else "codelldb";
+        const adapter = launch.resolve(a, self.io, runtime.env, runtime.config, runtime.exe, adapter_name) catch |err| {
+            if (self.adapter == .codelldb and err == error.FileNotFound) return error.CodeLldbNotFound;
+            return err;
+        };
         const target = try launch.resolve(a, self.io, runtime.env, runtime.config, runtime.exe, target_path);
         if (!uri.within(self.root, target.path) or !w.eqlIgnoreCaseWtf8(target.path, target_path) or
             uri.within(self.root, adapter.path) or !std.unicode.utf8ValidateSlice(adapter.path) or
@@ -82,19 +89,19 @@ pub const Preparation = struct {
         // Older Windows LLDB releases open a console even for internalConsole.
         // Keep it from stealing focus while the adapter owns the debuggee.
         try env.put("LLDB_LAUNCH_INFERIORS_WITHOUT_CONSOLE", "true");
-        const port = if (self.tcp_timeout != null) blk: {
+        const port = if (self.adapter == .llvm and self.tcp_timeout != null) blk: {
             const network = try tcp.Runtime.init();
             defer network.deinit();
             break :blk try tcp.choosePort();
         } else null;
         var address_buffer: [40]u8 = undefined;
         const address = if (port) |number| try tcp.address(&address_buffer, number) else null;
-        const args = if (address) |value| try a.print("{s} --connection {s}", .{ adapter_option, value }) else adapter_option;
+        const args = if (address) |value| try a.print("{s} --connection {s}", .{ adapter_option, value }) else if (self.adapter == .llvm) adapter_option else "(none; CodeLLDB stdio)";
         const details = try a.print("Adapter: {s}\nArguments: {s}\nSHA-256: {s}\n\nTarget: {s}\nSHA-256: {s}\n\nWorking directory: {s}\nBreakpoint: {s}:{d}", .{
             adapter.path,                              args, std.fmt.bytesToHex(adapter.sha256, .lower), target.path,
             std.fmt.bytesToHex(target.sha256, .lower), root, source,                                     self.line,
         });
-        return .{ .adapter = adapter, .target = target, .source = source, .details = details, .env = env, .granularity = self.granularity, .port = port };
+        return .{ .adapter = adapter, .adapter_profile = self.adapter, .target = target, .source = source, .details = details, .env = env, .granularity = self.granularity, .port = port };
     }
 };
 
@@ -120,6 +127,7 @@ pub const Session = struct {
     canceled: bool = false,
     stopping: bool = false,
     paused_thread: ?u32 = null,
+    pause_requested: bool = false,
     queued_resume: ?struct { thread: u32, action: wire.Resume } = null,
     log: trace.Trace = .{},
     progress: Progress = .{ .status = .starting },
@@ -146,6 +154,13 @@ pub const Session = struct {
         const thread = self.paused_thread orelse return;
         self.queued_resume = .{ .thread = thread, .action = action };
         self.paused_thread = null;
+    }
+
+    pub fn pauseTarget(self: *Session) void {
+        self.mutex.lockUncancelable(self.p.io);
+        defer self.mutex.unlock(self.p.io);
+        if (!self.stopping and !self.canceled and self.progress.status == .running and !self.pause_requested)
+            self.pause_requested = true;
     }
 
     pub fn disconnect(self: *Session) void {
@@ -183,10 +198,12 @@ pub const Session = struct {
         defer self.mutex.unlock(p.io);
         if (self.canceled or self.stopping) return error.Canceled;
         var address_buffer: [40]u8 = undefined;
-        const argv: []const []const u8 = if (self.plan.port) |port|
-            &.{ self.plan.adapter.path, adapter_option, "--connection", try tcp.address(&address_buffer, port) }
+        const argv: []const []const u8 = if (self.plan.adapter_profile == .llvm and self.plan.port != null)
+            &.{ self.plan.adapter.path, adapter_option, "--connection", try tcp.address(&address_buffer, self.plan.port.?) }
+        else if (self.plan.adapter_profile == .llvm)
+            &.{ self.plan.adapter.path, adapter_option }
         else
-            &.{ self.plan.adapter.path, adapter_option };
+            &.{ self.plan.adapter.path };
         return proc.Child.spawn(p.gpa, .{
             .argv = argv,
             .env = &self.plan.env,
@@ -256,10 +273,12 @@ pub const Session = struct {
         const scratch = try p.gpa.alloc(u8, wire.max_body);
         defer p.gpa.free(scratch);
         var frames = proc.StdioReader.init(transport.reader, scratch);
-        try wire.initialize(p.gpa, transport.writer, p.io, &self.log);
+        try wire.initialize(p.gpa, transport.writer, p.io, &self.log, if (self.plan.adapter_profile == .llvm) "lldb-dap" else "codelldb");
         var startup: wire.Startup = .{};
         var next: u32 = wire.first_resume;
         var pending: ?wire.PendingResume = null;
+        var pause: ?wire.PendingPause = null;
+        var threads: ?wire.PendingThreads = null;
         var awaiting_stop = false;
         var stop_sent = false;
         var paused: ?struct { thread: u32, breakpoint: bool } = null;
@@ -272,6 +291,8 @@ pub const Session = struct {
             const cancel = self.canceled;
             const queued = self.queued_resume;
             self.queued_resume = null;
+            const pause_requested = self.pause_requested;
+            self.pause_requested = false;
             self.mutex.unlock(p.io);
             if (cancel) return .stopped;
             if (stop and !stop_sent) {
@@ -289,6 +310,13 @@ pub const Session = struct {
                 self.publish(.running, null, operation_ms);
                 const granularity = if (startup.supports_stepping_granularity) @tagName(self.plan.granularity) else null;
                 try request.sendRequest(p.gpa, transport.writer, p.io, &self.log, queued.?.thread, granularity);
+            }
+            if (!stop and pause_requested and paused == null and pause == null and pending == null and threads == null and !awaiting_stop and startup.configuration_ok and startup.launch_ok) {
+                if (next >= std.math.maxInt(i32)) return error.InvalidDapMessage;
+                threads = .{ .id = next };
+                next += 1;
+                self.publish(.running, null, operation_ms);
+                try threads.?.sendRequest(p.gpa, transport.writer, p.io, &self.log);
             }
             if (output_dirty and GetTickCount64() >= output_wake) {
                 output_dirty = false;
@@ -349,6 +377,17 @@ pub const Session = struct {
                 .configure => try wire.send(p.gpa, transport.writer, 4, "configurationDone", struct {}{}, p.io, &self.log),
                 .ready, .ignore => {},
             }
+            if (threads) |request| if (try request.thread(message)) |thread| {
+                threads = null;
+                if (next >= std.math.maxInt(i32)) return error.InvalidDapMessage;
+                pause = .{ .id = next };
+                next += 1;
+                try pause.?.sendRequest(p.gpa, transport.writer, p.io, &self.log, thread);
+            };
+            if (pause) |request| if (try request.accept(message)) {
+                pause = null;
+                awaiting_stop = paused == null;
+            };
             if (message == .response and message.response.id == 2) {
                 if (target_pin.*) |pin| pin.close(p.io);
                 target_pin.* = null;
@@ -359,6 +398,9 @@ pub const Session = struct {
             }
             if (message == .stopped) {
                 paused = .{ .thread = message.stopped.thread, .breakpoint = message.stopped.breakpoint };
+                // An independent breakpoint can win the race with a pause reply.
+                threads = null;
+                pause = null;
                 awaiting_stop = false;
             }
             const resumed = if (pending) |request| try request.accept(message) else false;

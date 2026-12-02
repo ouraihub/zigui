@@ -43,6 +43,7 @@ pub fn draw(s: *Shell, c: *ui.Context, rail_width: f32) ui.Id {
     if (prefs.flag(.debugger_button, null) and ui.iconButton(c, "debugger-panel", s.locale.text(.debugger_panel), .bolt, .{
         .size = side, .icon_size = icon_size, .selected = s.panelSelected(.debugger),
         .disabled = s.settingsOpen() or s.menu.open,
+        .svg = if (s.activity_icons) |cache| .{ .cache = cache, .source = @embedFile("activity_icons/activity_debug.svg") } else null,
     }).clicked) s.toggleSidebar(.debugger);
     if (s.conversation != null) {
         if (s.agent_chat_enabled) sidebarButton(s, c, .conversations, side, icon_size);

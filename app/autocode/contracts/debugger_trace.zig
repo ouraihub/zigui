@@ -20,6 +20,8 @@ pub const Name = enum {
     next,
     stepIn,
     stepOut,
+    pause,
+    threads,
     disconnect,
     initialized,
     stopped,

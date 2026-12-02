@@ -295,7 +295,7 @@ pub const Shell = struct {
             (s.active_tab == .keymap and s.keymap.editing) or
             s.settings_menu.open or (s.preferences.open and !s.preferences.detached) or s.navigation.open or
             s.title_worktrees.open or
-            (s.debugger.open and (s.debugger.setup or s.debugger.approval != null)) or
+            (s.debugger.open and (s.debugger.setup or s.debugger.picker or s.debugger.approval != null)) or
             s.document_nav.open or s.path_dialog_open or s.git_diff.open or s.git_history.open or s.git_actions.review or s.security.prompt.kind != null or
             s.git_remote.menu_open or s.git_remote.review != null or s.git_remote.prompt != null or
             (if (s.workspace.definition_results) |result| result.open and result.mode == .picker else false);

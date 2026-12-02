@@ -61,6 +61,7 @@ pub fn drawBody(s: *Shell, c: *ui.Context) ui.Id {
         s.terminal_frame_dock = dock;
         s.terminal_below_debugger = debugger_terminal;
     }
+    s.debugger.build_in_terminal = open and side == .debugger and dock != null and s.debugger.show_build;
     s.terminal_focus = 0;
 
     // Reserve space for the center and the invoked terminal before other side docks.
@@ -200,6 +201,24 @@ fn terminalPane(s: *Shell, c: *ui.Context, width: f32, height: f32) void {
     c.key("terminal-container");
     const pane = ui.div(c).w(width).h(height).shrink(0).clip();
     defer pane.end();
+    if (s.debugger.build_in_terminal) if (s.debugger.build_output) |output| {
+        const tr = @import("settings_content.zig").localized;
+        const bar = ui.div(c).row().wFull().h(30).px(c.theme.controls.inset).itemsCenter().bg(c.theme.title_background orelse c.theme.surface);
+        ui.text(c, tr(s.locale, "Terminal · Build", "终端 · 构建"), .{ .truncate = true });
+        ui.spacer(c);
+        if (ui.iconButton(c, "debugger-build-shell", s.locale.text(.terminal), .terminal, .{ .size = 23 }).clicked) {
+            s.debugger.show_build = false;
+            if (s.terminal.?.status == .idle) s.terminal.?.status = .starting;
+            s.terminal.?.focus_input = true;
+        }
+        if (ui.iconButton(c, "debugger-build-hide", s.locale.text(.close_terminal), .close, .{ .size = 23 }).clicked) s.toggleTerminal(c);
+        bar.end();
+        ui.divider(c);
+        const body = ui.div(c).wFull().h(0).grow(1).p(5).scrollYFollowEnd(false).clip().bg(c.theme.content_background orelse c.theme.background);
+        defer body.end();
+        s.debugger.drawBuildOutput(c, s.locale, output);
+        return;
+    };
     s.terminal.?.accessible_mode = s.general.accessible_mode;
     if (s.terminal.?.view(c, s.locale, height)) s.toggleTerminal(c);
     if (c.focusWithin(pane.id())) s.terminal_focus = c.focus;
@@ -285,9 +304,13 @@ fn sidePane(s: *Shell, c: *ui.Context, kind: Sidebar, dock: Dock, extent: f32, p
     }
     if (kind == .debugger) {
         _ = b.p(0).gap(0);
+        s.debugger.icons = s.activity_icons;
         switch (s.debugger.drawDock(c, s.locale, pane_height, dock == .bottom, s.terminalOpen())) {
             .none => {},
-            .settings => s.preferences.show(.debugger),
+            .reveal_terminal => if (s.terminal != null and !s.terminal_open) {
+                s.terminal_open = true;
+                c.changed = true;
+            },
             .terminal => s.toggleTerminal(c),
         }
         return b.id();
