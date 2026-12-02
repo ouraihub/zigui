@@ -24,6 +24,7 @@ pub const Conversation = @import("conversation.zig").Conversation;
 pub const TerminalPane = @import("terminal_pane.zig").TerminalPane;
 pub const Debugger = @import("debugger_view.zig").State;
 pub const GitRemote = @import("git_remote.zig").State;
+pub const GitAvatarSource = @import("git_history.zig").AvatarSource;
 /// A zero-based source position for a requested file preview.
 pub const PreviewPosition = document_nav.Position;
 pub const finderIncludesIgnored = nav.finderIncludesIgnored;
@@ -88,6 +89,7 @@ pub const Shell = struct {
     git_dock: @import("git_dock.zig").State = .{},
     git_remote: @import("git_remote.zig").State = .{},
     git_history: @import("git_history.zig").State = .{},
+    git_avatars: ?GitAvatarSource = null,
     git_history_data: ?@import("autocode_project_contract").GitHistory = null,
     git_history_list: @import("git_history_list.zig").State = .{},
     document_nav: document_nav.Panel = .{},
@@ -307,9 +309,9 @@ pub const Shell = struct {
             s.git_history.open = false;
             s.git_history_list.open = null;
         }
-        @import("git_commit_diff.zig").draw(&s.git_history_list, c, s.locale, &s.workspace.editor_settings);
+        @import("git_commit_diff.zig").draw(&s.git_history_list, c, s.locale, &s.workspace.editor_settings, s.git_avatars);
         s.git_remote.drawDialogs(c, s.locale, s.security.mode == .trusted or s.security.mode == .blanket);
-        s.git_history.draw(c, s.locale, &s.workspace.editor_settings, if (s.git_history_data) |*result| result else null, s.workspace.currentBlame(), null);
+        s.git_history.draw(c, s.locale, &s.workspace.editor_settings, if (s.git_history_data) |*result| result else null, s.workspace.currentBlame(), s.git_avatars);
         if (!s.preferences.detached or s.security.prompt.kind != .blanket)
             s.security.prompt.draw(c, s.locale);
         if ((menu_was_open or settings_were_open) and !s.menu.open and !s.settingsOpen() and

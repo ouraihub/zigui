@@ -299,6 +299,7 @@ pub fn addWorkbench(
             .{ .name = "autocode_i18n", .module = locale },
             .{ .name = "autocode_project", .module = project },
             .{ .name = "autocode_project_contract", .module = project_contract },
+            .{ .name = "zigui_net", .module = net },
             .{ .name = "autocode_settings_contract", .module = settings_contract },
             .{ .name = "autocode_shell", .module = shell },
             .{ .name = "autocode_settings", .module = settings },
@@ -320,6 +321,8 @@ pub fn addWorkbench(
     }) });
     exe.root_module.linkSystemLibrary("ws2_32", .{});
     exe.root_module.linkSystemLibrary("iphlpapi", .{});
+    exe.root_module.linkSystemLibrary("ole32", .{});
+    exe.root_module.linkSystemLibrary("shlwapi", .{});
     const icon_dir = "app/autocode/platform/windows/";
     exe.root_module.addWin32ResourceFile(.{
         .file = b.path(icon_dir ++ "autocode.rc"),
@@ -330,7 +333,7 @@ pub fn addWorkbench(
     b.step("test-autocode-integration", "Run desktop composition and adapter tests").dependOn(&location_test.step);
     panel_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{"file selection reuses a project"} })).step);
     debugger_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{ "Debugger settings", "debugger step", "debugger trace", "debugger breakpoints", "debugger TCP", "debug target", "reject reverse requests" } })).step);
-    git_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{"Git remote"} })).step);
+    git_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{ "Git remote", "Git avatar" } })).step);
     exe.subsystem = .windows;
     b.installArtifact(exe);
     b.installDirectory(.{

@@ -11,6 +11,7 @@ pub const State = struct {
     files_generation: Generation = .{},
     /// The commit whose changed files are in flight.
     files_request: ?[20]u8 = null,
+    avatars: @import("git_avatar_host.zig").State = .{},
 
     pub fn invalidate(self: *State, app: *Workbench) void {
         if (self.request != null) if (app.worker) |worker| worker.history.request(worker, null);
@@ -33,6 +34,7 @@ pub const State = struct {
 
     pub fn reset(self: *State, app: *Workbench) void {
         self.invalidate(app);
+        self.avatars.reset(app);
         app.shell.git_history_list = .{};
         app.shell.git_history.open = false;
         app.shell.git_dock = .{};

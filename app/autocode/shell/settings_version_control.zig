@@ -32,7 +32,7 @@ pub fn draw(page: *Page, c: *ui.Context, locale: Locale, pane: ui.Div, entry: na
         }
         for (field_ids) |id| {
             if (E.version_control.groupIndex(E.field(id)) != index) continue;
-            const integration_child = id == .git_enable_status or id == .git_enable_diff;
+            const integration_child = id == .git_enable_status or id == .git_enable_diff or id == .git_remote_avatars;
             const blame_child = id == .git_inline_blame_location;
             if ((integration_child and disabled) or (blame_child and !blame)) continue;
             var field = grid;

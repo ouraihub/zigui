@@ -11,11 +11,10 @@ const date = @import("git_history_date.zig");
 const Graph = @import("git_history_graph.zig").Graph;
 const inline_blame = @import("git_history_inline.zig");
 
-/// Optional, trusted local image provider. It must retain image pixels through presentation.
-/// No identity, address, picture, or request is manufactured from commit metadata.
+/// Optional image provider. Pixel storage must outlive presentation.
 pub const AvatarSource = struct {
     context: *anyopaque,
-    lookup: *const fn (*anyopaque, *const History.Commit) ?ui.Image,
+    lookup: *const fn (*anyopaque, Oid) ?ui.Image,
 };
 
 pub const State = struct {
@@ -60,7 +59,7 @@ pub const State = struct {
         const body_h = @max(0, height - row_h - 3 * m.gap);
         switch (self.view) {
             .branches => self.drawBranches(c, locale, prefs, history, row_h, body_h),
-            .graph => self.drawGraph(c, locale, prefs, history, width, row_h, body_h),
+            .graph => self.drawGraph(c, locale, prefs, history, avatars, width, row_h, body_h),
             .blame => self.drawBlame(c, locale, prefs, blame, avatars, row_h, body_h),
         }
     }
@@ -95,13 +94,14 @@ pub const State = struct {
         }
     }
 
-    fn drawGraph(self: *State, c: *ui.Context, locale: Locale, prefs: *const E.Settings, state: ?*const History, width: f32, row_h: f32, height: f32) void {
+    fn drawGraph(self: *State, c: *ui.Context, locale: Locale, prefs: *const E.Settings, state: ?*const History, avatars: ?AvatarSource, width: f32, row_h: f32, height: f32) void {
         const history = state orelse return note(c, tr(locale, "Reading local history…", "正在读取本地历史…"));
         var available = availableHeight(c, locale, history.status, row_h, height) orelse return;
         if (self.selected) |selected| {
             if (commitIndex(history.commits, selected)) |i| {
                 const commit = history.commits[i];
                 const details = historyRow(c, row_h);
+                if (avatars != null) drawAvatar(c, avatars, selected, @min(28, row_h));
                 ui.text(c, oidLabel(c, selected, false), .{ .mono = true, .truncate = true });
                 const parents = if (locale == .zh_cn) print(c, "父提交：{d}", .{commit.parents.len}) else print(c, "Parents: {d}", .{commit.parents.len});
                 flexText(c, parents, .{ .color = c.theme.muted });
@@ -164,13 +164,7 @@ pub const State = struct {
                 if (buttonRow(c, row, name, false)) self.revealCommit(c, item.oid);
                 blameLineNumber(c, line, row_h);
                 ui.text(c, oid, .{ .mono = true, .color = c.theme.muted });
-                if (prefs.flag(.git_blame_show_avatar, null)) {
-                    const image = if (avatar_source) |source| source.lookup(source.context, item) else null;
-                    const side = @min(20, row_h);
-                    if (image) |pixels| {
-                        ui.image(c, pixels, author, .{ .width = .{ .px = side }, .height = .{ .px = side }, .shrink = 0 }) catch {};
-                    } else authorIcon(c, side);
-                }
+                if (prefs.flag(.git_blame_show_avatar, null)) drawAvatar(c, avatar_source, item.oid, @min(20, row_h));
                 ui.text(c, author, .{ .truncate = true });
                 flexText(c, commitSummary(c, locale, item), .{ .color = c.theme.muted });
                 ui.text(c, date.label(c.alloc(), locale, item.timestamp, .default), .{ .color = c.theme.muted, .truncate = true });
@@ -189,6 +183,14 @@ pub const State = struct {
         c.changed = true;
     }
 };
+
+pub fn drawAvatar(c: *ui.Context, source: ?AvatarSource, oid: Oid, side: f32) void {
+    if (source) |provider| if (provider.lookup(provider.context, oid)) |pixels| {
+        ui.image(c, pixels, null, .{ .width = .{ .px = side }, .height = .{ .px = side }, .shrink = 0 }) catch {};
+        return;
+    };
+    authorIcon(c, side);
+}
 
 fn authorIcon(c: *ui.Context, side: f32) void {
     const radius = side / 2;
@@ -366,10 +368,10 @@ test "Git blame uses only supplied avatars and preserves unresolved lines" {
         with_avatar: bool = false,
         avatar_lookups: usize = 0,
 
-        fn avatar(context: *anyopaque, commit: *const History.Commit) ?ui.Image {
+        fn avatar(context: *anyopaque, oid: Oid) ?ui.Image {
             const self: *@This() = @ptrCast(@alignCast(context));
             self.avatar_lookups += 1;
-            return if (commit.oid[0] == 4) .{ .w = 1, .h = 1, .pixels = &.{0xff667788} } else null;
+            return if (oid[0] == 4) .{ .w = 1, .h = 1, .pixels = &.{0xff667788} } else null;
         }
 
         fn draw(self: *@This(), c: *ui.Context) void {

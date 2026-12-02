@@ -7,8 +7,9 @@ const project = @import("autocode_project_contract");
 const tr = @import("settings_content.zig").localized;
 const git_panel = @import("git_panel.zig");
 const List = @import("git_history_list.zig").State;
+const history = @import("git_history.zig");
 
-pub fn draw(list: *List, c: *ui.Context, locale: Locale, prefs: *const E.Settings) void {
+pub fn draw(list: *List, c: *ui.Context, locale: Locale, prefs: *const E.Settings, avatars: ?history.AvatarSource) void {
     const target = list.open orelse return;
     // While the expanded commit reloads, keep the request; close only if the commit collapsed.
     const files = list.loaded() orelse {
@@ -38,6 +39,7 @@ pub fn draw(list: *List, c: *ui.Context, locale: Locale, prefs: *const E.Setting
     {
         const header = ui.div(c).row().wFull().h(row_h).shrink(0).itemsCenter().gap(m.inset);
         defer header.end();
+        if (avatars != null) history.drawAvatar(c, avatars, files.commit, @min(28, row_h));
         const name = ui.div(c).w(0).grow(1).clip();
         ui.text(c, title, .{ .weight = .semibold, .truncate = true });
         name.end();
@@ -94,7 +96,7 @@ test "Git commit diff shows one file read-only and switches files in project vie
         prefs: E.Settings = .{},
 
         fn draw(self: *@This(), c: *ui.Context) void {
-            @import("git_commit_diff.zig").draw(&self.list, c, .en, &self.prefs);
+            @import("git_commit_diff.zig").draw(&self.list, c, .en, &self.prefs, null);
         }
     };
     const commit: project.GitOid = @splat(7);

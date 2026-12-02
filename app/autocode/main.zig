@@ -33,6 +33,7 @@ test {
     _ = @import("definition_position.zig");
     _ = @import("workspace_trust.zig");
     _ = @import("keymap_host_test.zig");
+    _ = @import("git_avatar_host.zig");
 }
 
 pub fn main(init: std.process.Init) !void {

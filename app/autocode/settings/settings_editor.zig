@@ -389,6 +389,7 @@ test "Version Control settings preserve nested keys and JSONC comments" {
         .{ .id = .git_disable_git, .value = .{ .flag = true } },
         .{ .id = .git_inline_blame_location, .value = .{ .choice = @backingInt(E.version_control.InlineBlameLocation.status_bar) } },
         .{ .id = .git_file_diff_show_full_file, .value = .{ .flag = false } },
+        .{ .id = .git_remote_avatars, .value = .{ .flag = true } },
     };
     for (changes) |change| source = try @import("theme_save.zig").patchEditor(a, source, change);
     try t.expect(std.mem.find(u8, source, "// keep") != null);

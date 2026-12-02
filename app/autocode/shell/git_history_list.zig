@@ -63,7 +63,7 @@ pub const State = struct {
 const Row = union(enum) { commit: *const History.Commit, file: usize, status: []const u8 };
 
 /// Draws the current HEAD's ancestry. Returns true when the selection changed.
-pub fn draw(state: *State, c: *ui.Context, locale: Locale, prefs: *const E.Settings, history: ?*const History, now: i64, height: f32) void {
+pub fn draw(state: *State, c: *ui.Context, locale: Locale, prefs: *const E.Settings, history: ?*const History, avatars: ?view.AvatarSource, now: i64, height: f32) void {
     const data = history orelse return note(c, tr(locale, "Reading local history…", "正在读取本地历史…"));
     const m = c.theme.controls;
     const line = c.text.lineHeight(.{ .size = c.theme.font_size });
@@ -98,7 +98,7 @@ pub fn draw(state: *State, c: *ui.Context, locale: Locale, prefs: *const E.Setti
     var i = first;
     while (i < rows.len and bottom < offset + area.height + commit_h) : (i += 1) {
         switch (rows[i]) {
-            .commit => |commit| drawCommit(state, c, locale, commit, now, commit_h),
+            .commit => |commit| drawCommit(state, c, locale, commit, avatars, now, commit_h),
             .file => |index| drawFile(state, c, locale, prefs, index, file_h),
             .status => |text| {
                 const row = indented(c, file_h);
@@ -137,7 +137,7 @@ fn buildRows(state: *State, c: *ui.Context, locale: Locale, commits: []const *co
     return rows.items;
 }
 
-fn drawCommit(state: *State, c: *ui.Context, locale: Locale, commit: *const History.Commit, now: i64, height: f32) void {
+fn drawCommit(state: *State, c: *ui.Context, locale: Locale, commit: *const History.Commit, avatars: ?view.AvatarSource, now: i64, height: f32) void {
     const m = c.theme.controls;
     const key = view.oidLabel(c, commit.oid, false);
     c.key(key);
@@ -157,6 +157,7 @@ fn drawCommit(state: *State, c: *ui.Context, locale: Locale, commit: *const Hist
         c.changed = true;
     }
     ui.icon(c, if (expanded) .chevron_down else .chevron_right, null);
+    if (avatars != null) view.drawAvatar(c, avatars, commit.oid, 14);
     const text = ui.div(c).w(0).grow(1).justifyCenter().clip();
     defer text.end();
     ui.text(c, summary, .{ .truncate = true });
@@ -227,7 +228,7 @@ test "Git history list expands a commit inline, delays loading text, and opens a
         history: History,
 
         fn draw(self: *@This(), c: *ui.Context) void {
-            @import("git_history_list.zig").draw(&self.state, c, .en, &self.prefs, &self.history, 604900, 300);
+            @import("git_history_list.zig").draw(&self.state, c, .en, &self.prefs, &self.history, null, 604900, 300);
         }
     };
     const head: Oid = @splat(1);

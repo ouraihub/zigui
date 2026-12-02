@@ -109,6 +109,7 @@ pub const Workbench = struct {
         self.debugger.stop(self);
         self.git_remote.deinit(self);
         locations.close(self);
+        self.git_history_request.avatars.deinit(self.allocator);
         trust.deinit(self);
         editor.release(self);
         self.editor.deinit(self.allocator);
@@ -124,6 +125,7 @@ pub const Workbench = struct {
         if (self.window_routing) |listener| listener.deinit();
         if (self.updates) |*checker| checker.cancel();
         trust.closing(self);
+        self.git_history_request.avatars.stop();
         self.agent.deinit();
         self.agent.closeCatalog();
         if (self.engine_manager) |manager| manager.join();
@@ -151,6 +153,7 @@ pub const Workbench = struct {
     pub fn beforeFrame(ptr: *anyopaque) void {
         const self: *Workbench = @ptrCast(@alignCast(ptr));
         trust.refresh(self);
+        self.git_history_request.avatars.beforeFrame(self);
         editor.beforeFrame(self);
         self.draft_syntax.update(self);
         self.debugger.beforeFrame(self);
@@ -354,7 +357,10 @@ pub const Workbench = struct {
         self.git_remote.handle(self);
         const refresh_git = self.shell.git_dock.refresh_requested;
         self.shell.git_dock.refresh_requested = false;
-        if (refresh_git) self.git_history_request.invalidate(self);
+        if (refresh_git) {
+            self.git_history_request.invalidate(self);
+            self.git_history_request.avatars.reset(self);
+        } else self.git_history_request.avatars.afterFrame(self);
         if (self.shell.panelSelected(.git)) self.shell.git_dock.now = std.Io.Timestamp.now(self.io, .real).toSeconds();
         self.git_history_request.refresh(self);
         self.git_history_request.refreshFiles(self);
