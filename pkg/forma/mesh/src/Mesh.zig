@@ -1,0 +1,330 @@
+//! 多边形网格：f64 顶点、扁平存储的多边形面、每个面带语义标签。
+//!
+//! 不变量：每个面至少 1 个角点；所有角点索引都小于 `verts.items.len`；
+//! 每个面最多 `max_tags` 个互不相同的标签。
+//! 不持有分配器：需要分配的方法都显式接收 `gpa`，`deinit` 用同一个分配器释放。
+
+const std = @import("std");
+const math = @import("math.zig");
+
+const Allocator = std.mem.Allocator;
+const Vec3 = math.Vec3;
+const Mesh = @This();
+
+/// 标签在本网格标签表里的序号。
+pub const TagId = u16;
+
+/// 每个面最多的标签数。
+pub const max_tags = 4;
+
+pub const Error = error{
+    /// 角点引用了不存在的顶点。
+    InvalidVertexIndex,
+    /// 面没有角点。
+    EmptyFace,
+    /// 单个面的标签超过 `max_tags`。
+    TooManyTags,
+    /// 顶点、角点或标签数超出索引类型范围。
+    MeshTooLarge,
+} || Allocator.Error;
+
+/// 一个多边形面。角点存放在 `Mesh.corners[start..][0..len]`，按逆时针（外法线方向）排列。
+pub const Face = struct {
+    start: u32,
+    len: u32,
+    /// 拓扑来源编号，同一网格内每个新面唯一。
+    lineage: u64,
+    /// 生成这个面的操作编号，由调用方分配。
+    op_id: u32,
+    tag_ids: [max_tags]TagId = @splat(0),
+    tag_count: u8 = 0,
+
+    /// 本面的标签序号；只读视图，随面本身失效。
+    pub fn tags(self: *const Face) []const TagId {
+        return self.tag_ids[0..self.tag_count];
+    }
+
+    pub fn hasTag(self: *const Face, id: TagId) bool {
+        return std.mem.findScalar(TagId, self.tags(), id) != null;
+    }
+};
+
+const Span = struct { start: u32, len: u32 };
+
+/// 顶点坐标。可读；写入只经本类型的方法。
+verts: std.ArrayList(Vec3) = .empty,
+/// 面列表。可读；写入只经本类型的方法。
+faces: std.ArrayList(Face) = .empty,
+/// 内部字段：所有面的角点索引，按面顺序首尾相接。
+corners: std.ArrayList(u32) = .empty,
+/// 内部字段：标签名文本，标签表各项的字节首尾相接。
+tag_bytes: std.ArrayList(u8) = .empty,
+/// 内部字段：标签表，第 i 项是 `TagId` i 在 `tag_bytes` 里的位置。
+tag_spans: std.ArrayList(Span) = .empty,
+/// 内部字段：下一个面的 `lineage`。
+next_lineage: u64 = 1,
+
+pub const empty: Mesh = .{};
+
+pub fn deinit(self: *Mesh, gpa: Allocator) void {
+    self.verts.deinit(gpa);
+    self.faces.deinit(gpa);
+    self.corners.deinit(gpa);
+    self.tag_bytes.deinit(gpa);
+    self.tag_spans.deinit(gpa);
+    self.* = undefined;
+}
+
+/// 深拷贝。结果由调用方用 `deinit` 释放。
+pub fn clone(self: *const Mesh, gpa: Allocator) Allocator.Error!Mesh {
+    var out: Mesh = .{ .next_lineage = self.next_lineage };
+    errdefer out.deinit(gpa);
+    out.verts = try self.verts.clone(gpa);
+    out.faces = try self.faces.clone(gpa);
+    out.corners = try self.corners.clone(gpa);
+    out.tag_bytes = try self.tag_bytes.clone(gpa);
+    out.tag_spans = try self.tag_spans.clone(gpa);
+    return out;
+}
+
+/// 预留容量，之后的 `addVert` / `addFace` / `addRingFace` 在预留范围内不再分配。
+pub fn reserve(
+    self: *Mesh,
+    gpa: Allocator,
+    verts: usize,
+    faces: usize,
+    corners: usize,
+) Allocator.Error!void {
+    try self.verts.ensureUnusedCapacity(gpa, verts);
+    try self.faces.ensureUnusedCapacity(gpa, faces);
+    try self.corners.ensureUnusedCapacity(gpa, corners);
+}
+
+/// 第 `fi` 个面的角点顶点索引；只读视图，网格下一次增删面或角点后失效。
+pub fn faceCorners(self: *const Mesh, fi: usize) []const u32 {
+    const f = self.faces.items[fi];
+    return self.corners.items[f.start..][0..f.len];
+}
+
+pub fn addVert(self: *Mesh, gpa: Allocator, p: Vec3) Error!u32 {
+    if (self.verts.items.len >= std.math.maxInt(u32)) return error.MeshTooLarge;
+    const idx: u32 = @intCast(self.verts.items.len);
+    try self.verts.append(gpa, p);
+    return idx;
+}
+
+/// 追加一个面，返回面序号。失败时网格不变。
+pub fn addFace(self: *Mesh, gpa: Allocator, verts: []const u32, op_id: u32, tag: ?TagId) Error!u32 {
+    if (verts.len == 0) return error.EmptyFace;
+    for (verts) |v| if (v >= self.verts.items.len) return error.InvalidVertexIndex;
+    try self.checkCornerRoom(verts.len);
+    try self.corners.ensureUnusedCapacity(gpa, verts.len);
+    try self.faces.ensureUnusedCapacity(gpa, 1);
+    const start: u32 = @intCast(self.corners.items.len);
+    self.corners.appendSliceAssumeCapacity(verts);
+    return self.commitFace(start, @intCast(verts.len), op_id, tag);
+}
+
+/// 追加角点为 `first, first+stride, …` 共 `count` 个顶点的面，`reversed` 时倒序。
+/// 用于基本体端面，不需要临时数组。失败时网格不变。
+pub fn addRingFace(
+    self: *Mesh,
+    gpa: Allocator,
+    first: u32,
+    count: usize,
+    stride: u32,
+    reversed: bool,
+    op_id: u32,
+    tag: ?TagId,
+) Error!u32 {
+    if (count == 0) return error.EmptyFace;
+    const last = @as(u64, first) + @as(u64, count - 1) * stride;
+    if (last >= self.verts.items.len) return error.InvalidVertexIndex;
+    try self.checkCornerRoom(count);
+    try self.corners.ensureUnusedCapacity(gpa, count);
+    try self.faces.ensureUnusedCapacity(gpa, 1);
+    const start: u32 = @intCast(self.corners.items.len);
+    for (0..count) |k| {
+        const step: u64 = if (reversed) count - 1 - k else k;
+        self.corners.appendAssumeCapacity(@intCast(first + step * stride));
+    }
+    return self.commitFace(start, @intCast(count), op_id, tag);
+}
+
+fn checkCornerRoom(self: *const Mesh, extra: usize) Error!void {
+    if (std.math.maxInt(u32) - self.corners.items.len < extra) return error.MeshTooLarge;
+    if (self.faces.items.len >= std.math.maxInt(u32)) return error.MeshTooLarge;
+}
+
+/// 调用前已为一个面和它的角点预留容量。
+fn commitFace(self: *Mesh, start: u32, len: u32, op_id: u32, tag: ?TagId) u32 {
+    var f: Face = .{ .start = start, .len = len, .lineage = self.next_lineage, .op_id = op_id };
+    if (tag) |t| {
+        std.debug.assert(t < self.tag_spans.items.len);
+        f.tag_ids[0] = t;
+        f.tag_count = 1;
+    }
+    self.next_lineage += 1;
+    const idx: u32 = @intCast(self.faces.items.len);
+    self.faces.appendAssumeCapacity(f);
+    return idx;
+}
+
+/// 返回标签名对应的序号，没有就新建。
+pub fn internTag(self: *Mesh, gpa: Allocator, name: []const u8) Error!TagId {
+    for (self.tag_spans.items, 0..) |s, i| {
+        if (std.mem.eql(u8, self.tag_bytes.items[s.start..][0..s.len], name)) return @intCast(i);
+    }
+    if (self.tag_spans.items.len > std.math.maxInt(TagId)) return error.MeshTooLarge;
+    if (std.math.maxInt(u32) - self.tag_bytes.items.len < name.len) return error.MeshTooLarge;
+    const start: u32 = @intCast(self.tag_bytes.items.len);
+    try self.tag_spans.ensureUnusedCapacity(gpa, 1);
+    try self.tag_bytes.appendSlice(gpa, name);
+    self.tag_spans.appendAssumeCapacity(.{ .start = start, .len = @intCast(name.len) });
+    return @intCast(self.tag_spans.items.len - 1);
+}
+
+/// 标签表的项数。
+pub fn tagCount(self: *const Mesh) usize {
+    return self.tag_spans.items.len;
+}
+
+/// 标签名；借用网格内部文本，下一次 `internTag` 或 `deinit` 后失效。
+pub fn tagName(self: *const Mesh, id: TagId) []const u8 {
+    const s = self.tag_spans.items[id];
+    return self.tag_bytes.items[s.start..][0..s.len];
+}
+
+/// 给面加标签；已有同名标签时不变。
+pub fn addFaceTag(self: *Mesh, fi: usize, id: TagId) Error!void {
+    std.debug.assert(id < self.tag_spans.items.len);
+    const f = &self.faces.items[fi];
+    if (f.hasTag(id)) return;
+    if (f.tag_count == max_tags) return error.TooManyTags;
+    f.tag_ids[f.tag_count] = id;
+    f.tag_count += 1;
+}
+
+/// 翻转所有面的环绕方向（法线反向）。
+pub fn flipWinding(self: *Mesh) void {
+    for (self.faces.items) |f| std.mem.reverse(u32, self.corners.items[f.start..][0..f.len]);
+}
+
+pub fn translate(self: *Mesh, delta: Vec3) void {
+    for (self.verts.items) |*v| v.* = v.add(delta);
+}
+
+/// 逐轴缩放；奇数个负轴时翻转环绕方向，保持法线朝外。
+pub fn scaleBy(self: *Mesh, s: Vec3) void {
+    for (self.verts.items) |*v| v.* = .{ .x = v.x * s.x, .y = v.y * s.y, .z = v.z * s.z };
+    if (s.x * s.y * s.z < 0) self.flipWinding();
+}
+
+/// 依次绕 X、Y、Z 轴旋转（角度制）。
+pub fn rotateDeg(self: *Mesh, rx: f64, ry: f64, rz: f64) void {
+    for (self.verts.items) |*v| v.* = v.rotateEulerXyzDeg(rx, ry, rz);
+}
+
+/// Newell 法求面法线（单位向量）；少于 3 个角点时为零向量。
+pub fn faceNormal(self: *const Mesh, fi: usize) Vec3 {
+    const fv = self.faceCorners(fi);
+    if (fv.len < 3) return Vec3.zero;
+    var n = Vec3.zero;
+    for (fv, 0..) |vi, i| {
+        const a = self.verts.items[vi];
+        const b = self.verts.items[fv[(i + 1) % fv.len]];
+        n.x += (a.y - b.y) * (a.z + b.z);
+        n.y += (a.z - b.z) * (a.x + b.x);
+        n.z += (a.x - b.x) * (a.y + b.y);
+    }
+    return n.normalized();
+}
+
+const testing = std.testing;
+
+test "addFace rejects bad input and leaves the mesh unchanged" {
+    const gpa = testing.allocator;
+    var m: Mesh = .empty;
+    defer m.deinit(gpa);
+    _ = try m.addVert(gpa, Vec3.zero);
+    _ = try m.addVert(gpa, Vec3.unit_x);
+    try testing.expectError(error.InvalidVertexIndex, m.addFace(gpa, &.{ 0, 1, 2 }, 0, null));
+    try testing.expectError(error.EmptyFace, m.addFace(gpa, &.{}, 0, null));
+    try testing.expectError(error.InvalidVertexIndex, m.addRingFace(gpa, 0, 3, 1, false, 0, null));
+    try testing.expectEqual(@as(usize, 0), m.faces.items.len);
+    try testing.expectEqual(@as(usize, 0), m.corners.items.len);
+}
+
+test "internTag deduplicates names and faces cap their tag count" {
+    const gpa = testing.allocator;
+    var m: Mesh = .empty;
+    defer m.deinit(gpa);
+    const a = try m.internTag(gpa, "top");
+    const b = try m.internTag(gpa, "side");
+    try testing.expectEqual(a, try m.internTag(gpa, "top"));
+    try testing.expectEqualStrings("side", m.tagName(b));
+    try testing.expectEqual(@as(usize, 2), m.tagCount());
+
+    _ = try m.addVert(gpa, Vec3.zero);
+    const fi = try m.addFace(gpa, &.{0}, 0, a);
+    try m.addFaceTag(fi, a);
+    try testing.expectEqual(@as(usize, 1), m.faces.items[fi].tags().len);
+    try m.addFaceTag(fi, b);
+    try m.addFaceTag(fi, try m.internTag(gpa, "c"));
+    try m.addFaceTag(fi, try m.internTag(gpa, "d"));
+    try testing.expectError(error.TooManyTags, m.addFaceTag(fi, try m.internTag(gpa, "e")));
+}
+
+test "addRingFace emits strided and reversed corners" {
+    const gpa = testing.allocator;
+    var m: Mesh = .empty;
+    defer m.deinit(gpa);
+    for (0..6) |_| _ = try m.addVert(gpa, Vec3.zero);
+    const f0 = try m.addRingFace(gpa, 0, 3, 2, true, 7, null);
+    const f1 = try m.addRingFace(gpa, 1, 3, 2, false, 7, null);
+    try testing.expectEqualSlices(u32, &.{ 4, 2, 0 }, m.faceCorners(f0));
+    try testing.expectEqualSlices(u32, &.{ 1, 3, 5 }, m.faceCorners(f1));
+    try testing.expect(m.faces.items[f0].lineage != m.faces.items[f1].lineage);
+}
+
+test "negative scale on one axis flips winding, on two axes keeps it" {
+    const gpa = testing.allocator;
+    var m: Mesh = .empty;
+    defer m.deinit(gpa);
+    for (0..3) |_| _ = try m.addVert(gpa, Vec3.zero);
+    const fi = try m.addFace(gpa, &.{ 0, 1, 2 }, 0, null);
+    m.scaleBy(Vec3.init(-1, 1, 1));
+    try testing.expectEqualSlices(u32, &.{ 2, 1, 0 }, m.faceCorners(fi));
+    m.scaleBy(Vec3.init(-1, -1, 1));
+    try testing.expectEqualSlices(u32, &.{ 2, 1, 0 }, m.faceCorners(fi));
+}
+
+test "clone is independent of the original" {
+    const gpa = testing.allocator;
+    var m: Mesh = .empty;
+    defer m.deinit(gpa);
+    _ = try m.addVert(gpa, Vec3.unit_x);
+    _ = try m.addFace(gpa, &.{0}, 0, try m.internTag(gpa, "top"));
+    var c = try m.clone(gpa);
+    defer c.deinit(gpa);
+    m.translate(Vec3.unit_y);
+    _ = try m.internTag(gpa, "other");
+    try testing.expect(c.verts.items[0].eql(Vec3.unit_x));
+    try testing.expectEqual(@as(usize, 1), c.tagCount());
+    try testing.expectEqualStrings("top", c.tagName(c.faces.items[0].tags()[0]));
+}
+
+fn buildTagged(gpa: Allocator) !void {
+    var m: Mesh = .empty;
+    defer m.deinit(gpa);
+    for (0..4) |_| _ = try m.addVert(gpa, Vec3.zero);
+    const t = try m.internTag(gpa, "side");
+    _ = try m.addFace(gpa, &.{ 0, 1, 2, 3 }, 0, t);
+    _ = try m.addRingFace(gpa, 0, 4, 1, true, 0, t);
+    var c = try m.clone(gpa);
+    c.deinit(gpa);
+}
+
+test "every allocation failure is reported and leaks nothing" {
+    try testing.checkAllAllocationFailures(testing.allocator, buildTagged, .{});
+}

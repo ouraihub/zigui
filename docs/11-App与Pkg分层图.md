@@ -42,7 +42,7 @@ flowchart TB
         L7["7 · 集成 SDK<br/>插件接口、ABI 与版本契约 · ext_sdk"]
         L6["6 · 组合组件<br/>可嵌入的完整交互 · components/model_services_view"]
         L5["5 · UI 基础与原子控件<br/>窗口、布局、输入、无障碍 · ui"]
-        L4["4 · 专用引擎<br/>SVG 渲染、WASM 执行 · svg / wasm"]
+        L4["4 · 专用引擎<br/>SVG 渲染、WASM 执行、3D 建模 · svg / wasm / forma"]
         L3["3 · 系统能力<br/>HTTP、进程、数据库 · net / proc / db"]
         L2["2 · 数据与格式<br/>文本结构、解析与编码 · text / markdown / toml"]
         L1["1 · 基础<br/>日志、取消与任务协调 · base"]

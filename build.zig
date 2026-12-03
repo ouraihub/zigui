@@ -125,6 +125,7 @@ pub fn build(b: *std.Build) void {
     });
     @import("tools/build_support.zig").addSupportTests(b, target, optimize, base, proc, net, package_install, markdown, toml, test_step);
     @import("tools/build_autocode.zig").addWorkbench(b, target, optimize, ui, base, svg, proc, net, model_services_view, package_install, package_install_view, markdown, toml, test_step);
+    @import("tools/build_forma.zig").addForma(b, target, optimize, test_step);
 
     const counter = b.createModule(.{
         .root_source_file = b.path("examples/counter.zig"),
