@@ -96,8 +96,23 @@ static uint32_t color(const VTermScreen *screen, VTermColor c)
     return 0x1000000;
   if(VTERM_COLOR_IS_DEFAULT_BG(&c))
     return 0x1000001;
+  /* Match the terminal's xterm cube/ramp and keep the theme palette distinct
+   * from exact colors (even if two colors resolve to the same RGB value). */
+  uint32_t ansi = 0;
+  if(VTERM_COLOR_IS_INDEXED(&c)) {
+    unsigned index = c.indexed.idx;
+    if(index < 16)
+      ansi = 0x2000000;
+    else if(index < 232) {
+      static const uint32_t levels[] = {0, 95, 135, 175, 215, 255};
+      index -= 16;
+      return levels[index / 36] << 16 | levels[index / 6 % 6] << 8 | levels[index % 6];
+    } else {
+      return (8 + (index - 232) * 10) * 0x010101u;
+    }
+  }
   vterm_screen_convert_color_to_rgb(screen, &c);
-  return (uint32_t)c.rgb.red << 16 | (uint32_t)c.rgb.green << 8 | c.rgb.blue;
+  return ansi | (uint32_t)c.rgb.red << 16 | (uint32_t)c.rgb.green << 8 | c.rgb.blue;
 }
 
 static void export_cell(const VTermScreen *screen, const VTermScreenCell *cell,

@@ -65,7 +65,7 @@ const TestView = struct {
     fn point(tester: *ui.Tester, row: f32, col: f32) !ui.Point {
         const rect = try tester.find("Terminal screen");
         const th = tester.ctx.theme;
-        const w = tester.ctx.text.width("M", .{ .size = th.font_size, .mono = true });
+        const w = tester.ctx.text.width("m", .{ .size = th.font_size, .mono = true });
         return .{ .x = rect.x + th.controls.gap + (col + 0.5) * w, .y = rect.y + th.controls.gap + (row + 0.5) * th.font_size * 1.3 };
     }
 
@@ -244,4 +244,56 @@ test "Windows Meta opt-in does not consume AltGr text or IME" {
     tester.key(.enter, alt);
     try t.expectEqual(@as(usize, 4), pane.request_count);
     try t.expectEqualStrings("中", pane.requests[3].send.text);
+}
+
+test "terminal prompt preserves separators, paints shades and keeps adjustable text legible" {
+    const t = std.testing;
+    const exact: vt.Color = @fromBackingInt(@as(u32, 0x213447));
+    const ansi: vt.Color = @fromBackingInt(@as(u32, 0x2213447));
+    const rgb = ui.Color.hex(0x213447);
+    const cells = [_]vt.Cell{
+        .{ .chars = .{ 0x2592, 0, 0, 0, 0, 0 }, .fg = ansi },
+        .{ .chars = .{ 0xe0b4, 0, 0, 0, 0, 0 }, .fg = ansi, .bg = .default_background },
+        .{ .chars = .{ 'A', 0, 0, 0, 0, 0 }, .bg = exact, .fg = .default_background, .reverse = true },
+        .{ .chars = .{ 'B', 0, 0, 0, 0, 0 }, .fg = exact },
+        .{ .chars = .{ 'C', 0, 0, 0, 0, 0 }, .fg = ansi },
+    };
+    var pane: TerminalPane = .{ .status = .running, .prefs = .{ .font_size = 16, .minimum_contrast = 45 } };
+    pane.screen = .{ .size = .{ .cols = cells.len, .rows = 1 }, .cells = &cells };
+    var tester = try ui.Tester.init(t.allocator, .{ .theme = .dark });
+    defer tester.deinit();
+    tester.frame(ui.View.init(&pane, TestView.draw));
+    const bg = tester.ctx.theme.content_background orelse tester.ctx.theme.background;
+    var shade = false;
+    var separator = false;
+    var exact_run = false;
+    var adjusted = false;
+    for (tester.ctx.nodes.items) |node| {
+        if (node.content != .canvas) continue;
+        for (node.content.canvas.shapes.items) |shape| switch (shape) {
+            .rect => |r| {
+                if (std.meta.eql(r.color, rgb.withAlpha(0.5))) {
+                    try t.expectApproxEqAbs(@as(f32, 8), r.r.w, 0.001);
+                    try t.expectApproxEqAbs(@as(f32, 20.8), r.r.h, 0.001);
+                    shade = true;
+                }
+            },
+            .text => |glyph| {
+                try t.expect(!std.mem.eql(u8, glyph.str, "▒"));
+                if (std.mem.eql(u8, glyph.str, "\u{e0b4}")) {
+                    try t.expectEqual(rgb, glyph.color);
+                    separator = true;
+                } else if (std.mem.eql(u8, glyph.str, "AB")) {
+                    try t.expectEqual(rgb, glyph.color);
+                    exact_run = true;
+                } else if (std.mem.eql(u8, glyph.str, "C")) {
+                    try t.expect(ui.contrast.apca(glyph.color, bg) >= 45);
+                    try t.expect(glyph.color.b > glyph.color.r);
+                    adjusted = true;
+                }
+            },
+            else => {},
+        };
+    }
+    try t.expect(shade and separator and exact_run and adjusted);
 }

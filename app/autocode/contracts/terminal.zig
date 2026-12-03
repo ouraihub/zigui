@@ -12,6 +12,12 @@ pub const Color = enum(u32) {
     default_foreground = 0x1000000,
     default_background = 0x1000001,
     _,
+
+    /// Default colors and basic ANSI colors may be contrast-adjusted. Raw RGB
+    /// and the decoded extended xterm palette are exact application colors.
+    pub fn isExact(value: Color) bool {
+        return @backingInt(value) <= 0xffffff;
+    }
 };
 
 pub const Cell = struct {

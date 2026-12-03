@@ -272,7 +272,7 @@ pub fn addWorkbench(
     }) }));
     const terminal_tests = b.step("test-autocode-terminal", "Exercise the Windows ConPTY terminal and its dock");
     terminal_tests.dependOn(&terminal_test.step);
-    terminal_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shell, .filters = &.{ "terminal tabs keep", "terminal opens on demand", "terminal docking", "terminal blink", "terminal sends", "terminal copies", "scroll wheel fractions", "only explicit link clicks", "Windows Meta opt-in" } })).step);
+    terminal_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shell, .filters = &.{ "terminal tabs keep", "terminal opens on demand", "terminal docking", "terminal blink", "terminal sends", "terminal copies", "scroll wheel fractions", "only explicit link clicks", "Windows Meta opt-in", "terminal prompt" } })).step);
     test_workbench.dependOn(&terminal_test.step);
     all.dependOn(&terminal_test.step);
     const host_test = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{

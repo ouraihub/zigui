@@ -305,6 +305,7 @@ pub const Terminal = struct {
     pub const min_dock_extent = 112;
     pub const max_dock_extent = 4096;
     pub const max_scroll_multiplier = 20;
+    pub const default_font_features: []const ui.text_system.Feature = &.{.{ .tag = "calt".*, .value = 0 }};
 
     shell: Shell = .system,
     working_directory: Directory = .current_project_directory,
@@ -313,7 +314,7 @@ pub const Terminal = struct {
     font_family: ?[]const u8 = null,
     font_fallbacks: ?[]const []const u8 = null,
     font_weight: u16 = 400,
-    font_features: []const ui.text_system.Feature = &.{},
+    font_features: []const ui.text_system.Feature = default_font_features,
     line_height: f32 = 1.3,
     cursor_shape: CursorShape = .block,
     blinking: Blink = .terminal_controlled,

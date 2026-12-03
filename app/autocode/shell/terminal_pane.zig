@@ -73,7 +73,7 @@ pub const TerminalPane = struct {
             .font = .{ .family = self.font.family, .fallbacks = self.font.fallbacks, .features = self.prefs.font_features },
         };
         const metrics: grid.Metrics = .{
-            .cell_w = @max(1, c.text.width("M", style)),
+            .cell_w = @max(1, c.text.width("m", style)),
             .cell_h = @max(1, style.size * self.prefs.line_height),
             .pad = th.controls.gap,
         };

@@ -16,7 +16,8 @@ pub fn apply(out: *Terminal, arena: Allocator, root: Value) Error!void {
     if (json.field(terminal, "font_size")) |value| out.font_size = try fontSize(value);
     if (json.field(terminal, "font_family")) |value| out.font_family = try fontFamily(value);
     if (json.field(terminal, "font_fallbacks")) |value| out.font_fallbacks = try fontFallbacks(arena, value);
-    if (json.field(terminal, "font_features")) |value| out.font_features = try fontFeatures(arena, value);
+    if (json.field(terminal, "font_features")) |value|
+        out.font_features = if (value == .null) Terminal.default_font_features else try fontFeatures(arena, value);
     if (json.field(terminal, "line_height")) |value| out.line_height = try lineHeight(value);
     if (json.field(terminal, "detect_venv")) |value| out.detect_venv = try venv(arena, value);
     const fields = @typeInfo(Terminal.Change).@"union";

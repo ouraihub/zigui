@@ -12,7 +12,7 @@ test "screen attributes, cursor shape, movement and status reply" {
     const cell = view_.cells[10];
     try std.testing.expectEqual(@as(u21, 'X'), cell.chars[0]);
     try std.testing.expectEqual(@as(terminal.Color, @fromBackingInt(@as(u32, 0x010203))), cell.fg);
-    try std.testing.expectEqual(@as(terminal.Color, @fromBackingInt(@as(u32, 0x0000e0))), cell.bg);
+    try std.testing.expectEqual(@as(terminal.Color, @fromBackingInt(@as(u32, 0x20000e0))), cell.bg);
     try std.testing.expect(cell.bold and cell.underline and cell.reverse and cell.strike and cell.conceal);
     try std.testing.expectEqual(terminal.Color.default_foreground, view_.cells[0].fg);
     try std.testing.expectEqual(terminal.Color.default_background, view_.cells[0].bg);
@@ -20,6 +20,20 @@ test "screen attributes, cursor shape, movement and status reply" {
     try std.testing.expectEqualStrings("\x1b[2;4R", engine.output());
     try engine.feed("\x1b[?25l");
     try std.testing.expect(engine.snapshot(&cells, null).cursor == null);
+}
+
+test "terminal palette keeps RGB and xterm colors exact across scrollback" {
+    const t = std.testing;
+    var engine = try Engine.init(.{ .cols = 8, .rows = 2 });
+    defer engine.deinit();
+    try engine.feed("\x1b[38;2;0;0;224mA\x1b[34mB\x1b[38;5;17mC\x1b[38;5;232mD\x1b[0m\r\n\r\n");
+    var cells: [16]terminal.Cell = undefined;
+    _ = engine.snapshot(&cells, 1);
+    for (cells[0..4], [_]u32{ 0x0000e0, 0x20000e0, 0x00005f, 0x080808 }, 0..) |cell, expected, i| {
+        try t.expectEqual(@as(u21, 'A') + @as(u21, @intCast(i)), cell.chars[0]);
+        try t.expectEqual(expected, @backingInt(cell.fg));
+        try t.expectEqual(i != 1, cell.fg.isExact());
+    }
 }
 
 test "mode-aware keys, UTF-8 paste and clipboard OSC isolation" {
