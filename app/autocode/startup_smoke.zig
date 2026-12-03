@@ -141,8 +141,9 @@ pub fn checkTerminal(app: *Workbench) !void {
         !screenHas(pane.screen, "zigui-terminal-ready")) return error.TerminalNotReused;
 
     const zh = app.shell.locale == .zh_cn;
-    const first = if (zh) "终端 1 — cmd.exe" else "Terminal 1 — cmd.exe";
-    const second = if (zh) "终端 2 — cmd.exe" else "Terminal 2 — cmd.exe";
+    const dir = session.directoryName();
+    const title = try std.fmt.allocPrint(app.allocator, "{s} — cmd.exe", .{dir.slice()});
+    defer app.allocator.free(title);
     try clickWindow(window, if (zh) "新建终端" else "New Terminal");
     window.frame();
     const other = app.terminals.processes[1] orelse return error.SecondTerminalDidNotStart;
@@ -153,18 +154,20 @@ pub fn checkTerminal(app: *Workbench) !void {
     window.ctx.input.pushKey(.{ .key = .enter });
     window.frame();
     try waitForTerminal(app, "ZIGUI_TERMINAL_SMOKE=second-session");
-    try clickWindow(window, first);
+    try clickOccurrence(window, title, 0);
     window.frame();
     if (tabs.active != tabs.storage[0].id or !screenHas(pane.screen, "zigui-terminal-ready") or screenHas(pane.screen, "second-session"))
         return error.TerminalSwitchLostScreen;
-    try clickWindow(window, second);
+    try clickOccurrence(window, title, 1);
     window.frame();
     window.ctx.input.pushText("echo A%ZIGUI_TERMINAL_SMOKE%B");
     window.frame();
     window.ctx.input.pushKey(.{ .key = .enter });
     window.frame();
     try waitForTerminal(app, "Asecond-sessionB");
-    try clickWindow(window, if (zh) "关闭终端会话: 终端 2 — cmd.exe" else "Close terminal session: Terminal 2 — cmd.exe");
+    const close = try std.fmt.allocPrint(app.allocator, "{s}: {s}", .{ if (zh) "关闭终端会话" else "Close terminal session", title });
+    defer app.allocator.free(close);
+    try clickOccurrence(window, close, 1);
     window.frame();
     if (tabs.len != 1 or app.terminals.processes[1] != null or app.terminals.processes[0] != session or
         !screenHas(pane.screen, "zigui-terminal-ready")) return error.TerminalCloseAffectedOtherSession;
@@ -211,8 +214,17 @@ fn checkSettingsWindow(app: *Workbench) !void {
 }
 
 pub fn clickWindow(window: *ui.platform.Window, label: []const u8) !void {
+    return clickOccurrence(window, label, 0);
+}
+
+fn clickOccurrence(window: *ui.platform.Window, label: []const u8, occurrence: usize) !void {
+    var remaining = occurrence;
     for (window.ctx.nodes.items) |node| {
         if (!node.interactive or !std.mem.eql(u8, node.name orelse continue, label)) continue;
+        if (remaining != 0) {
+            remaining -= 1;
+            continue;
+        }
         window.ctx.input.pointer = node.rect.center();
         window.ctx.input.pointer_down = true;
         window.ctx.input.pressed = true;

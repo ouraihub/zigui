@@ -3,6 +3,7 @@ const std = @import("std");
 const base = @import("zigui_base");
 const builtin = @import("builtin");
 const native = @import("terminal_win32.zig");
+const directory = @import("terminal_directory.zig");
 const vt = @import("terminal_vt.zig");
 const contract = @import("autocode_terminal_contract");
 const settings = @import("autocode_settings_contract");
@@ -39,6 +40,7 @@ pub const Terminal = struct {
     worker: std.Thread,
     /// Resolved executable basename; owned until deinit, even after the child exits.
     shell_name: []const u8,
+    cwd_name: contract.Title = .{},
 
     // Engine and writer FIFO share the lock; never hold it across pipe/process I/O or wakeups.
     mutex: std.Io.Mutex = .init,
@@ -66,6 +68,7 @@ pub const Terminal = struct {
             .request = request,
             .worker = undefined,
             .shell_name = undefined,
+            .cwd_name = directory.leaf(launch.cwd orelse ""),
             .engine = try vt.Engine.initWithPrefs(launch.size, launch.prefs),
             .wanted_size = launch.size,
         };
@@ -100,6 +103,12 @@ pub const Terminal = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         return .{ .screen = self.engine.snapshot(buffer, null), .running = self.running };
+    }
+
+    pub fn directoryName(self: *Terminal) contract.Title {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return self.cwd_name;
     }
 
     /// Applies live decoder preferences; no borrowed setting is retained.
@@ -190,7 +199,29 @@ pub const Terminal = struct {
         const conditions = [_]w.HANDLE{ self.stop, session.process, read_thread, self.request };
         var buffer: [pipe_chunk_size]u8 = undefined;
         var applied = initial_size;
-        input: while (native.wait(&conditions, native.infinite) == 3) {
+        // Sample only our own shell, off the UI thread and at a bounded rate.
+        const refresh_ms = 500;
+        var next_refresh: i96 = 0;
+        input: while (true) {
+            const now = std.Io.Timestamp.now(self.io, .awake).nanoseconds;
+            if (now >= next_refresh) {
+                next_refresh = now + refresh_ms * std.time.ns_per_ms;
+                if (directory.current(session.process)) |name| {
+                    const changed = blk: {
+                        self.mutex.lockUncancelable(self.io);
+                        defer self.mutex.unlock(self.io);
+                        if (std.mem.eql(u8, self.cwd_name.slice(), name.slice())) break :blk false;
+                        self.cwd_name = name;
+                        break :blk true;
+                    };
+                    if (changed) self.waker.wake();
+                }
+            }
+            switch (native.wait(&conditions, refresh_ms)) {
+                native.wait_timeout => continue,
+                3 => {},
+                else => break,
+            }
             while (true) {
                 // Neither a flood of writes nor resize requests may starve shutdown.
                 if (native.wait(conditions[0..3], 0) != native.wait_timeout) break :input;
@@ -264,6 +295,7 @@ test "Windows terminal edits live input, resizes, runs commands in an isolated c
     var path: [w.PATH_MAX_WIDE * 3]u8 = undefined;
     const cwd = path[0..try tmp.dir.realPath(t.io, &path)];
     try tmp.dir.writeFile(t.io, .{ .sub_path = "cwd-probe.txt", .data = "zigui-cwd-ok\r\n" });
+    try tmp.dir.createDir(t.io, "title-child", .default_dir);
     var env: std.process.Environ.Map = .init(t.allocator);
     defer env.deinit();
     try env.put("ZIGUI_CONPTY_TEST", "original");
@@ -321,11 +353,14 @@ test "Windows terminal edits live input, resizes, runs commands in an isolated c
                 try terminal.send(enter);
                 try terminal.send(.{ .text = "title zigui-conpty-title" });
                 try terminal.send(enter);
+                try terminal.send(.{ .text = "cd title-child" });
+                try terminal.send(enter);
                 phase = .command_output;
             },
             .command_output => if (screenContains(result.screen, marker) and
                 screenContains(result.screen, "zigui-cwd-ok") and screenContains(result.screen, "zigui-env-ok") and
-                std.mem.endsWith(u8, result.screen.title.slice(), "zigui-conpty-title"))
+                std.mem.endsWith(u8, result.screen.title.slice(), "zigui-conpty-title") and
+                std.mem.eql(u8, terminal.directoryName().slice(), "title-child"))
             {
                 terminal.setPrefs(.{ .max_scroll_history_lines = 0, .blinking = .on });
                 terminal.resize(resized);

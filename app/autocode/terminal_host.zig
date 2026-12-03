@@ -27,7 +27,11 @@ fn indexOf(tabs: *const Tabs, id: u64) ?usize {
 }
 
 pub fn refresh(self: *Workbench) void {
-    const i = activeIndex(&self.shell.terminal_tabs) orelse return;
+    const tabs = &self.shell.terminal_tabs;
+    for (self.terminals.processes[0..tabs.len], tabs.storage[0..tabs.len]) |item, *tab| {
+        if (item) |terminal| tab.directory = terminal.directoryName();
+    }
+    const i = activeIndex(tabs) orelse return;
     const terminal = self.terminals.processes[i] orelse return;
     const pane = self.shell.terminal.?;
     const state = terminal.snapshot(self.terminals.buffer.?);
@@ -99,7 +103,8 @@ fn launch(self: *Workbench, replace: ?usize) void {
     const id = if (replace != null) tabs.storage[i].id else self.terminals.next_id;
     tabs.storage[i] = .{
         .id = id,
-        .name = if (terminal) |process| process.shell_name else self.shell.locale.text(.terminal_start_failed),
+        .name = if (terminal) |process| process.shell_name else "",
+        .directory = if (terminal) |process| process.directoryName() else .{},
     };
     if (replace == null) {
         tabs.len += 1;
