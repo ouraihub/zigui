@@ -11,6 +11,90 @@ fn testWaker(service: *Service) base.Waker {
     }.wake };
 }
 
+test "create persists the route, avatar and sealed key in one revision" {
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var service = Service.init(t.allocator, t.io, tmp.dir);
+    defer service.deinit();
+    const before = service.revision().?;
+    const url = "https://example.test/gateway";
+    const key = "fixture-create-key";
+    const avatar = "png:iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP1sAAAAASUVORK5CYII=";
+    const outcome = try service.execute(before, .{ .create = .{
+        .name = "Custom",
+        .url = url,
+        .protocol = .anthropic_messages,
+        .key = key,
+        .avatar = avatar,
+    } }, testWaker(&service));
+    const id = outcome.saved.?;
+    var reloaded = Service.init(t.allocator, t.io, tmp.dir);
+    defer reloaded.deinit();
+    try t.expectEqual(before + 1, reloaded.revision().?);
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const catalog = try reloaded.catalog(arena.allocator());
+    const row = catalog[catalog.len - 1];
+    try t.expectEqual(id, row.id);
+    try t.expectEqualStrings("Custom", row.name);
+    try t.expectEqualStrings(avatar, row.avatar.?);
+    try t.expectEqualSlices(api.Protocol, &.{.anthropic_messages}, row.line_protocols);
+    try t.expectEqualStrings(url, row.lines[0]);
+    try t.expectEqual(@as(usize, 1), row.keys.len);
+    var secret = try reloaded.readKey(.{ .id = id, .key_id = row.keys[0].id }, true);
+    defer secret.deinit();
+    try t.expectEqualStrings(key, secret.bytes);
+    {
+        const file = try tmp.dir.openFile(t.io, "providers.json", .{});
+        defer file.close(t.io);
+        var buffer: [1024]u8 = undefined;
+        var reader = file.reader(t.io, &buffer);
+        const bytes = try reader.interface.allocRemaining(arena.allocator(), .limited(16 * 1024));
+        try t.expect(std.mem.indexOf(u8, bytes, key) == null);
+    }
+
+    const revision = reloaded.revision().?;
+    try t.expectError(error.ClearKeyBeforeChangingLines, reloaded.execute(revision, .{ .save_line = .{
+        .id = id,
+        .index = 0,
+        .url = "https://example.test:444/gateway",
+    } }, testWaker(&reloaded)));
+    _ = try reloaded.execute(revision, .{ .save_line = .{
+        .id = id,
+        .index = 0,
+        .url = "https://EXAMPLE.TEST:443/other-path",
+    } }, testWaker(&reloaded));
+}
+
+test "invalid create leaves the stored inventory and revision unchanged" {
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var service = Service.init(t.allocator, t.io, tmp.dir);
+    defer service.deinit();
+    const wake = testWaker(&service);
+    const saved = try service.execute(service.revision().?, .{ .create = .{
+        .name = "Offline",
+        .url = " \t",
+        .avatar = "siliconflow",
+    } }, wake);
+    const before = service.revision().?;
+    try t.expectError(error.InvalidProviderLines, service.execute(before, .{ .create = .{ .name = "No route", .key = "fixture-key" } }, wake));
+    try t.expectError(error.InvalidProviderUrl, service.execute(before, .{ .create = .{ .name = "Bad route", .url = "not-a-url", .key = "fixture-key" } }, wake));
+    try t.expectError(error.InvalidProviderKey, service.execute(before, .{ .create = .{ .name = "Bad key", .url = "https://example.test", .key = "key with spaces" } }, wake));
+    try t.expectError(error.InvalidProviderAvatar, service.execute(before, .{ .create = .{ .name = "Bad avatar", .url = "https://example.test", .key = "fixture-key", .avatar = "png:broken" } }, wake));
+    try t.expectEqual(before, service.revision().?);
+    var disk = try provider.load(t.allocator, t.io, tmp.dir);
+    defer disk.deinit();
+    try t.expectEqual(before, disk.revision);
+    try t.expectEqual(provider.presets.len + 1, disk.providers.len);
+    const row = disk.providers[disk.providers.len - 1];
+    try t.expectEqual(saved.saved.?, row.id);
+    try t.expectEqualStrings("siliconflow", row.avatar.?);
+    try t.expect(!row.enabled and row.lines.len == 0 and row.keys.len == 0);
+}
+
 test "last route cannot be removed" {
     const t = std.testing;
     var tmp = t.tmpDir(.{});

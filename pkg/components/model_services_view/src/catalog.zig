@@ -9,6 +9,7 @@ pub const ModelEdit = struct { id: []const u8, purpose: view.Purpose };
 pub const Provider = struct {
     id: u32,
     name: []const u8,
+    avatar: ?[]const u8 = null,
     enabled: bool = false,
     preferred: bool = false,
     can_delete: bool = true,

@@ -209,7 +209,8 @@ pub fn addWorkbench(
     debugger_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shell, .filters = &.{ "Debugger settings", "debugger step", "debugger trace", "debugger deadline", "configured search and debugger", "debugger panel" } })).step);
     if (target.result.os.tag != .windows) return;
     const provider_tests = b.addRunArtifact(b.addTest(.{ .root_module = provider }));
-    b.step("test-model-services", "Run model service configuration and discovery tests").dependOn(&provider_tests.step);
+    const provider_step = b.step("test-model-services", "Run model service configuration and discovery tests");
+    provider_step.dependOn(&provider_tests.step);
     all.dependOn(&provider_tests.step);
     const model_services_contract = b.createModule(.{
         .root_source_file = b.path("app/autocode/contracts/model_services.zig"),
@@ -343,6 +344,7 @@ pub fn addWorkbench(
     const location_test = b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module }));
     test_workbench.dependOn(&location_test.step);
     b.step("test-autocode-integration", "Run desktop composition and adapter tests").dependOn(&location_test.step);
+    provider_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{ "provider avatar", "Git avatar PNG", "Git avatar JPEG", "invalid inline endpoint", "saved key shortcuts", "route editor saves" } })).step);
     keymap_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{"keymap settings hands off"} })).step);
     chat_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{"local chat history"} })).step);
     panel_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{"file selection reuses a project"} })).step);

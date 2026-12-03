@@ -29,7 +29,7 @@ const FactoryVtbl = extern struct {
     add_ref: *const anyopaque,
     release: *const fn (Self) callconv(.winapi) u32,
     create_decoder_from_filename: *const anyopaque,
-    create_decoder_from_stream: *const anyopaque,
+    create_decoder_from_stream: *const fn (Self, Self, ?*const GUID, u32, *?Self) callconv(.winapi) Hr,
     create_decoder_from_file_handle: *const anyopaque,
     create_component_info: *const anyopaque,
     create_decoder: *const anyopaque,
@@ -100,12 +100,24 @@ fn release(object: ?Self) void {
 }
 
 pub fn decode(gpa: Allocator, bytes: []const u8) Error!ui.Pixmap {
+    return decodeAny(gpa, bytes, false);
+}
+
+/// Provider imports additionally accept GIF and ICO through WIC. Git avatars
+/// intentionally remain PNG/JPEG-only because they come from a narrower trust path.
+pub fn decodeProvider(gpa: Allocator, bytes: []const u8) Error!ui.Pixmap {
+    return decodeAny(gpa, bytes, true);
+}
+
+fn decodeAny(gpa: Allocator, bytes: []const u8, allow_extended: bool) Error!ui.Pixmap {
     if (bytes.len > max_compressed) return error.TooLarge;
     const png = bytes.len >= 8 and std.mem.eql(u8, bytes[0..8], "\x89PNG\r\n\x1a\n");
     const jpeg = bytes.len >= 3 and bytes[0] == 0xff and bytes[1] == 0xd8 and bytes[2] == 0xff;
-    if (!png and !jpeg) return error.Unsupported;
-
+    const gif = bytes.len >= 6 and (std.mem.eql(u8, bytes[0..6], "GIF87a") or std.mem.eql(u8, bytes[0..6], "GIF89a"));
+    const ico = bytes.len >= 6 and std.mem.readInt(u16, bytes[0..2], .little) == 0 and std.mem.readInt(u16, bytes[2..4], .little) == 1;
+    if ((!allow_extended and !png and !jpeg) or (allow_extended and !png and !jpeg and !gif and !ico)) return error.Unsupported;
     const init = CoInitializeEx(null, coinit_apartmentthreaded);
+
     if (init < 0 and init != changed_mode) return error.DecodeFailed;
     defer if (init >= 0) CoUninitialize();
 
@@ -119,12 +131,10 @@ pub fn decode(gpa: Allocator, bytes: []const u8) Error!ui.Pixmap {
     const fv = vtable(FactoryVtbl, factory.?);
 
     var decoder: ?Self = null;
-    const codec = if (png) &clsid_png_decoder else &clsid_jpeg_decoder;
-    if (CoCreateInstance(codec, null, clsctx_inproc_server, &iid_bitmap_decoder, &decoder) < 0)
-        return error.DecodeFailed;
+    if (fv.create_decoder_from_stream(factory.?, stream, null, wic_decode_metadata_cache_on_load, &decoder) < 0)
+        return error.Corrupt;
     defer release(decoder);
     const dv = vtable(DecoderVtbl, decoder.?);
-    if (dv.initialize(decoder.?, stream, wic_decode_metadata_cache_on_load) < 0) return error.Corrupt;
 
     var frame: ?Self = null;
     if (dv.get_frame(decoder.?, 0, &frame) < 0) return error.Corrupt;
@@ -133,7 +143,8 @@ pub fn decode(gpa: Allocator, bytes: []const u8) Error!ui.Pixmap {
     var width: u32 = 0;
     var height: u32 = 0;
     if (vtable(SourceVtbl, frame.?).get_size(frame.?, &width, &height) < 0) return error.Corrupt;
-    if (width == 0 or height == 0 or width > max_source_side or height > max_source_side)
+    const limit: u32 = if (allow_extended) 1024 else max_source_side;
+    if (width == 0 or height == 0 or width > limit or height > limit)
         return error.TooLarge;
     const source_len64 = @as(u64, width) * height * 4;
     if (source_len64 > std.math.maxInt(usize)) return error.TooLarge;

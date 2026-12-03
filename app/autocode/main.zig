@@ -27,6 +27,7 @@ test {
     _ = @import("workspace_locations.zig");
     _ = @import("recent_projects.zig");
     _ = @import("model_services_adapter_test.zig");
+    _ = @import("platform/windows/provider_avatar_import.zig");
     _ = @import("workspace_view_test.zig");
     _ = @import("terminal_host.zig");
     _ = @import("workspace_editor.zig");

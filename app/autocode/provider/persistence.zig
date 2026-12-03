@@ -120,7 +120,9 @@ fn read(scratch: Allocator, a: Allocator, io: Io, dir: Io.Dir) !Store {
     // Reads are side-effect free: the next successful mutation commits v2.
     const stored = switch (try readVersion(scratch, bytes)) {
         1 => try migrateV1(a, bytes),
-        store_version => try std.json.parseFromSliceLeaky(Store, a, bytes, parse_options),
+        store_version => try std.json.parseFromSliceLeaky(Store, a, bytes, .{
+            .max_value_len = @max(validation.max_avatar_bytes, vault.max_ciphertext_bytes),
+        }),
         else => return error.UnsupportedProviderConfigVersion,
     };
     try validateStore(scratch, stored);
@@ -182,6 +184,7 @@ fn validateStore(scratch: Allocator, stored: Store) !void {
         if (item.id == 0 or item.id >= stored.next_id) return error.InvalidProviderConfig;
         for (stored.providers[0..i]) |prior| if (prior.id == item.id) return error.InvalidProviderConfig;
         try validation.name(item.name);
+        try validation.avatar(scratch, item.avatar);
         try validation.lines(item.lines);
         try validation.lineMetadata(item);
         try validation.modelMetadata(scratch, item);

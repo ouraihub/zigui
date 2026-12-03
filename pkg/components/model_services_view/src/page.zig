@@ -6,13 +6,14 @@ const Locale = model_editor.Locale;
 const catalog = @import("catalog.zig");
 const secret_field = @import("secret_field.zig");
 const picker = @import("model_picker.zig");
-const saved_list = @import("saved_models.zig");
+const avatar = @import("provider_avatar.zig");
 const route_editor = model_editor.route;
 const types = @import("page_types.zig");
 const keys = @import("page_keys.zig");
 const routes = @import("page_routes.zig");
 const forms = @import("page_forms.zig");
 const models = @import("page_models.zig");
+const creation = @import("provider_create.zig");
 const widgets = @import("page_widgets.zig");
 const t = widgets.t;
 const title = widgets.title;
@@ -59,6 +60,8 @@ pub const Page = struct {
     route_ui: routes.State = .{},
     model_ui: models.State,
     provider_form: forms.State,
+    provider_create: creation.State,
+    avatar_cache: avatar.Cache = .{},
     form: forms.Mode = .none,
     filter: usize = 0,
     search: ui.EditBuffer,
@@ -80,6 +83,7 @@ pub const Page = struct {
             .inline_endpoint = .init(gpa),
             .key_ui = .init(gpa),
             .provider_form = .init(gpa),
+            .provider_create = .init(gpa),
             .model_ui = .init(gpa),
             .discovery = .init(gpa),
             .model_settings = .init(gpa),
@@ -93,6 +97,8 @@ pub const Page = struct {
         self.inline_endpoint.deinit();
         self.key_ui.deinit();
         self.provider_form.deinit();
+        self.avatar_cache.deinit(self.provider_create.gpa);
+        self.provider_create.deinit();
         self.model_ui.deinit();
         self.discovery.deinit();
         self.model_settings.deinit();
@@ -102,7 +108,11 @@ pub const Page = struct {
     pub fn clearAction(self: *Page) void {
         if (self.action) |action| switch (action) {
             .save_key, .test_key, .remove_key => self.key_ui.finish(&self.secret, action, self.status, self.busy),
-            .create, .rename, .delete => {
+            .create => if (self.status == .saved) {
+                self.form_open = false;
+                self.provider_create.close();
+            },
+            .rename, .delete => {
                 if (self.status == .saved) self.form_open = false;
             },
             .save_model => if (self.status == .saved) self.model_settings.close(),
@@ -127,6 +137,7 @@ pub const Page = struct {
     pub fn hide(self: *Page) void {
         self.clearAction();
         self.key_ui.clearDraft(&self.secret);
+        self.provider_create.close();
         self.key_check_len = 0;
         self.discovery.close();
         self.model_settings.close();
@@ -199,8 +210,23 @@ pub const Page = struct {
         try self.key_ui.reveal(request, bytes);
     }
 
+    /// Accept an owned avatar only if the native picker still belongs to this draft.
+    pub fn finishAvatarPick(self: *Page, generation: u64, result: anyerror!?[]u8) void {
+        const current = self.form_open and self.form == .create and self.provider_create.generation == generation;
+        const image = result catch {
+            if (current) self.status = .avatar_failed;
+            return;
+        } orelse return;
+        if (!current) {
+            self.provider_create.gpa.free(image);
+            return;
+        }
+        self.provider_create.adoptImage(image);
+        self.status = .idle;
+    }
+
     fn openForm(self: *Page, form: forms.Mode, text: []const u8) void {
-        self.provider_form.prepare(form, text) catch {
+        (if (form == .create) self.provider_create.prepare() else self.provider_form.prepare(text)) catch {
             self.status = .storage_failed;
             return;
         };
@@ -273,7 +299,7 @@ pub const Page = struct {
                     if (hit.clicked and !self.blocked() and !selected) {
                         if (self.commitInline()) self.pending_provider = p.id else self.select(p.id);
                     }
-                    saved_list.avatar(c, p.name, 24, 12);
+                    avatar.draw(&self.avatar_cache, c, p.name, p.avatar, 24);
                     {
                         const name_box = ui.div(c).w(0).grow(1).clip();
                         defer name_box.end();
@@ -330,6 +356,7 @@ pub const Page = struct {
         {
             const bar = ui.div(c).row().wFull().h(28).itemsCenter().gap(6);
             defer bar.end();
+            if (p.avatar != null) avatar.draw(&self.avatar_cache, c, p.name, p.avatar, 24);
             const name = ui.div(c).maxW(208).clip();
             ui.text(c, p.name, .{ .size = 16, .weight = .semibold, .truncate = true });
             name.end();
@@ -410,6 +437,13 @@ pub const Page = struct {
 
     fn drawForm(self: *Page, c: *ui.Context, l: Locale, id: u32) void {
         const mode = self.form;
+        if (mode == .create) {
+            self.provider_create.draw(c, l, &self.form_open, self.frame());
+            if (!self.form_open) self.form = .none;
+            return;
+        }
+        var closed = false;
+        self.provider_create.draw(c, l, &closed, self.frame());
         const popup = forms.begin(c, l, mode, &self.form_open, self.status) orelse {
             if (mode == .keys) self.key_ui.clearDraft(&self.secret);
             self.form = .none;
@@ -418,7 +452,7 @@ pub const Page = struct {
         };
         defer popup.end();
         switch (mode) {
-            .none => {},
+            .none, .create => {},
             .keys => {
                 const provider = for (self.providers) |p| {
                     if (p.id == id) break p;
@@ -430,49 +464,6 @@ pub const Page = struct {
     }
 };
 
-test "queued provider switch waits for a saved inline endpoint" {
-    var page = Page.init(std.testing.allocator);
-    defer page.deinit();
-    page.providers = &.{
-        .{ .id = 1, .name = "First", .lines = &.{"https://first.test/v1"} },
-        .{ .id = 2, .name = "Second" },
-    };
-    page.selected = 1;
-    page.inline_target = .{ .id = 1, .index = 0 };
-    try page.inline_endpoint.setText("  https://edited.test/v1  ");
-
-    try std.testing.expect(page.commitInline());
-    page.pending_provider = 2;
-    const url = page.action.?.edit_line.url;
-    try std.testing.expectEqualStrings("https://edited.test/v1", url);
-    try std.testing.expect(url.ptr == page.inline_endpoint.text()[2..].ptr);
-    page.status = .invalid_url;
-    page.clearAction();
-    try std.testing.expectEqual(@as(?u32, 1), page.selected);
-    try std.testing.expect(page.inline_failed);
-    try std.testing.expect(page.pending_provider == null);
-
-    page.inline_failed = false; // The host can reset the authoritative flag directly.
-    try std.testing.expect(page.commitInline());
-    page.pending_provider = 2;
-    page.status = .saved;
-    page.clearAction();
-    try std.testing.expectEqual(@as(?u32, 2), page.selected);
-    try std.testing.expect(page.inline_target == null and !page.inline_failed);
-}
-
-test "successful test key wipes the draft after the host consumes it" {
-    var page = Page.init(std.testing.allocator);
-    defer page.deinit();
-    const key = "synthetic-test-key";
-    @memcpy(page.secret.bytes[0..key.len], key);
-    page.secret.len = key.len;
-    page.action = .{ .test_key = .{ .id = 1, .index = 0, .key = page.secret.value() } };
-    try std.testing.expectEqualStrings(key, page.action.?.test_key.key);
-    page.busy = true;
-    page.clearAction();
-    try std.testing.expect(page.action == null);
-    try std.testing.expectEqual(@as(usize, 0), page.secret.value().len);
-    const zeroes: [key.len]u8 = @splat(0);
-    try std.testing.expectEqualSlices(u8, &zeroes, page.secret.bytes[0..key.len]);
+test {
+    _ = @import("page_test.zig");
 }

@@ -21,6 +21,10 @@ pub const Field = struct {
 
     /// Keep secret bytes out of frame nodes entirely. The mask has constant length.
     pub fn draw(self: *Field, c: *ui.Context, label: []const u8, enabled: bool) bool {
+        return self.drawWithHint(c, label, label, enabled);
+    }
+
+    pub fn drawWithHint(self: *Field, c: *ui.Context, label: []const u8, placeholder: []const u8, enabled: bool) bool {
         const m = c.theme.controls;
         c.key("api-key-input");
         const field = ui.div(c).wFull().shrink(0).p(m.gap).clip().rounded(c.theme.radius)
@@ -76,7 +80,7 @@ pub const Field = struct {
                 c.changed = true;
             }
         }
-        ui.text(c, if (self.len == 0) label else "••••••••", .{ .color = c.theme.muted, .truncate = true });
+        ui.text(c, if (self.len == 0) placeholder else "••••••••", .{ .color = c.theme.muted, .truncate = true });
         return submit and self.len != 0 and !self.invalid;
     }
 };

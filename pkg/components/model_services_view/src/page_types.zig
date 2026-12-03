@@ -5,8 +5,12 @@ const picker = @import("model_picker.zig");
 const model_editor = @import("root.zig");
 const route_editor = model_editor.route;
 
+pub const Preset = struct { name: []const u8, url: []const u8, protocol: usize };
+
 pub const Options = struct {
     protocols: []const []const u8 = &.{},
+    presets: []const Preset = &.{},
+    can_import_avatar: bool = false,
     preview_url: @FieldType(route_editor.Props, "validate_url") = noPreview,
     candidate_purpose: *const fn ([]const u8) model_editor.Purpose = catalog.defaultPurpose,
     candidate_group: *const fn ([]const u8) []const u8 = catalog.defaultGroup,
@@ -23,7 +27,8 @@ pub const Options = struct {
 pub const Item = struct { id: u32, index: usize };
 pub const KeyTarget = struct { id: u32, key_id: u32 };
 pub const Action = union(enum) {
-    create: struct { name: []const u8, url: []const u8 },
+    create: struct { name: []const u8, url: []const u8, protocol: usize = 0, key: ?[]const u8 = null, avatar: ?[]const u8 = null },
+    pick_provider_avatar: u64,
     rename: struct { id: u32, name: []const u8 },
     delete: u32,
     enable: struct { id: u32, enabled: bool },
@@ -74,6 +79,7 @@ pub const Status = enum {
     invalid_model_settings,
     invalid_line_name,
     last_line,
+    avatar_failed,
 };
 
 /// Borrowed action/status slots shared by subviews during a draw. Check blocked

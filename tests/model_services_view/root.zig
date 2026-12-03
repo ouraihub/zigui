@@ -156,3 +156,87 @@ test "standalone page saves and reopens a host protocol and exposes key and sync
     try tester.click("Add model local-extra");
     try t.expect(host.page.action.?.pick_models.intent.toggle.add);
 }
+
+test "provider creation preserves a custom URL across presets and keeps the key out of the view" {
+    const t = std.testing;
+    var host: PageHost = .{ .page = editor.Page.init(t.allocator) };
+    defer host.page.deinit();
+    host.page.options = .{
+        .protocols = &.{ "OpenAI Chat", "Anthropic Messages" },
+        .presets = &.{ .{ .name = "Preset A", .url = "https://preset-a.test/v1", .protocol = 0 }, .{ .name = "Preset B", .url = "https://preset-b.test", .protocol = 1 } },
+        .preview_url = RouteHost.preview,
+    };
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 850, .h = 740 } });
+    defer tester.deinit();
+    const view = ui.View.init(&host, PageHost.draw);
+    tester.frame(view);
+    try tester.click("New provider");
+    try t.expect((try tester.node("Add")).semantic.button.disabled);
+    try tester.click("Provider name");
+    tester.typeText("Independent");
+    try tester.click("Built-in avatars");
+    try tester.click("Search avatars");
+    tester.typeText("openai");
+    try tester.click("OpenAI");
+    try t.expect(!(try tester.node("Reset avatar")).semantic.button.disabled);
+    try tester.click("Built-in avatars");
+    tester.key(.escape, .{});
+    try t.expect(host.page.form_open and !tester.has("Search avatars"));
+    try tester.click("API key");
+    tester.typeText("fake-create-key");
+    try t.expect(!tester.has("fake-create-key"));
+    try t.expect((try tester.node("Add")).semantic.button.disabled);
+    try tester.click("More settings");
+    try tester.click("Create from a preset (optional)");
+    try tester.click("Preset A");
+    try t.expectEqualStrings("https://preset-a.test/v1", (try tester.node("API URL")).semantic.textbox.value.?);
+    try tester.click("API URL");
+    tester.key(.a, .{ .ctrl = true });
+    tester.typeText("https://custom.test/api");
+    try tester.click("Create from a preset (optional)");
+    try tester.click("Preset B");
+    try tester.click("Add");
+    const action = host.page.action.?.create;
+    try t.expectEqualStrings("https://custom.test/api", action.url);
+    try t.expectEqual(@as(usize, 1), action.protocol);
+    try t.expectEqualStrings("fake-create-key", action.key.?);
+    try t.expectEqualStrings("openai", action.avatar.?);
+    host.page.status = .saved;
+    host.page.clearAction();
+    tester.frame(view);
+    try tester.click("New provider");
+    try tester.click("Provider name");
+    tester.typeText("No endpoint yet");
+    try tester.click("Add");
+    try t.expect(host.page.action.?.create.key == null);
+    try t.expectEqualStrings("", host.page.action.?.create.url);
+}
+
+test "canceling provider creation discards the secret and ignores late avatar results" {
+    const t = std.testing;
+    var host: PageHost = .{ .page = editor.Page.init(t.allocator) };
+    defer host.page.deinit();
+    host.page.options.can_import_avatar = true;
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 850, .h = 740 } });
+    defer tester.deinit();
+    const view = ui.View.init(&host, PageHost.draw);
+    tester.frame(view);
+    try tester.click("New provider");
+    tester.clickAt(.{ .x = 1, .y = 1 });
+    try t.expect(host.page.form_open);
+    try tester.click("API key");
+    tester.typeText("cancel-me");
+    try tester.click("Upload image");
+    const generation = host.page.action.?.pick_provider_avatar;
+    host.page.clearAction();
+    tester.frame(view);
+    try tester.click("Cancel");
+    try tester.click("New provider");
+    host.page.finishAvatarPick(generation, try t.allocator.dupe(u8, "late-avatar"));
+    tester.frame(view);
+    try t.expect((try tester.node("Reset avatar")).semantic.button.disabled);
+    try tester.click("Provider name");
+    tester.typeText("Fresh draft");
+    try tester.click("Add");
+    try t.expect(host.page.action.?.create.key == null);
+}

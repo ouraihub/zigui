@@ -11,6 +11,31 @@ const max_url_bytes = 2048;
 const max_model_bytes = 256;
 const model_suffix = "/v1/models";
 
+const png_prefix = "png:";
+const max_png_bytes = 512 * 1024;
+pub const max_avatar_bytes = png_prefix.len + std.base64.standard.Encoder.calcSize(max_png_bytes);
+
+pub fn avatar(scratch: Allocator, value: ?[]const u8) !void {
+    const text = value orelse return;
+    if (!std.mem.startsWith(u8, text, png_prefix)) {
+        if (text.len == 0 or text.len > 128) return error.InvalidProviderAvatar;
+        for (text) |c| if (!std.ascii.isAlphanumeric(c) and c != '_' and c != '-') return error.InvalidProviderAvatar;
+        return;
+    }
+    if (text.len > max_avatar_bytes) return error.InvalidProviderAvatar;
+    const encoded = text[png_prefix.len..];
+    const decoder = std.base64.standard.Decoder;
+    const len = decoder.calcSizeForSlice(encoded) catch return error.InvalidProviderAvatar;
+    if (len < 33 or len > max_png_bytes) return error.InvalidProviderAvatar;
+    const png = try scratch.alloc(u8, len);
+    defer scratch.free(png);
+    decoder.decode(png, encoded) catch return error.InvalidProviderAvatar;
+    if (!std.mem.startsWith(u8, png, "\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR")) return error.InvalidProviderAvatar;
+    const width = std.mem.readInt(u32, png[16..20], .big);
+    const height = std.mem.readInt(u32, png[20..24], .big);
+    if (width == 0 or height == 0 or @max(width, height) > 1024) return error.InvalidProviderAvatar;
+}
+
 pub fn name(value: []const u8) error{InvalidProviderName}!void {
     if (value.len == 0 or value.len > 64 * 4 or std.mem.trim(u8, value, " \t\r\n").len == 0)
         return error.InvalidProviderName;

@@ -17,20 +17,17 @@ pub const Popup = @typeInfo(@typeInfo(@TypeOf(ui.dialog)).@"fn".return_type.?).o
 
 pub const State = struct {
     draft: ui.EditBuffer,
-    endpoint_draft: ui.EditBuffer,
 
     pub fn init(a: std.mem.Allocator) State {
-        return .{ .draft = .init(a), .endpoint_draft = .init(a) };
+        return .{ .draft = .init(a) };
     }
 
     pub fn deinit(self: *State) void {
         self.draft.deinit();
-        self.endpoint_draft.deinit();
     }
 
-    pub fn prepare(self: *State, mode: Mode, text: []const u8) !void {
+    pub fn prepare(self: *State, text: []const u8) !void {
         try self.draft.setText(text);
-        if (mode == .create) try self.endpoint_draft.setText("");
     }
 
     pub fn draw(self: *State, c: *ui.Context, l: Locale, mode: Mode, id: u32, frame: Frame, popup: Popup) void {
@@ -38,10 +35,6 @@ pub const State = struct {
         if (mode != .delete) {
             const label = t(l, "Provider name", "服务商名称");
             submitted = ui.textField(c, label, &self.draft, .{ .key = "form-value", .placeholder = label }).submitted;
-            if (mode == .create) {
-                const endpoint = t(l, "New provider endpoint", "新服务商 API 地址");
-                submitted = ui.textField(c, endpoint, &self.endpoint_draft, .{ .key = "create-endpoint", .placeholder = "https://api.example.com/v1" }).submitted or submitted;
-            }
         }
         const row = ui.div(c).row().gap(c.theme.controls.gap);
         defer row.end();
@@ -59,8 +52,7 @@ pub const State = struct {
             return;
         }
         frame.action.* = switch (mode) {
-            .none, .keys => unreachable,
-            .create => .{ .create = .{ .name = value, .url = trimmed(self.endpoint_draft.text()) } },
+            .none, .create, .keys => unreachable,
             .rename => .{ .rename = .{ .id = id, .name = value } },
             .delete => .{ .delete = id },
         };
@@ -69,12 +61,11 @@ pub const State = struct {
 
 pub fn begin(c: *ui.Context, l: Locale, mode: Mode, open: *bool, status: Status) ?Popup {
     const width: f32 = if (mode == .keys) 520 else 440;
-    const height: f32 = if (mode == .keys) 384 else if (mode == .create) 252 else 184;
+    const height: f32 = if (mode == .keys) 384 else 184;
     const popup = ui.dialog(c, "provider-dialog", open, .{ .w = @max(0, @min(width, c.size.w - 32)), .h = @max(0, @min(height, c.size.h - 32)) }) orelse return null;
     _ = popup.panel.scrollY();
     const heading = switch (mode) {
-        .none => return popup,
-        .create => t(l, "New provider", "新建服务商"),
+        .none, .create => return popup,
         .rename => t(l, "Provider settings", "服务商设置"),
         .delete => t(l, "Delete this provider and its configuration?", "删除此服务商及其配置？"),
         .keys => t(l, "Manage keys", "管理密钥"),

@@ -103,6 +103,7 @@ pub fn message(status: Status, l: Locale) ?[]const u8 {
         .last_line => t(l, "The last endpoint cannot be removed.", "不能删除唯一的线路。"),
         .duplicate => t(l, "This entry already exists.", "此条目已存在。"),
         .invalid_input => t(l, "Enter a valid, nonempty value.", "请输入有效的非空值。"),
+        .avatar_failed => t(l, "Could not read the avatar. Choose a PNG, JPEG, GIF, or ICO up to 512 KiB and 1024 pixels per side.", "无法读取头像。请选择不超过 512 KiB、边长不超过 1024 像素的 PNG、JPEG、GIF 或 ICO。"),
         .canceled => t(l, "Operation canceled.", "操作已取消。"),
     };
 }

@@ -103,6 +103,8 @@ const ModelMetadataMap = std.json.ArrayHashMap(ModelMetadata);
 pub const Provider = struct {
     id: u32,
     name: []const u8,
+    /// Built-in identifier or `png:` followed by standard base64 PNG bytes.
+    avatar: ?[]const u8 = null,
     enabled: bool = false,
     /// Base URLs in user-defined order. The first line is the default.
     lines: []const []const u8,
@@ -183,6 +185,11 @@ pub const Draft = struct {
     lines: []const []const u8,
     models: []const []const u8 = &.{},
     enabled: bool = false,
+    /// Protocol for the initial route, if any.
+    protocol: Protocol = .openai_chat,
+    /// Optional initial key, already sealed with the provider vault.
+    ciphertext: ?[]const u8 = null,
+    avatar: ?[]const u8 = null,
 };
 
 pub const Mutation = union(enum) {

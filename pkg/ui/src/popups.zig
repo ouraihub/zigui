@@ -91,6 +91,14 @@ pub fn dialog(c: *Context, key: []const u8, open: *bool, size: types.Size) ?Popu
     }, size, 0, .dialog, null);
 }
 
+/// A centered modal that preserves drafts on backdrop clicks; Escape still dismisses it.
+pub fn fixedDialog(c: *Context, key: []const u8, open: *bool, size: types.Size) ?Popup {
+    return popup(c, key, open, .{
+        .x = (c.size.w - size.w) / 2,
+        .y = (c.size.h - size.h) / 2,
+    }, size, 0, .fixed_dialog, null);
+}
+
 fn popup(
     c: *Context,
     key: []const u8,
@@ -98,7 +106,7 @@ fn popup(
     pos: types.Point,
     size: types.Size,
     top: f32,
-    mode: enum { menu, scoped, dialog },
+    mode: enum { menu, scoped, dialog, fixed_dialog },
     opener: ?types.Id,
 ) ?Popup {
     c.key(key);
@@ -117,7 +125,7 @@ fn popup(
         state.previous = opener orelse c.focus;
         c.focus = 0;
     }
-    if (mode == .dialog) _ = backdrop.bg(types.Color.black.withAlpha(0.35));
+    if (mode == .dialog or mode == .fixed_dialog) _ = backdrop.bg(types.Color.black.withAlpha(0.35));
     c.node(backdrop.index).modal_scope = mode != .menu;
     c.node(backdrop.index).focus_scope = true;
     const outside = backdrop.interact(.{ .focusable = false, .preserve_focus = opener != null, .cursor = .arrow });
@@ -129,7 +137,7 @@ fn popup(
     c.node(panel.index).semantic = .group;
     _ = panel.interact(.{ .focusable = false, .preserve_focus = opener != null, .cursor = .arrow });
     const p: Popup = .{ .c = c, .backdrop = backdrop, .panel = panel, .open = open, .state = state };
-    if (outside.clicked) {
+    if (outside.clicked and mode != .fixed_dialog) {
         p.dismiss();
         p.end();
         return null;

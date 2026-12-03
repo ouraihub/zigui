@@ -12,6 +12,7 @@ pub const max_keys = provider.max_keys;
 pub const max_key_bytes = provider.max_key_bytes;
 pub const max_models = provider.max_models;
 pub const modelGroup = provider.modelGroup;
+pub const presets = provider.presets;
 
 pub fn previewRoute(a: Allocator, url: []const u8, protocol: api.Protocol) ?[]const u8 {
     return provider.modelsUrl(a, url, providerProtocol(protocol)) catch null;
@@ -136,6 +137,7 @@ pub const Service = struct {
             row.* = .{
                 .id = item.id,
                 .name = item.name,
+                .avatar = item.avatar,
                 .enabled = item.enabled,
                 .preferred = preferred,
                 .can_delete = !preferred,
@@ -214,8 +216,19 @@ pub const Service = struct {
         const change: provider.Mutation = switch (command) {
             .cancel_probe => unreachable,
             .create => |x| blk: {
+                const has_url = std.mem.trim(u8, x.url, " \t\r\n").len != 0;
+                if (x.key) |key| {
+                    if (!has_url) return error.InvalidProviderLines;
+                    ciphertext = try provider.seal(self.gpa, key);
+                }
                 new_line[0] = x.url;
-                break :blk .{ .add = .{ .name = x.name, .lines = &new_line } };
+                break :blk .{ .add = .{
+                    .name = x.name,
+                    .lines = if (has_url) &new_line else &.{},
+                    .protocol = providerProtocol(x.protocol),
+                    .ciphertext = ciphertext,
+                    .avatar = x.avatar,
+                } };
             },
             .rename => |x| .{ .edit = .{ .id = x.id, .draft = .{
                 .name = x.name,

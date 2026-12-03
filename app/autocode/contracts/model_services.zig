@@ -20,6 +20,8 @@ pub const Key = struct { id: u32, label: []const u8, enabled: bool };
 pub const Provider = struct {
     id: u32,
     name: []const u8,
+    /// Built-in identifier or `png:` followed by standard base64 PNG bytes.
+    avatar: ?[]const u8 = null,
     enabled: bool,
     preferred: bool,
     can_delete: bool,
@@ -34,7 +36,14 @@ pub const Provider = struct {
 
 /// Existing route indices are meaningful only against the revision supplied with a command.
 pub const Command = union(enum) {
-    create: struct { name: []const u8, url: []const u8 },
+    create: struct {
+        name: []const u8,
+        url: []const u8 = "",
+        protocol: Protocol = .openai_chat,
+        /// Plaintext input consumed by the service; only its sealed form is stored.
+        key: ?[]const u8 = null,
+        avatar: ?[]const u8 = null,
+    },
     rename: struct { id: u32, name: []const u8 },
     delete: u32,
     enable: struct { id: u32, enabled: bool },

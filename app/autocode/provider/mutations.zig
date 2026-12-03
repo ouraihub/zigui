@@ -22,15 +22,28 @@ pub fn apply(scratch: Allocator, a: Allocator, store: *Store, change: Mutation, 
             try validation.lines(draft.lines);
             if (draft.lines.len == 0 and draft.enabled) return error.InvalidProviderLines;
             try validation.models(scratch, draft.models);
+            try validation.avatar(scratch, draft.avatar);
             const items = try a.alloc(Provider, old.len + 1);
             @memcpy(items[0..old.len], old);
-            items[old.len] = .{
+            const item = &items[old.len];
+            item.* = .{
                 .id = store.next_id,
                 .name = try a.dupe(u8, draft.name),
+                .avatar = if (draft.avatar) |avatar| try a.dupe(u8, avatar) else null,
                 .lines = try strings.clone(a, draft.lines),
                 .models = try strings.clone(a, draft.models),
                 .enabled = draft.enabled,
             };
+            if (item.lines.len != 0 and draft.protocol != .openai_chat) {
+                item.line_protocols = .{};
+                try item.line_protocols.?.map.put(a, item.lines[0], draft.protocol);
+            }
+            if (draft.ciphertext) |ciphertext| try saveKey(a, item, &store.next_key_id, .{
+                .id = item.id,
+                .key_id = null,
+                .label = "",
+                .ciphertext = ciphertext,
+            }, authenticateCiphertext);
             store.next_id += 1;
             store.providers = items;
         },

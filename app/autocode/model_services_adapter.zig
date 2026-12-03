@@ -24,6 +24,16 @@ const protocol_labels = labels: {
     };
     break :labels labels;
 };
+const preset_choices = choices: {
+    const Preset = @FieldType(component.page.Options, "presets");
+    var result: [backend.presets.len]@typeInfo(Preset).pointer.child = undefined;
+    for (backend.presets, &result) |preset, *choice| choice.* = .{
+        .name = preset.name,
+        .url = preset.base_url,
+        .protocol = @backingInt(@field(api.Protocol, @tagName(preset.protocol))),
+    };
+    break :choices result;
+};
 
 fn previewRoute(a: Allocator, url: []const u8, index: usize) ?[]const u8 {
     if (index >= protocols.len) return null;
@@ -45,6 +55,8 @@ pub const Host = struct {
         const view = if (page.services) |*view| view else return;
         view.options = .{
             .protocols = &protocol_labels,
+            .presets = &preset_choices,
+            .can_import_avatar = true,
             .preview_url = previewRoute,
             .candidate_purpose = candidatePurpose,
             .candidate_group = backend.modelGroup,
@@ -89,6 +101,7 @@ pub const Host = struct {
             dest.* = .{
                 .id = row.id,
                 .name = row.name,
+                .avatar = row.avatar,
                 .enabled = row.enabled,
                 .preferred = row.preferred,
                 .can_delete = row.can_delete,
@@ -146,6 +159,26 @@ pub const Host = struct {
         self.service.stop();
     }
 
+    pub fn afterWindowFrame(self: *Host, page: *Page, window: *ui.platform.Window, locale: @import("autocode_i18n").Locale) void {
+        if (page.open and page.section == .services) if (page.services) |*view| if (view.action) |action| {
+            if (action == .pick_provider_avatar) {
+                view.clearAction();
+                view.finishAvatarPick(action.pick_provider_avatar, self.pickAvatar(window, locale));
+                if (!window.closed) window.waker().wake();
+                return;
+            }
+        };
+        self.afterFrame(page, window.waker(), window.ctx.clipboard);
+    }
+
+    fn pickAvatar(self: *Host, window: *ui.platform.Window, locale: @import("autocode_i18n").Locale) !?[]u8 {
+        const a = self.service.gpa;
+        const title = if (locale == .zh_cn) "选择服务商头像（PNG、JPEG、GIF、ICO）" else "Choose provider avatar (PNG, JPEG, GIF, ICO)";
+        const path = try window.pickPath(a, title, .file) orelse return null;
+        defer a.free(path);
+        return try @import("platform/windows/provider_avatar_import.zig").load(a, self.service.io, path);
+    }
+
     pub fn afterFrame(self: *Host, page: *Page, waker: base.Waker, clipboard: ?Clipboard) void {
         const view = if (page.services) |*view| view else return;
         if (!page.open or page.section != .services) {
@@ -156,6 +189,10 @@ pub const Host = struct {
         }
         if (!view.discovery.is_open) self.service.clearDiscovery();
         const action = view.action orelse return;
+        if (action == .pick_provider_avatar) {
+            view.clearAction();
+            return;
+        }
         const status = self.apply(view, action, waker, clipboard) catch |err| failureStatus(action, err);
         view.status = status;
         self.publish(page);
@@ -229,7 +266,7 @@ pub const Host = struct {
         };
         return switch (outcome) {
             .saved => |id| blk: {
-                if (id) |created| view.selected = created;
+                if (id) |created| view.pending_provider = created;
                 view.key_check_len = 0;
                 break :blk .saved;
             },
@@ -253,7 +290,13 @@ pub const Host = struct {
 
 fn toCommand(view: *const ModelPage, action: ModelPage.Action, edits: []api.ModelEdit) !api.Command {
     return switch (action) {
-        .create => |x| .{ .create = .{ .name = x.name, .url = x.url } },
+        .create => |x| .{ .create = .{
+            .name = x.name,
+            .url = x.url,
+            .key = x.key,
+            .avatar = x.avatar,
+            .protocol = if (x.protocol < protocols.len) protocols[x.protocol] else return error.InvalidInput,
+        } },
         .rename => |x| .{ .rename = .{ .id = x.id, .name = x.name } },
         .delete => |id| .{ .delete = id },
         .enable => |x| .{ .enable = .{ .id = x.id, .enabled = x.enabled } },
@@ -336,6 +379,7 @@ fn failureStatus(action: ModelPage.Action, err: anyerror) component.page.Status 
         error.ClearKeyBeforeChangingLines => .key_origin_changed,
         error.ProviderKeyLimit => .key_limit,
         error.ProviderKeyMissing => .key_missing,
+        error.InvalidProviderAvatar => .avatar_failed,
         error.InvalidSealedProviderKey, error.InvalidProviderKey, error.CredentialUnsealFailed, error.CredentialSealFailed, error.CredentialVaultUnavailable => .key_failed,
         error.ClipboardUnavailable => switch (action) {
             .copy_key => .key_failed,

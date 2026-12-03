@@ -229,7 +229,7 @@ fn settingsAfterFrame(ptr: *anyopaque) void {
     const self: *Workbench = @ptrCast(@alignCast(ptr));
     const window = self.settings_window.?;
     const waker = window.waker();
-    if (self.model_services) |host| host.afterFrame(&self.shell.preferences, waker, window.ctx.clipboard);
+    if (self.model_services) |host| host.afterWindowFrame(&self.shell.preferences, window, self.shell.locale);
     partners.update(self, waker);
     if (self.shell.preferences.requested != null or self.shell.security.prompt.result != null) self.window.waker().wake();
 }
@@ -334,9 +334,7 @@ pub fn afterFrame(self: *Workbench) void {
         };
     }
     if (self.settings_window == null) {
-        if (self.model_services) |host| {
-            host.afterFrame(page, self.window.waker(), self.window.ctx.clipboard);
-        }
+        if (self.model_services) |host| host.afterWindowFrame(page, self.window, self.shell.locale);
         partners.update(self, self.window.waker());
     }
 }
