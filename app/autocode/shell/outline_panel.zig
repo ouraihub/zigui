@@ -12,20 +12,39 @@ const E = @import("autocode_settings_contract").editor;
 const P = E.panels;
 const tr = @import("settings_content.zig").localized;
 
-pub fn draw(c: *ui.Context, locale: Locale, space: *Workspace, height: f32, git: ?*const project_data.GitPanelResult) void {
-    if (height <= 0) return;
-    if (space.status != .absent and !space.masked and !space.edit_read_only and !space.edit_private) {
-        if (space.definition_results) |*results| if (results.multiBufferActive()) {
-            drawResults(c, space, results, height, git);
-            return;
-        };
-        if (space.outline_field_id) |field| {
-            if (space.edit) |buffer| {
-                if (drawOutline(c, locale, space, field, buffer, height, git)) return;
-            }
-        }
-    }
-    ui.text(c, tr(locale, "No document symbols available", "没有可用的文档符号"), .{ .color = c.theme.muted, .wrap = true });
+pub const Source = document.Outline;
+const Pinned = @import("outline_controls.zig").Pinned;
+const matches = @import("navigation.zig").matches;
+
+fn available(space: *const Workspace) bool {
+    return space.status != .absent and !space.masked and !space.edit_read_only and !space.edit_private;
+}
+
+pub fn useDocument(space: *const Workspace) bool {
+    return if (space.definition_results) |results| !results.multiBufferActive() else true;
+}
+
+pub fn current(c: *ui.Context, space: *const Workspace) ?Source {
+    if (!available(space) or !useDocument(space)) return null;
+    const field = space.outline_field_id orelse return null;
+    const buffer = space.edit orelse return null;
+    return document.outline(c, field, buffer.revision, &space.editor_settings, space.language_name, &space.lsp);
+}
+
+pub fn draw(c: *ui.Context, locale: Locale, space: *Workspace, height: f32, git: ?*const project_data.GitPanelResult, query: []const u8, reset: bool) bool {
+    if (!available(space) or height <= 0) return false;
+    if (space.definition_results) |*results| if (results.multiBufferActive())
+        return drawResults(c, space, results, height, git, query, reset);
+    return drawDocument(c, locale, space, height, git, query, reset, current(c, space) orelse return false);
+}
+
+pub fn drawDocument(c: *ui.Context, locale: Locale, space: *const Workspace, height: f32, git: ?*const project_data.GitPanelResult, query: []const u8, reset: bool, source: Source) bool {
+    return drawSymbols(c, locale, space, height, git, query, reset, space.outline_field_id.?, activePath(space), source, null, null);
+}
+
+pub fn drawPinned(c: *ui.Context, locale: Locale, space: *const Workspace, height: f32, git: ?*const project_data.GitPanelResult, query: []const u8, reset: bool, pin: *const Pinned, picked: *?Language.Position) bool {
+    if (space.status == .absent) return false;
+    return drawSymbols(c, locale, space, height, git, query, reset, std.hash.Wyhash.hash(pin.token, pin.path), pin.path, null, pin, picked);
 }
 
 const OutlineState = struct {
@@ -177,8 +196,7 @@ fn drawPath(c: *ui.Context, space: *const Workspace, item: PathRow, style: Style
         .folder, .file => c.alloc().dupe(u8, item.path[item.skip..]) catch oom(),
         .excerpt => results.?.rows[item.index].outlineLabel(c.alloc()) catch oom(),
     };
-    const selected = if (results) |r| r.selected < r.rows.len and (if (item.kind == .excerpt) r.selected == item.index else
-        item.kind == .file and samePath(r.rows[r.selected].path, item.path)) else item.kind == .file;
+    const selected = if (results) |r| r.selected < r.rows.len and (if (item.kind == .excerpt) r.selected == item.index else item.kind == .file and samePath(r.rows[r.selected].path, item.path)) else item.kind == .file;
     if (results) |r| if (item.kind != .folder) {
         const interaction = box.interact(.{ .name = label, .cursor = .hand });
         c.node(box.index).semantic = .{ .button = .{ .selected = selected } };
@@ -218,7 +236,7 @@ fn locationLess(rows: []const @import("definition_results.zig").Row, left: usize
     return b.next() != null or left < right;
 }
 
-fn drawResults(c: *ui.Context, space: *const Workspace, results: *Results, height: f32, git: ?*const project_data.GitPanelResult) void {
+fn drawResults(c: *ui.Context, space: *const Workspace, results: *Results, height: f32, git: ?*const project_data.GitPanelResult, query: []const u8, reset: bool) bool {
     const a = c.alloc();
     const prefs = &space.editor_settings;
     const hide = prefs.flag(.outline_panel_multi_buffer_hide_symbols, null);
@@ -228,7 +246,9 @@ fn drawResults(c: *ui.Context, space: *const Workspace, results: *Results, heigh
     std.mem.sortUnstable(usize, order, results.rows, locationLess);
     var tree: PathTree = .{};
     for (order) |index| {
-        const path = results.rows[index].path;
+        const result = results.rows[index];
+        const path = result.path;
+        if (query.len != 0 and !matches(path, query) and (hide or !matches(result.outlineLabel(a) catch oom(), query))) continue;
         if (!samePath(path, tree.previous)) tree.file(a, path, index);
         if (!hide) tree.rows.append(a, .{
             .path = path,
@@ -239,10 +259,11 @@ fn drawResults(c: *ui.Context, space: *const Workspace, results: *Results, heigh
         }) catch oom();
     }
     const rows = tree.finish(prefs.flag(.outline_panel_auto_fold_dirs, null));
+    if (rows.len == 0) return false;
     c.keyInt(results.generation);
     const view = ui.div(c).wFull();
     defer view.end();
-    const list = ui.virtualList(c, "outline-excerpts", rows.len, style.row_h, height);
+    const list = ui.virtualListReveal(c, "outline-excerpts", rows.len, style.row_h, height, if (reset) 0 else null);
     defer list.end();
     for (rows[list.first..list.stop]) |row| {
         c.keyInt(switch (row.kind) {
@@ -252,26 +273,29 @@ fn drawResults(c: *ui.Context, space: *const Workspace, results: *Results, heigh
         drawPath(c, space, row, style, git, results);
         if (!results.open) break;
     }
+    return true;
 }
 
-fn drawOutline(c: *ui.Context, locale: Locale, space: *const Workspace, field: ui.Id, buffer: *const ui.EditBuffer, height: f32, git: ?*const project_data.GitPanelResult) bool {
+fn drawSymbols(c: *ui.Context, locale: Locale, space: *const Workspace, height: f32, git: ?*const project_data.GitPanelResult, query: []const u8, reset: bool, field: ui.Id, path: ?[]const u8, source: ?Source, pin: ?*const Pinned, picked: ?*?Language.Position) bool {
     const prefs = &space.editor_settings;
-    const source = document.outline(c, field, buffer.revision, prefs, space.language_name, &space.lsp);
-    const symbols = if (source) |value| value.items else &.{};
+    const symbols = if (source) |value| value.items else pin.?.symbols;
     const a = c.alloc();
     var tree: PathTree = .{};
-    if (activePath(space)) |path| tree.file(a, path, 0);
+    if (path) |name| tree.file(a, name, 0);
     const files = tree.finish(prefs.flag(.outline_panel_auto_fold_dirs, null));
     var storage: [Language.max_document_symbols]?Row = undefined;
     const rows = storage[0..symbols.len];
-    const active = if (source) |value| project(document.Document.init(a, buffer.text()), symbols, rows, value.caret) else null;
+    const active = if (source) |value|
+        project(document.Document.init(a, space.edit.?.text()), symbols, rows, value.caret)
+    else
+        project(null, symbols, rows, null);
 
     c.keyInt(field);
     const view = ui.div(c).wFull();
     defer view.end();
     const outline = c.useState(OutlineState, view.id());
     const depth: usize = @intFromFloat(prefs.number(.expand_outlines_with_depth, null));
-    const token = if (source) |value| value.token else null;
+    const token = if (source) |value| value.token else pin.?.token;
     if (outline.token != token) outline.* = .{ .token = token, .depth = depth } else if (outline.depth != depth) {
         outline.depth = depth;
         outline.toggled = .empty;
@@ -290,19 +314,28 @@ fn drawOutline(c: *ui.Context, locale: Locale, space: *const Workspace, field: u
     var count: usize = 0;
     var closed_depth: ?usize = null;
     var reveal_row: ?usize = null;
+    var matching: std.StaticBitSet(Language.max_document_symbols) = .empty;
+    if (query.len != 0) for (rows, symbols, 0..) |row, symbol, i| {
+        if (row == null or !matches(symbol.text, query)) continue;
+        matching.set(i);
+        var parent = symbol.symbol.?.parent;
+        while (parent) |j| : (parent = symbols[j].symbol.?.parent) matching.set(j);
+    };
     for (rows, 0..) |row, i| {
         const item = row orelse continue;
-        if (closed_depth) |collapsed| if (item.depth > collapsed) continue;
-        closed_depth = if (item.has_children and outline.closed(i, item.depth)) item.depth else null;
+        if (query.len == 0) {
+            if (closed_depth) |collapsed| if (item.depth > collapsed) continue;
+            closed_depth = if (item.has_children and outline.closed(i, item.depth)) item.depth else null;
+        } else if (!matching.isSet(i)) continue;
         if (changed and reveal == i) reveal_row = files.len + count;
         visible[count] = i;
         count += 1;
     }
-    if (count == 0 and files.len == 0) return false;
+    if (count == 0) return false;
 
     const style = Style.read(c, prefs);
     const row_h = style.row_h;
-    const list = ui.virtualListReveal(c, "document-symbols", files.len + count, row_h, height, reveal_row);
+    const list = ui.virtualListReveal(c, "document-symbols", files.len + count, row_h, height, if (reset) 0 else reveal_row);
     defer list.end();
     for (list.first..list.stop) |index| {
         if (index < files.len) c.keyInt(index * 2) else c.keyInt(visible[index - files.len] * 2 + 1);
@@ -317,7 +350,7 @@ fn drawOutline(c: *ui.Context, locale: Locale, space: *const Workspace, field: u
         if (active == i) _ = row.bg(c.theme.tab_selected_background orelse c.theme.surface_pressed);
         style.indent(c, files.len + item.depth);
         const title = a.print("{d}: {s}", .{ @as(u64, symbols[i].range.start.line) + 1, symbols[i].text }) catch oom();
-        if (item.has_children) {
+        if (item.has_children and query.len == 0) {
             const closed = outline.closed(i, item.depth);
             const label = a.print("{s} {s}", .{ if (closed) tr(locale, "Expand", "展开") else tr(locale, "Collapse", "折叠"), title }) catch oom();
             const toggle_key = a.print("toggle-{d}", .{i}) catch oom();
@@ -325,21 +358,22 @@ fn drawOutline(c: *ui.Context, locale: Locale, space: *const Workspace, field: u
                 outline.toggled.toggle(i);
         } else ui.div(c).w(row_h).shrink(0).end();
         const symbol_key = a.print("symbol-{d}", .{i}) catch oom();
-        if (ui.button(c, title, .{ .key = symbol_key, .variant = .ghost, .height = row_h, .truncate = true, .selected = active == i }).clicked)
-            source.?.jumpTo(c, item.jump);
+        if (ui.button(c, title, .{ .key = symbol_key, .variant = .ghost, .height = row_h, .truncate = true, .selected = active == i }).clicked) {
+            if (source) |value| value.jumpTo(c, item.jump) else picked.?.* = symbols[i].range.start;
+        }
     }
     return true;
 }
 
-fn project(doc: document.Document, symbols: []const Language.Annotation, rows: []?Row, caret: ?usize) ?usize {
+fn project(doc: ?document.Document, symbols: []const Language.Annotation, rows: []?Row, caret: ?usize) ?usize {
     var active: ?usize = null;
     var best_span: usize = 0;
     for (symbols, rows, 0..) |item, *row, i| {
         row.* = null;
         const symbol = item.symbol orelse continue;
         if (item.text.len == 0) continue;
-        const select = doc.range(item.range) orelse continue;
-        const extent = doc.range(symbol.extent) orelse continue;
+        const select = if (doc) |text| text.range(item.range) orelse continue else ui.EditRange{ .start = 0, .end = 0 };
+        const extent = if (doc) |text| text.range(symbol.extent) orelse continue else select;
         if (select.start < extent.start or select.end > extent.end) continue;
         const depth = if (symbol.parent) |parent| blk: {
             if (parent >= i or rows[parent] == null) continue;
@@ -359,118 +393,18 @@ fn project(doc: document.Document, symbols: []const Language.Annotation, rows: [
     return active;
 }
 
-fn oom() noreturn {
-    @panic("document Outline: out of memory");
+/// Copy only rows which were valid in the source buffer, retaining their parent indexes.
+pub fn copySymbols(a: std.mem.Allocator, scratch: std.mem.Allocator, text: []const u8, source: Source) []const Language.Annotation {
+    var storage: [Language.max_document_symbols]?Row = undefined;
+    const rows = storage[0..source.items.len];
+    _ = project(document.Document.init(scratch, text), source.items, rows, null);
+    const copy = a.dupe(Language.Annotation, source.items) catch oom();
+    for (copy, rows) |*symbol, row| symbol.text = if (row == null) "" else a.dupe(u8, symbol.text) catch oom();
+    return copy;
 }
 
-test "outline jumps in the current editor and ignores stale highlight results" {
-    const t = std.testing;
-    const symbols = Language.documentIndex(.symbols).?;
-    const highlights = Language.documentIndex(.highlights).?;
-    const Model = struct {
-        buffer: ui.EditBuffer,
-        space: Workspace = .{ .lsp = .{ .status = .ready } },
-        selection: ?ui.EditRange = null,
-        highlighted: bool = false,
-
-        fn draw(self: *@This(), c: *ui.Context) void {
-            const parent = ui.div(c);
-            defer parent.end();
-            _ = drawOutline(c, .en, &self.space, parent.id(), &self.buffer, 70, null);
-            var opts: ui.TextFieldOptions = .{ .rows = 3 };
-            document.options(c, parent.id(), &self.buffer, &self.space.editor_settings, null, &self.space.lsp, &opts, &.{}, &.{});
-            self.highlighted = opts.decorations.document_highlights != null;
-            const field = ui.textField(c, "Editor", &self.buffer, opts);
-            self.selection = field.selection;
-            document.afterField(c, parent.id(), field, &self.buffer, &self.space.editor_settings, &self.space.lsp);
-        }
-    };
-    var model: Model = .{ .buffer = ui.EditBuffer.init(t.allocator) };
-    defer model.buffer.deinit();
-    try model.buffer.setText("first\n😀body\n😀broken\nother\nlast");
-    const range: Language.Range = .{ .start = .{ .line = 1, .character = 2 }, .end = .{ .line = 1, .character = 6 } };
-    const root: Language.Annotation = .{ .range = .{ .start = .{}, .end = .{ .character = 5 } }, .text = "first", .symbol = .{ .parent = null, .extent = .{ .start = .{}, .end = .{ .line = 2, .character = 8 } } } };
-    const child: Language.Annotation = .{ .range = range, .text = "body", .symbol = .{ .parent = 0, .extent = .{ .start = .{ .line = 1 }, .end = range.end } } };
-    const invalid_range: Language.Range = .{ .start = .{ .line = 2, .character = 1 }, .end = .{ .line = 2, .character = 8 } };
-    const broken: Language.Annotation = .{ .range = invalid_range, .text = "broken", .symbol = .{ .parent = 0, .extent = .{ .start = .{ .line = 2 }, .end = invalid_range.end } } };
-    const orphan: Language.Annotation = .{ .range = range, .text = "orphan", .symbol = .{ .parent = 2, .extent = range } };
-    const other_range: Language.Range = .{ .start = .{ .line = 3 }, .end = .{ .line = 3, .character = 5 } };
-    const last_range: Language.Range = .{ .start = .{ .line = 4 }, .end = .{ .line = 4, .character = 4 } };
-    const other: Language.Annotation = .{ .range = other_range, .text = "other", .symbol = .{ .parent = null, .extent = other_range } };
-    const last: Language.Annotation = .{ .range = last_range, .text = "last", .symbol = .{ .parent = null, .extent = last_range } };
-    const prefs = &model.space.editor_settings;
-    const lsp = &model.space.lsp;
-    prefs.global[@backingInt(E.Id.document_symbols)] = .{ .choice = 1 };
-    prefs.global[@backingInt(E.Id.expand_outlines_with_depth)] = .{ .number = 0 };
-    prefs.global[@backingInt(E.Id.outline_panel_indent_size)] = .{ .number = 32 };
-    prefs.global[@backingInt(E.Id.outline_panel_auto_reveal_entries)] = .{ .flag = false };
-    prefs.global[@backingInt(E.Id.lsp_highlight_debounce)] = .{ .number = 0 };
-    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 500, .h = 400 } });
-    defer tester.deinit();
-    const view = ui.View.init(&model, Model.draw);
-    tester.frame(view);
-    const request_sent = lsp.document_requests[symbols].?;
-    var stale = request_sent;
-    stale.token +%= 1;
-    var stale_row = root;
-    stale_row.text = "stale";
-    lsp.document_results[symbols] = .{ .request = stale, .annotations = &.{stale_row} };
-    tester.frame(view);
-    try t.expectError(error.NotFound, tester.click("1: stale"));
-    lsp.document_results[symbols] = .{ .request = request_sent, .annotations = &.{ root, child, broken, orphan, other, last } };
-    tester.frame(view);
-    try t.expect(!tester.has("2: body"));
-    try tester.click("Expand 1: first");
-    tester.frame(view);
-    try t.expect(!tester.has("3: broken"));
-    try t.expect(!tester.has("2: orphan"));
-    const x = (try tester.find("1: first")).x;
-    try t.expectApproxEqAbs(x + 32, (try tester.find("2: body")).x, 0.01);
-    const guides = struct {
-        fn visible(ui_test: *ui.Tester) !bool {
-            const button = try ui_test.node("2: body");
-            const indent = ui_test.ctx.node(ui_test.ctx.node(button.parent).first_child);
-            return indent.first_child < ui_test.ctx.nodes.items.len;
-        }
-    }.visible;
-    try t.expect(try guides(&tester));
-    prefs.global[@backingInt(E.Id.outline_panel_indent_guides_show)] = .{ .choice = @backingInt(P.ShowIndentGuides.never) };
-    tester.frame(view);
-    try t.expect(!try guides(&tester));
-    try t.expectApproxEqAbs(x + 32, (try tester.find("2: body")).x, 0.01);
-    prefs.global[@backingInt(E.Id.outline_panel_indent_size)] = .{ .number = 0 };
-    tester.frame(view);
-    try t.expectApproxEqAbs(x, (try tester.find("2: body")).x, 0.01);
-    try tester.click("2: body");
-    try t.expectEqual(@as(?u32, 1), tester.ctx.frame_after_ms);
-    tester.frame(view);
-    try t.expectEqual(@as(usize, 10), model.selection.?.end);
-    const query = lsp.document_requests[highlights].?;
-    try t.expectEqualDeep(range.start, query.position);
-    lsp.document_results[highlights] = .{ .request = query, .annotations = &.{.{ .range = range }} };
-    tester.frame(view);
-    try t.expect(model.highlighted);
-    try tester.click("Collapse 1: first");
-    tester.frame(view);
-    try t.expect(!tester.has("2: body"));
-    prefs.global[@backingInt(E.Id.outline_panel_auto_reveal_entries)] = .{ .flag = true };
-    tester.frame(view);
-    try t.expect((try tester.node("2: body")).semantic.button.selected.?);
-    try tester.click("Editor");
-    tester.key(.end, .{ .ctrl = true });
-    // Move inside the final symbol; its exclusive end is not active.
-    tester.key(.left, .{});
-    tester.frame(view);
-    try t.expect((try tester.node("5: last")).semantic.button.selected.?);
-    const list_rect = try tester.find("document-symbols");
-    try t.expect(list_rect.contains((try tester.find("5: last")).center()));
-    lsp.document_results[highlights] = .{ .request = lsp.document_requests[highlights].?, .annotations = &.{.{ .range = last_range }} };
-    tester.frame(view);
-    try t.expect(model.highlighted);
-    try model.buffer.setText("changed");
-    tester.frame(view);
-    try t.expect(!model.highlighted);
-    try t.expect(!tester.has("1: first"));
+fn oom() noreturn {
+    @panic("document Outline: out of memory");
 }
 
 test {

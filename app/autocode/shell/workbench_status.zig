@@ -54,7 +54,7 @@ pub fn draw(s: *Shell, c: *ui.Context) void {
         const count = c.alloc().print("{s} {d}", .{ tr(s.locale, "Diagnostics", "诊断"), s.workspace.lsp.diagnostic_lines.len }) catch "";
         if (button(c, "status-diagnostics", count)) s.workspace.jumpTo(s.workspace.lsp.diagnostic_lines[0].line, 0);
     }
-    if (prefs.flag(.outline_panel_button, null)) panelButton(s, c, .outline_panel, "status-outline", .file, s.panelSelected(.outline), h);
+    if (prefs.flag(.outline_panel_button, null) and !prefs.flag(.activity_bar_show, null)) panelButton(s, c, .outline_panel, "status-outline", .file, s.panelSelected(.outline), h);
     if (!prefs.flag(.git_disable_git, null) and prefs.flag(.git_panel_button, null)) {
         if (!prefs.flag(.activity_bar_show, null)) panelButton(s, c, .git_panel, "status-git", .git_branch, s.panelSelected(.git), h);
         if (@import("git_panel.zig").count(prefs, if (s.git_panel) |*result| result else null)) |count| {

@@ -215,6 +215,7 @@ fn stop(app: *Workbench) void {
         chat.projectChanged();
     }
     app.language.reset(&app.shell.workspace.lsp, app.allocator);
+    app.shell.outline.unpin();
     app.definition_target = null;
     app.debugger.stop(app);
     app.git_remote.stop(app);

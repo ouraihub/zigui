@@ -327,6 +327,7 @@ pub const Workbench = struct {
         const self: *Workbench = @ptrCast(@alignCast(ptr));
         defer self.shell.git_actions.request = null; // Consume snapshot and editor borrows in this frame.
         defer self.shell.terminal_tabs.action = null;
+        defer self.shell.outline.picked = null;
         defer {
             var title: [1024]u8 = undefined;
             self.window.setTitle(self.shell.windowTitle(&title));
@@ -384,6 +385,10 @@ pub const Workbench = struct {
             }
         }
         const space = &self.shell.workspace;
+        if (space.open_request == null) if (self.shell.outline.picked) |point| {
+            if (self.shell.outline.pinned) |pin| definitions.openPinned(self, pin.path, pin.hash, point);
+            return;
+        };
         if (space.open_request == null) {
             const ctx = self.languageContext();
             if (space.lsp.definition != null) space.clearDefinitionResults();
@@ -610,6 +615,7 @@ pub const Workbench = struct {
     /// Moves the new snapshot into the live slot and rebinds every borrowed consumer.
     pub fn replaceConfig(self: *Workbench, next: settings.Config) void {
         self.language.reset(&self.shell.workspace.lsp, self.allocator);
+        self.shell.outline.unpin();
         const picker = &self.shell.theme_picker;
         const old = self.config;
         self.shell.setKeymap(next.keymap());

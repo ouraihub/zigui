@@ -306,6 +306,7 @@ pub fn close(app: *Workbench) void {
     app.shell.navigation.deinit();
     app.shell.panel_search.deinit();
     app.shell.panel_search.mode = .project;
+    app.shell.outline.deinit();
     app.git_panel_requested = false;
     if (app.shell.git_panel) |*result| result.deinit();
     app.shell.git_panel = null;

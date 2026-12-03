@@ -148,6 +148,11 @@ pub fn pick(app: *Workbench, ctx: Controller.Context) void {
     app.window.waker().wake();
 }
 
+pub fn openPinned(app: *Workbench, path: []const u8, hash: project.editor_file.Digest, point: @import("autocode_language_contract").State.Position) void {
+    jump(app, .{ .path = path, .point = point, .hash = hash, .draft = true }, .tab);
+    app.window.waker().wake();
+}
+
 fn jump(app: *Workbench, row: Workspace.DefinitionRow, source: @import("autocode_shell").PreviewSource) void {
     const space = &app.shell.workspace;
     if (privacy.private(app.config.general, row.path) or !trust.executionAllowed(app)) {

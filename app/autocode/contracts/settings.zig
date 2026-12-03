@@ -229,6 +229,7 @@ pub const default_keymap: []const Binding = &.{
     defaultBinding("ctrl-f", "buffer_search::Deploy"),
     defaultBinding("ctrl-shift-f", "project_search::Deploy"),
     defaultBinding("ctrl-shift-e", "project_panel::ToggleFocus"),
+    defaultBinding("ctrl-b", "workspace::ToggleLeftDock"),
     defaultBinding("alt-left", "workspace::GoBack"),
     defaultBinding("alt-right", "workspace::GoForward"),
     defaultBinding("f1", "command_palette::Toggle"),

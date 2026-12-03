@@ -107,6 +107,9 @@ pub const Center = struct {
     }
 
     pub fn removeDocument(self: *Center, app: *shell.Shell, gpa: std.mem.Allocator, i: usize, selected: bool) void {
+        if (app.outline.pinned) |pin| {
+            if (docs.samePath(pin.path, self.tabs.list.items[i].path)) app.outline.unpin();
+        }
         // A queued activation may borrow this tab's owned path.
         if (app.workspace.open_request) |path| {
             if (path.ptr == self.tabs.list.items[i].path.ptr) app.workspace.open_request = null;

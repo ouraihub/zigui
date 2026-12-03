@@ -40,6 +40,11 @@ pub fn draw(s: *Shell, c: *ui.Context, rail_width: f32) ui.Id {
             .disabled = s.workspace.status != .ready,
         }).clicked) s.toggleSidebar(.git);
     }
+    if (prefs.flag(.outline_panel_button, null) and ui.iconButton(c, "outline-panel", s.locale.text(.outline_panel), .file, .{
+        .size = side, .icon_size = icon_size, .selected = s.panelSelected(.outline),
+        .disabled = s.settingsOpen() or s.menu.open,
+        .svg = if (s.activity_icons) |cache| .{ .cache = cache, .source = @embedFile("activity_icons/activity_outline.svg") } else null,
+    }).clicked) s.toggleSidebar(.outline);
     if (prefs.flag(.debugger_button, null) and ui.iconButton(c, "debugger-panel", s.locale.text(.debugger_panel), .bolt, .{
         .size = side, .icon_size = icon_size, .selected = s.panelSelected(.debugger),
         .disabled = s.settingsOpen() or s.menu.open,

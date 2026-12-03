@@ -94,6 +94,7 @@ pub const Shell = struct {
     extensions_open: bool = false,
     navigation: nav.Picker = .{},
     panel_search: nav.Picker = .{ .mode = .project },
+    outline: @import("outline_controls.zig").State = .{},
     git_panel: ?@import("autocode_project_contract").GitPanelResult = null,
     git_diff: @import("git_diff.zig").State = .{},
     git_actions: @import("git_actions.zig").State = .{},
@@ -253,6 +254,7 @@ pub const Shell = struct {
         s.preferences.deinit();
         s.navigation.deinit();
         s.panel_search.deinit();
+        s.outline.deinit();
         if (s.git_panel) |*result| result.deinit();
         if (s.git_history_data) |*result| result.deinit();
         s.git_history_list.deinit();

@@ -315,6 +315,11 @@ fn sidePane(s: *Shell, c: *ui.Context, kind: Sidebar, dock: Dock, extent: f32, p
         }
         return b.id();
     }
+    if (kind == .outline) {
+        _ = b.p(0).gap(0);
+        @import("outline_controls.zig").draw(s, c, pane_height);
+        return b.id();
+    }
     const label = ui.div(c).row().wFull().h(c.theme.font_size * 1.5).itemsCenter().gap(m.gap).shrink(0);
     const heading_box = ui.div(c).w(0).grow(1).clip();
     ui.text(c, s.locale.text(heading), .{ .weight = .semibold, .truncate = true });
@@ -338,11 +343,7 @@ fn sidePane(s: *Shell, c: *ui.Context, kind: Sidebar, dock: Dock, extent: f32, p
         .search => if (s.panel_search.drawDock(c, s.locale, &s.workspace, height)) |selection| {
             if (selection == .hit) s.panel_search.picked_hit = selection.hit;
         },
-        .outline => if (s.workspace_open and s.active_tab == .workspace)
-            @import("outline_panel.zig").draw(c, s.locale, &s.workspace, height, if (s.git_panel) |*result| result else null)
-        else
-            ui.text(c, s.locale.text(.select_file), .{ .color = c.theme.muted, .wrap = true }),
-        .git, .debugger => unreachable,
+        .outline, .git, .debugger => unreachable,
     }
     return b.id();
 }

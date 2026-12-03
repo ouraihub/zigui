@@ -3,6 +3,7 @@ https://github.com/ouraihub/autocode/tree/e0fc3739c8f0ca3da9c2d6b5bb1ef202c9e377
 
 activity_explorer.svg and activity_settings.svg: Microsoft VS Code Codicons, CC BY 4.0, as attributed by upstream.
 activity_debug.svg: Microsoft VS Code Codicons, CC BY 4.0, from the same upstream revision.
+activity_outline.svg: same Rust Autocode assets; see UPSTREAM-LICENSES.txt.
 Debugger toolbar SVGs (debug_*.svg, rotate_ccw, power, history_rerun, chevron_down, plus, code, circle_help, notepad): same Rust Autocode revision. See UPSTREAM-LICENSES.txt and the accompanying Autocode GPL license.
 Pi, OMP and DSH glyphs in agent_icons.zig are from the same upstream assets: agent_pi.svg, agent_omp.svg and agent_dsh.svg.
 
