@@ -349,28 +349,28 @@ pub fn addWorkbench(
     debugger_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{ "Debugger settings", "debugger step", "debugger trace", "debugger breakpoints", "debugger TCP", "debugger inspection", "debug target", "reject reverse requests" } })).step);
     git_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{ "Git remote", "Git avatar" } })).step);
     exe.subsystem = .windows;
-    b.installArtifact(exe);
+    b.getInstallStep().dependOn(&b.addInstallArtifact(exe, .{ .dest_dir = .{ .override = .prefix } }).step);
     b.installDirectory(.{
         .source_dir = b.path("examples/extensions/catppuccin"),
-        .install_dir = .bin,
+        .install_dir = .prefix,
         .install_subdir = "catalog/catppuccin",
         .include_extensions = &.{ "extension.toml", "LICENSE", ".json" },
     });
     b.installDirectory(.{
         .source_dir = b.path("examples/extensions/zig"),
-        .install_dir = .bin,
+        .install_dir = .prefix,
         .install_subdir = "catalog/zig",
         .include_extensions = &.{ ".toml", ".scm", "LICENSE" },
     });
     b.installDirectory(.{
         .source_dir = b.path("examples/extensions/catppuccin-icons"),
-        .install_dir = .bin,
+        .install_dir = .prefix,
         .install_subdir = "catalog/catppuccin-icons",
         .include_extensions = &.{ "extension.toml", "LICENSE", ".json", ".svg" },
     });
     b.installDirectory(.{
         .source_dir = b.path("examples/extensions/symbols"),
-        .install_dir = .bin,
+        .install_dir = .prefix,
         .install_subdir = "defaults/symbols",
         .include_extensions = &.{ "extension.toml", "LICENSE", ".json", ".svg" },
     });
@@ -392,5 +392,5 @@ pub fn addWorkbench(
         }),
     });
     extension_cli.subsystem = .console;
-    b.installArtifact(extension_cli);
+    b.getInstallStep().dependOn(&b.addInstallArtifact(extension_cli, .{ .dest_dir = .{ .override = .prefix } }).step);
 }
