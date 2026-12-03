@@ -58,7 +58,8 @@ test "terminal sends text before Enter and owns Tab without a command textbox" {
 
 const TestView = struct {
     fn draw(pane: *TerminalPane, c: *ui.Context) void {
-        _ = pane.view(c, .en, 280);
+        var tabs: @import("terminal_tabs.zig").State = .{};
+        _ = pane.view(c, .en, 280, &tabs);
     }
 
     fn point(tester: *ui.Tester, row: f32, col: f32) !ui.Point {

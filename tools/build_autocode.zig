@@ -270,7 +270,9 @@ pub fn addWorkbench(
             .{ .name = "vterm_c", .module = vterm },
         },
     }) }));
-    b.step("test-autocode-terminal", "Exercise the Windows ConPTY terminal").dependOn(&terminal_test.step);
+    const terminal_tests = b.step("test-autocode-terminal", "Exercise the Windows ConPTY terminal and its dock");
+    terminal_tests.dependOn(&terminal_test.step);
+    terminal_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shell, .filters = &.{ "terminal tabs keep", "terminal opens on demand", "terminal docking", "terminal blink", "terminal sends", "terminal copies", "scroll wheel fractions", "only explicit link clicks", "Windows Meta opt-in" } })).step);
     test_workbench.dependOn(&terminal_test.step);
     all.dependOn(&terminal_test.step);
     const host_test = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
@@ -345,7 +347,8 @@ pub fn addWorkbench(
     test_workbench.dependOn(&location_test.step);
     b.step("test-autocode-integration", "Run desktop composition and adapter tests").dependOn(&location_test.step);
     provider_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{ "provider avatar", "Git avatar PNG", "Git avatar JPEG", "invalid inline endpoint", "saved key shortcuts", "route editor saves" } })).step);
-    keymap_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{"keymap settings hands off"} })).step);
+    terminal_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{ "restricted project browses", "terminal only accepts" } })).step);
+    keymap_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{ "keymap settings hands off", "preferences file preserves", "workspace drafts survive" } })).step);
     chat_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{"local chat history"} })).step);
     panel_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{"file selection reuses a project"} })).step);
     debugger_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{ "Debugger settings", "debugger step", "debugger trace", "debugger breakpoints", "debugger TCP", "debugger inspection", "debug target", "reject reverse requests" } })).step);

@@ -9,9 +9,7 @@ const settings_window = @import("settings_window.zig");
 const coding_partners = @import("coding_partners_host.zig");
 const agent_chat_host = @import("agent_chat_host.zig");
 const markdown = @import("zigui_markdown");
-const Terminal = @import("platform/windows/terminal.zig").Terminal;
 const terminal_host = @import("terminal_host.zig");
-const terminal_contract = @import("autocode_terminal_contract");
 const ExtensionHost = @import("extension_host.zig").Host;
 const file_icons = @import("icon_provider.zig");
 const lsp = @import("lsp/controller.zig");
@@ -37,6 +35,7 @@ pub const Workbench = struct {
     retired_config: ?settings.Config = null,
     window: *ui.platform.Window,
     settings_window: ?*ui.platform.Window = null,
+    settings_disk: @import("settings_document_host.zig").Disk = .{},
     native_settings: bool = false,
     log: base.Logger,
     io: std.Io,
@@ -55,10 +54,9 @@ pub const Workbench = struct {
     applied_theme_name: ?[]const u8 = null,
     /// Session-only editor font size from View → Zoom; null follows settings.json.
     buffer_zoom: ?f32 = null,
-    terminal: ?*Terminal = null,
+    terminals: terminal_host.Sessions = .{},
     terminal_env: ?*const std.process.Environ.Map = null,
     terminal_fixture: bool = false,
-    terminal_buffer: ?[]terminal_contract.Cell = null,
     terminal_font_source: ?struct {
         text: *ui.platform.DirectWriteText,
         arena: std.mem.Allocator,
@@ -121,8 +119,6 @@ pub const Workbench = struct {
         editor.release(self);
         self.editor.deinit(self.allocator);
         if (self.updates) |*checker| checker.deinit();
-        if (self.terminal) |terminal| terminal.deinit();
-        if (self.terminal_buffer) |buffer| self.allocator.free(buffer);
         self.shell.deinit(self.allocator);
         if (self.retired_config) |*old| old.deinit();
     }
@@ -144,6 +140,12 @@ pub const Workbench = struct {
     pub fn allowClose(ptr: *anyopaque) bool {
         const self: *Workbench = @ptrCast(@alignCast(ptr));
         if (self.window.picking_path) return false;
+        if (self.shell.settings_file.dirty()) {
+            self.shell.settings_file.reveal(&self.shell);
+            self.shell.settings_file.notice = .close_window;
+            self.window.waker().wake();
+            return false;
+        }
         if (!editor.canLeave(self)) {
             self.close_approved = false;
             self.window.waker().wake();
@@ -175,13 +177,7 @@ pub const Workbench = struct {
         }
         agent_chat_host.syncAwake(self);
         if (self.settings_window == null) if (self.model_services) |host| host.beforeFrame(&self.shell.preferences);
-        if (self.terminal) |terminal| {
-            const pane = self.shell.terminal.?;
-            const state = terminal.snapshot(self.terminal_buffer.?);
-            terminal_host.updateBell(self, pane.screen, state.screen);
-            pane.screen = state.screen;
-            if (pane.status != .starting) pane.status = if (state.running) .running else .exited;
-        }
+        terminal_host.refresh(self);
         const worker = self.worker orelse return;
         defer self.readLanguage();
         var update = worker.take();
@@ -330,6 +326,7 @@ pub const Workbench = struct {
     pub fn afterFrame(ptr: *anyopaque) void {
         const self: *Workbench = @ptrCast(@alignCast(ptr));
         defer self.shell.git_actions.request = null; // Consume snapshot and editor borrows in this frame.
+        defer self.shell.terminal_tabs.action = null;
         defer {
             var title: [1024]u8 = undefined;
             self.window.setTitle(self.shell.windowTitle(&title));
@@ -337,6 +334,7 @@ pub const Workbench = struct {
         if (self.retired_config) |*old| old.deinit();
         self.retired_config = null;
         settings_window.afterFrame(self);
+        @import("settings_document_host.zig").afterFrame(self);
         agent_chat_host.dictate(self);
         const prompting = trust.handle(self);
         if (trust.takeBlanket(self)) settings_window.saveGeneral(self, .{ .trust_all_worktrees = true });

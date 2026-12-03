@@ -9,18 +9,19 @@ const pane_layout = @import("pane_layout.zig");
 
 pub const PreviewSource = docs.Source;
 
-pub const Tab = enum { overview, workspace, chat, extensions, keymap };
+pub const Tab = enum { overview, workspace, chat, extensions, keymap, settings_file };
 const Target = union(Tab) {
     overview,
     workspace: ?[]const u8,
     chat: usize,
     extensions,
     keymap,
+    settings_file,
 
     fn eql(a: Target, b: Target) bool {
         if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
         return switch (a) {
-            .overview, .extensions, .keymap => true,
+            .overview, .extensions, .keymap, .settings_file => true,
             .chat => |id| id == b.chat,
             .workspace => |path| if (path) |p|
                 if (b.workspace) |q| std.mem.eql(u8, p, q) else false
@@ -147,6 +148,7 @@ pub const Center = struct {
             .overview => .overview,
             .extensions => .extensions,
             .keymap => .keymap,
+            .settings_file => .settings_file,
             .workspace => .{ .workspace = app.workspace.selection },
             .chat => .{ .chat = app.conversation.?.active },
         };
@@ -175,6 +177,7 @@ pub const Center = struct {
                 at -= 1;
             }
             const target = self.entries[at];
+            if (target == .settings_file and app.settings_file.buffer == null) continue;
             if (target != .chat) return at;
             if (app.conversation) |chat| {
                 if (app.agent_chat_enabled and !chat.sessionAt(target.chat).deleted) return at;
@@ -194,6 +197,7 @@ pub const Center = struct {
             .overview => {},
             .extensions => app.extensions_open = true,
             .keymap => unreachable,
+            .settings_file => {},
             .chat => |id| app.conversation.?.select(id),
             .workspace => |path| {
                 app.workspace_open = true;
@@ -286,6 +290,7 @@ pub fn draw(app: *shell.Shell, c: *ui.Context, extent: ui.Size) ?ui.Id {
                 if (!app.general.accessible_mode and icon(c, "close-keymap", locale.text(.keymap_close), .close, false))
                     app.hideKeymap();
             }
+            if (app.settings_file.buffer != null) app.settings_file.drawTab(app, c);
         }
         if (app.general.accessible_mode) {
             // The scrollable tab strip can hide these even when its tab is still open.
@@ -298,6 +303,7 @@ pub fn draw(app: *shell.Shell, c: *ui.Context, extent: ui.Size) ?ui.Id {
                 app.hideExtensions();
             if (app.keymap.open and icon(c, "close-keymap", locale.text(.keymap_close), .close, false))
                 app.hideKeymap();
+            if (app.settings_file.buffer != null) app.settings_file.drawClose(app, c);
         }
         if (show_buttons and state.split != null) {
             if (icon(c, "join-panes", locale.text(.join_panes), .merge_panes, false)) {
@@ -327,7 +333,7 @@ pub fn draw(app: *shell.Shell, c: *ui.Context, extent: ui.Size) ?ui.Id {
     const pane_height = @max(0, extent.h - chrome_height);
     if (state.split) |split| if (chat_visible or split.moved != .chat) {
         const across = split.direction == .left or split.direction == .right;
-        if (app.active_tab != .keymap and !state.zoomed and (if (across) horizontal else vertical)) {
+        if (app.active_tab != .keymap and app.active_tab != .settings_file and !state.zoomed and (if (across) horizontal else vertical)) {
             if (across) _ = body.row();
             const other = if (split.moved == .workspace) companion else Tab.workspace;
             const first = if (split.direction == .left or split.direction == .up) split.moved else other;
@@ -409,6 +415,7 @@ fn pane(app: *shell.Shell, c: *ui.Context, tab: Tab, across: bool, split: bool, 
         .overview => .overview_pane,
         .extensions => .extensions,
         .keymap => .keymap_title,
+        .settings_file => .settings_title,
     });
     c.node(body.index).name = label;
     if (split and tab != .chat) {
@@ -432,6 +439,8 @@ fn pane(app: *shell.Shell, c: *ui.Context, tab: Tab, across: bool, split: bool, 
         const rect = c.rectOf(body.id());
         if (rect == null) c.changed = true;
         app.keymap.draw(c, locale, app.menu.bindings, if (rect) |r| r.h else height);
+    } else if (tab == .settings_file) {
+        app.settings_file.draw(app, c, height);
     } else {
         const page = ui.div(c).wFull().h(0).grow(1).gap(m.gap).clip();
         if (tab != .workspace) _ = page.p(2 * m.gap);

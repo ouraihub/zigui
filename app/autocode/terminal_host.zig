@@ -8,11 +8,104 @@ const native = @import("platform/windows/terminal_win32.zig");
 const links = @import("platform/windows/links.zig");
 const trust = @import("workspace_trust.zig");
 
-/// Coalesce output bells in one snapshot. Disabled bells are never replayed.
-pub fn updateBell(self: *const Workbench, before: vt.Screen, after: vt.Screen) void {
+const Tabs = @import("autocode_shell").TerminalTabs;
+const Pane = @import("autocode_shell").TerminalPane;
+
+pub const Sessions = struct {
+    processes: [Tabs.capacity]?*Terminal = @splat(null),
+    next_id: u64 = 1,
+    buffer: ?[]vt.Cell = null,
+};
+
+fn activeIndex(tabs: *const Tabs) ?usize {
+    return indexOf(tabs, tabs.active);
+}
+
+fn indexOf(tabs: *const Tabs, id: u64) ?usize {
+    for (tabs.storage[0..tabs.len], 0..) |tab, i| if (tab.id == id) return i;
+    return null;
+}
+
+pub fn refresh(self: *Workbench) void {
+    const i = activeIndex(&self.shell.terminal_tabs) orelse return;
+    const terminal = self.terminals.processes[i] orelse return;
+    const pane = self.shell.terminal.?;
+    const state = terminal.snapshot(self.terminals.buffer.?);
     if (!self.terminal_fixture and self.config.terminal.bell == .system and
-        before.bell_count != after.bell_count)
-        native.systemBell();
+        pane.screen.bell_count != state.screen.bell_count) native.systemBell();
+    pane.screen = state.screen;
+    if (pane.status != .starting) pane.status = if (state.running) .running else .exited;
+}
+
+// Discard frame-local interaction state without changing dock geometry or preferences.
+fn resetPane(pane: *Pane, status: Pane.Status) void {
+    pane.status = status;
+    pane.screen = .{};
+    pane.send_failed = false;
+    pane.resetInteraction();
+    pane.request_count = 0;
+    pane.link = null;
+    pane.scroll = 0;
+}
+
+fn select(self: *Workbench, i: usize) void {
+    const tabs = &self.shell.terminal_tabs;
+    const pane = self.shell.terminal.?;
+    tabs.active = tabs.storage[i].id;
+    tabs.reveal = true;
+    resetPane(pane, .failed);
+    if (self.terminals.processes[i]) |terminal| {
+        const state = terminal.snapshot(self.terminals.buffer.?);
+        pane.screen = state.screen;
+        pane.status = if (state.running) .running else .exited;
+    }
+    pane.focus_input = true;
+}
+
+fn close(self: *Workbench, i: usize) void {
+    const tabs = &self.shell.terminal_tabs;
+    const selected = tabs.active == tabs.storage[i].id;
+    if (self.terminals.processes[i]) |terminal| terminal.deinit();
+    tabs.len -= 1;
+    for (i..tabs.len) |j| {
+        tabs.storage[j] = tabs.storage[j + 1];
+        self.terminals.processes[j] = self.terminals.processes[j + 1];
+    }
+    self.terminals.processes[tabs.len] = null;
+    if (tabs.len == 0) {
+        stopProject(self);
+        self.shell.terminal.?.status = .idle;
+        self.shell.terminal_open = false;
+        self.shell.focus_request = .center;
+    } else if (selected) {
+        select(self, @min(i, tabs.len - 1));
+    } else {
+        self.shell.terminal.?.focus_input = true;
+    }
+}
+
+fn launch(self: *Workbench, replace: ?usize) void {
+    // Validation can revoke trust and tear down the entire tab set.
+    if (!trust.validateExecutionRoot(self)) return;
+    const tabs = &self.shell.terminal_tabs;
+    const i = replace orelse tabs.len;
+    if (i == Tabs.capacity) return;
+    if (self.terminals.processes[i]) |terminal| terminal.deinit();
+    const terminal = start(self) catch failed: {
+        self.log.err("app.terminal.start_failed", .{ .code = base.Code.unavailable });
+        break :failed null;
+    };
+    self.terminals.processes[i] = terminal;
+    const id = if (replace != null) tabs.storage[i].id else self.terminals.next_id;
+    tabs.storage[i] = .{
+        .id = id,
+        .name = if (terminal) |process| process.shell_name else self.shell.locale.text(.terminal_start_failed),
+    };
+    if (replace == null) {
+        tabs.len += 1;
+        self.terminals.next_id += 1;
+    }
+    select(self, i);
 }
 
 fn safeLink(url: []const u8) bool {
@@ -48,17 +141,17 @@ test "terminal only accepts explicit web URLs for opening" {
 
 /// Forgets both the process and queued input so another project cannot inherit either.
 pub fn stopProject(self: *Workbench) void {
-    const pane = self.shell.terminal orelse return;
-    if (self.terminal) |terminal| terminal.deinit();
-    self.terminal = null;
-    pane.status = if (self.shell.terminal_open) .exited else .idle;
-    pane.screen = .{};
-    pane.shell_name = "cmd.exe";
-    pane.request_count = 0;
-    pane.link = null;
-    pane.scroll = 0;
-    pane.send_failed = false;
-    pane.resetInteraction();
+    for (&self.terminals.processes) |*item| {
+        if (item.*) |terminal| terminal.deinit();
+        item.* = null;
+    }
+    if (self.terminals.buffer) |buffer| self.allocator.free(buffer);
+    self.terminals.buffer = null;
+    self.shell.terminal_tabs = .{};
+    if (self.shell.terminal) |pane| {
+        resetPane(pane, if (self.shell.terminal_open) .exited else .idle);
+        pane.focus_input = false;
+    }
 }
 
 /// Consumes pending UI intents without restarting an existing session on hide/show.
@@ -68,7 +161,7 @@ pub fn applyIntents(self: *Workbench) void {
     defer pane.request_count = 0;
     defer pane.scroll = 0;
     if (!trust.executionAllowed(self)) {
-        if (self.terminal != null) stopProject(self);
+        if (self.shell.terminal_tabs.len != 0) stopProject(self);
         if (pane.status != .restricted) {
             pane.status = .restricted;
             self.window.waker().wake();
@@ -79,34 +172,40 @@ pub fn applyIntents(self: *Workbench) void {
         pane.status = if (self.shell.terminal_open) .exited else .idle;
         self.window.waker().wake();
     }
-    if (pane.status == .starting) {
-        pane.shell_name = "cmd.exe";
-        if (self.terminal) |terminal| terminal.deinit();
-        self.terminal = null;
-        pane.screen = .{};
-        pane.send_failed = false;
-        pane.resetInteraction();
-        self.terminal = start(self) catch {
-            pane.status = .failed;
-            self.log.err("app.terminal.start_failed", .{ .code = base.Code.unavailable });
-            self.window.waker().wake();
-            return;
-        };
-        pane.shell_name = self.terminal.?.shell_name;
-        pane.status = .running;
+    const tabs = &self.shell.terminal_tabs;
+    const current = activeIndex(tabs);
+    if (tabs.action) |action| {
+        if (current) |i| {
+            pane.resetInteraction(); // Release any reported mouse buttons in the old shell.
+            if (self.terminals.processes[i]) |terminal| send(self, pane, terminal);
+        }
+        switch (action) {
+            .new => launch(self, null),
+            .select => |id| if (indexOf(tabs, id)) |i| select(self, i),
+            .close => |id| if (indexOf(tabs, id)) |i| close(self, i),
+        }
         self.window.waker().wake();
+        return;
     }
-    const terminal = self.terminal orelse return;
+    if (pane.status == .starting) {
+        launch(self, current);
+        self.window.waker().wake();
+        return;
+    }
+    const terminal = self.terminals.processes[current orelse return] orelse return;
     // Only the pane's explicit link gesture queues a URL; screen output cannot open one.
     if (!self.terminal_fixture) if (pane.link) |url| {
         if (safeLink(url)) links.open(self.allocator, url) catch {
             self.log.warn("app.terminal.open_link_failed", .{});
         };
     };
-    terminal.setPrefs(self.config.terminal);
     // The pane only measures during layout; resize ignores an unchanged size.
     if (pane.status == .running) terminal.resize(pane.size);
     if (pane.scroll != 0) terminal.scroll(pane.scroll);
+    send(self, pane, terminal);
+}
+
+fn send(self: *Workbench, pane: *Pane, terminal: *Terminal) void {
     if (pane.request_count == 0) return;
     pane.send_failed = false;
     for (pane.requests[0..pane.request_count]) |request| {
@@ -128,11 +227,11 @@ pub fn applyIntents(self: *Workbench) void {
 }
 
 fn start(self: *Workbench) !*Terminal {
-    if (!trust.validateExecutionRoot(self)) return error.RestrictedWorkspace;
+    // Called only after validating workspace identity in launch().
     const root = trust.executionRoot(self);
     if (self.workspace_path != null and root == null) return error.RestrictedWorkspace;
-    if (self.terminal_buffer == null)
-        self.terminal_buffer = try self.allocator.alloc(vt.Cell, vt.max_cells);
+    if (self.terminals.buffer == null)
+        self.terminals.buffer = try self.allocator.alloc(vt.Cell, vt.max_cells);
     var scratch: std.heap.ArenaAllocator = .init(self.allocator);
     defer scratch.deinit();
     const prefs = self.config.terminal;

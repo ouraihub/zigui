@@ -220,7 +220,7 @@ fn terminalPane(s: *Shell, c: *ui.Context, width: f32, height: f32) void {
         return;
     };
     s.terminal.?.accessible_mode = s.general.accessible_mode;
-    if (s.terminal.?.view(c, s.locale, height)) s.toggleTerminal(c);
+    if (s.terminal.?.view(c, s.locale, height, &s.terminal_tabs)) s.toggleTerminal(c);
     if (c.focusWithin(pane.id())) s.terminal_focus = c.focus;
     pane_layout.hover(s, c, pane.id());
 }

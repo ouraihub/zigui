@@ -495,12 +495,13 @@ test "restricted project browses files, consumes tool intents, and requires a fr
     chat.intent = .{ .send = index };
     chat.model_refresh = true;
     pane.status = .starting;
+    app.shell.terminal_tabs.action = .new;
     app.shell.workspace.lsp.intent = .approve;
     window.frame();
     try t.expect(!chat.model_refresh and app.agent.catalog_worker == null);
     try t.expect(!chat.agent_available and chat.intent == null and chat.running == null and app.agent.worker == null);
     try t.expectEqualStrings("This must not launch an engine.", chat.sessionAtMut(index).draft.text());
-    try t.expect(pane.status == .restricted and app.terminal == null and app.terminal_buffer == null);
+    try t.expect(pane.status == .restricted and app.shell.terminal_tabs.len == 0 and app.terminals.buffer == null);
     try t.expect(app.shell.workspace.edit_read_only);
     try t.expect(app.language.session == null and app.language.preparation == null and app.shell.workspace.lsp.intent == null);
 

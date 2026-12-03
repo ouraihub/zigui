@@ -127,6 +127,7 @@ pub fn projectTerminal(self: *Workbench, buffer_font_size: f32) void {
     var prefs = self.config.terminal;
     prefs.font_size = prefs.font_size orelse buffer_font_size;
     self.shell.setTerminalPreferences(prefs);
+    for (self.terminals.processes) |item| if (item) |terminal| terminal.setPrefs(prefs);
     if (self.shell.terminal) |pane| {
         pane.system_auto_hide_scrollbars = @import("platform/windows/appearance.zig").autoHideScrollbars();
         pane.font = page.terminal_font;
@@ -446,8 +447,8 @@ fn applyKeymapChecked(self: *Workbench, action: KeymapAction) !void {
             edit,
             profile,
         )),
-        .edit_settings => try editPreferenceFile(self, dir, "settings.json", "{}\n"),
-        .edit_keys => try editPreferenceFile(self, dir, "keymap.json", "[]\n"),
+        .edit_settings => try editPreferenceFile(self, .settings, "{}\n"),
+        .edit_keys => try editPreferenceFile(self, .keymap, "[]\n"),
         .reload => try applyTerminalSettingsChecked(self, .reload_terminal_json),
     }
 }
@@ -505,28 +506,14 @@ fn applyTerminalSettingsChecked(self: *Workbench, action: TerminalAction) !void 
             self.replaceConfig(next);
             self.shell.preferences.general_save_failed = false;
         },
-        .edit_terminal_json => try editPreferenceFile(self, dir, "settings.json", "{\n  \"terminal\": {\n    \"env\": {}\n  }\n}\n"),
-        .edit_settings_json => try editPreferenceFile(self, dir, "settings.json", "{}\n"),
+        .edit_terminal_json => try editPreferenceFile(self, .settings, "{\n  \"terminal\": {\n    \"env\": {}\n  }\n}\n"),
+        .edit_settings_json => try editPreferenceFile(self, .settings, "{}\n"),
     }
 }
 
-fn editPreferenceFile(self: *Workbench, dir: std.Io.Dir, name: []const u8, initial: []const u8) !void {
-    const file = dir.createFile(self.io, name, .{ .exclusive = true }) catch |err| switch (err) {
-        error.PathAlreadyExists => null,
-        else => return err,
-    };
-    if (file) |f| {
-        defer f.close(self.io);
-        try f.writeStreamingAll(self.io, initial);
-    }
-    const existing = try dir.openFile(self.io, name, .{
-        .allow_directory = false,
-        .follow_symlinks = false,
-        .resolve_beneath = true,
-    });
-    defer existing.close(self.io);
-    if ((try existing.stat(self.io)).kind != .file) return error.NotRegularFile;
-    const filename = try dir.realPathFileAlloc(self.io, name, self.allocator);
-    defer self.allocator.free(filename);
-    try @import("platform/windows/links.zig").editSettings(self.allocator, filename);
+fn editPreferenceFile(self: *Workbench, kind: @import("autocode_shell").SettingsDocument.Kind, initial: []const u8) !void {
+    try @import("settings_document_host.zig").open(self, kind, initial);
+    self.shell.preferences.open = false;
+    close(self);
+    if (!self.terminal_fixture) self.window.activate();
 }

@@ -6,6 +6,7 @@ const vt = @import("autocode_terminal_contract");
 const grid = @import("terminal_grid.zig");
 const Terminal = @import("autocode_settings_contract").Terminal;
 const screen_text = @import("terminal_screen_text.zig");
+const Tabs = @import("terminal_tabs.zig").State;
 
 const Viewport = struct {
     size: vt.Size = .{},
@@ -23,7 +24,6 @@ pub const TerminalPane = struct {
     status: Status = .idle,
     screen: vt.Screen = .{},
     size: vt.Size = .{},
-    shell_name: []const u8 = "cmd.exe",
     prefs: Terminal = .{},
     system_auto_hide_scrollbars: bool = true,
     accessible_mode: bool = false,
@@ -64,7 +64,7 @@ pub const TerminalPane = struct {
     }
 
     /// Returns true when the user hides the dock. The shell keeps running.
-    pub fn view(self: *TerminalPane, c: *ui.Context, locale: i18n.Locale, height: f32) bool {
+    pub fn view(self: *TerminalPane, c: *ui.Context, locale: i18n.Locale, height: f32, tabs: *Tabs) bool {
         const th = c.theme;
         const style: ui.text_system.TextStyle = .{
             .size = self.prefs.font_size orelse th.font_size,
@@ -92,15 +92,7 @@ pub const TerminalPane = struct {
                 .shrink(0).itemsCenter().gap(th.controls.inset)
                 .bg(th.title_background orelse th.surface);
             defer bar.end();
-            const tab = ui.div(c).row().itemsCenter().gap(th.controls.gap).px(th.controls.gap)
-                .h(24).shrink(1).clip().rounded(th.radius).bg(th.tab_selected_background orelse th.surface);
-            ui.icon(c, .terminal, null);
-            const title = if (self.status == .running or self.status == .exited)
-                c.alloc().dupe(u8, self.shell_name) catch @panic("terminal title: out of memory")
-            else
-                locale.text(.terminal);
-            ui.text(c, title, .{ .truncate = true });
-            tab.end();
+            tabs.draw(c, locale, width, self.status == .restricted);
             if (self.prefs.breadcrumbs and self.screen.title.len != 0 and
                 (self.status == .running or self.status == .exited))
             {
@@ -130,7 +122,7 @@ pub const TerminalPane = struct {
         };
         ui.divider(c);
         if (self.status == .running or self.status == .exited)
-            self.drawScreen(c, locale, style, metrics, width, screen_h, hidden);
+            self.drawScreen(c, locale, style, metrics, width, screen_h, hidden or tabs.action != null, tabs.active);
         if (self.status != .running) {
             const actions = ui.div(c).wFull().p(th.controls.gap).itemsStart().gap(th.controls.inset);
             defer actions.end();
@@ -152,9 +144,9 @@ pub const TerminalPane = struct {
         return hidden;
     }
 
-    fn drawScreen(self: *TerminalPane, c: *ui.Context, locale: i18n.Locale, style: ui.text_system.TextStyle, metrics: grid.Metrics, width: f32, height: f32, hidden: bool) void {
+    fn drawScreen(self: *TerminalPane, c: *ui.Context, locale: i18n.Locale, style: ui.text_system.TextStyle, metrics: grid.Metrics, width: f32, height: f32, hidden: bool, session_id: u64) void {
         const running = self.status == .running and !hidden;
-        c.key("terminal-screen");
+        c.keyInt(session_id);
         const box = ui.div(c).wFull().h(0).grow(1).clip();
         defer box.end();
         const hit = box.interact(.{ .name = locale.text(.terminal_screen), .focusable = !hidden, .cursor = .text });
@@ -453,9 +445,11 @@ test "terminal blink schedules its deadline and breadcrumbs follow OSC titles" {
     pane.screen.title.len = 7;
     var tester = try ui.Tester.init(t.allocator, .{});
     defer tester.deinit();
-    const view = ui.View.init(&pane, struct {
-        fn draw(p: *TerminalPane, c: *ui.Context) void {
-            _ = p.view(c, .en, 280);
+    var tabs: Tabs = .{};
+    const fixture = .{ &pane, &tabs };
+    const view = ui.View.init(&fixture, struct {
+        fn draw(p: *const @TypeOf(fixture), c: *ui.Context) void {
+            _ = p[0].view(c, .en, 280, p[1]);
         }
     }.draw);
     tester.frame(view);

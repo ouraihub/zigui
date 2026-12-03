@@ -113,14 +113,15 @@ pub fn exerciseWorkbench(app: *Workbench, options: Options, original_theme: ui.T
     }
 }
 
-/// Checks a real local shell, including screen echo before Enter and session reuse.
+/// Checks real ConPTY sessions, including input routing, hide/show, and tab close.
 pub fn checkTerminal(app: *Workbench) !void {
     const window = app.window;
     const pane = app.shell.terminal.?;
-    if (app.terminal != null or app.shell.terminalOpen()) return error.TerminalStartedTooEarly;
+    const tabs = &app.shell.terminal_tabs;
+    if (tabs.len != 0 or app.shell.terminalOpen()) return error.TerminalStartedTooEarly;
     const toggle = app.shell.locale.text(.terminal);
     try clickWindow(window, toggle);
-    const session = app.terminal orelse return error.TerminalDidNotStart;
+    const session = app.terminals.processes[0] orelse return error.TerminalDidNotStart;
     window.frame();
     const field = app.shell.locale.text(.terminal_screen);
     for (window.ctx.nodes.items) |node| {
@@ -134,10 +135,39 @@ pub fn checkTerminal(app: *Workbench) !void {
     window.frame();
     try waitForTerminal(app, "zigui-terminal-ready");
     try clickWindow(window, toggle);
-    if (app.shell.terminalOpen() or app.terminal != session) return error.TerminalDidNotHide;
+    if (app.shell.terminalOpen() or app.terminals.processes[0] != session) return error.TerminalDidNotHide;
     try clickWindow(window, toggle);
-    if (!app.shell.terminalOpen() or app.terminal != session or pane.status != .running or
+    if (!app.shell.terminalOpen() or app.terminals.processes[0] != session or pane.status != .running or
         !screenHas(pane.screen, "zigui-terminal-ready")) return error.TerminalNotReused;
+
+    const zh = app.shell.locale == .zh_cn;
+    const first = if (zh) "终端 1 — cmd.exe" else "Terminal 1 — cmd.exe";
+    const second = if (zh) "终端 2 — cmd.exe" else "Terminal 2 — cmd.exe";
+    try clickWindow(window, if (zh) "新建终端" else "New Terminal");
+    window.frame();
+    const other = app.terminals.processes[1] orelse return error.SecondTerminalDidNotStart;
+    if (other == session or tabs.active != tabs.storage[1].id or screenHas(pane.screen, "zigui-terminal-ready"))
+        return error.TerminalSessionsNotIndependent;
+    window.ctx.input.pushText("set ZIGUI_TERMINAL_SMOKE=second-session");
+    window.frame();
+    window.ctx.input.pushKey(.{ .key = .enter });
+    window.frame();
+    try waitForTerminal(app, "ZIGUI_TERMINAL_SMOKE=second-session");
+    try clickWindow(window, first);
+    window.frame();
+    if (tabs.active != tabs.storage[0].id or !screenHas(pane.screen, "zigui-terminal-ready") or screenHas(pane.screen, "second-session"))
+        return error.TerminalSwitchLostScreen;
+    try clickWindow(window, second);
+    window.frame();
+    window.ctx.input.pushText("echo A%ZIGUI_TERMINAL_SMOKE%B");
+    window.frame();
+    window.ctx.input.pushKey(.{ .key = .enter });
+    window.frame();
+    try waitForTerminal(app, "Asecond-sessionB");
+    try clickWindow(window, if (zh) "关闭终端会话: 终端 2 — cmd.exe" else "Close terminal session: Terminal 2 — cmd.exe");
+    window.frame();
+    if (tabs.len != 1 or app.terminals.processes[1] != null or app.terminals.processes[0] != session or
+        !screenHas(pane.screen, "zigui-terminal-ready")) return error.TerminalCloseAffectedOtherSession;
     try clickWindow(window, toggle);
 }
 

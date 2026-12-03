@@ -16,6 +16,7 @@ const document_nav = @import("document_nav.zig");
 pub const WorkspaceSecurity = @import("workspace_security.zig");
 pub const SettingsPage = settings_page.Page;
 pub const SettingsZoom = settings_page.Zoom;
+pub const SettingsDocument = @import("settings_document.zig").State;
 pub const ModelServices = settings_page.ModelServices;
 pub const CodingPartnerProvider = @import("coding_partners.zig").Provider;
 pub const extensions_page = @import("extensions_page.zig");
@@ -23,6 +24,7 @@ pub const Workspace = @import("workspace.zig").Workspace;
 pub const FileIconsProvider = @import("workspace.zig").FileIconsProvider;
 pub const Conversation = @import("conversation.zig").Conversation;
 pub const TerminalPane = @import("terminal_pane.zig").TerminalPane;
+pub const TerminalTabs = @import("terminal_tabs.zig").State;
 pub const Debugger = @import("debugger_view.zig").State;
 pub const GitRemote = @import("git_remote.zig").State;
 pub const GitAvatarSource = @import("git_history.zig").AvatarSource;
@@ -51,6 +53,7 @@ pub const Shell = struct {
     right: Panel = .{ .open = false, .extent = 248 },
     bottom: Panel = .{ .open = false, .extent = 224 },
     terminal_open: bool = false,
+    terminal_tabs: TerminalTabs = .{},
     terminal_extents: std.EnumArray(TerminalSettings.Dock, ?f32) = .initFill(null),
     /// Previous layout's terminal focus, used only when its subtree moves.
     terminal_focus: ui.Id = 0,
@@ -85,6 +88,7 @@ pub const Shell = struct {
     settings_menu: settings_menu.Menu = .{},
     keymap: @import("keymap_editor.zig").Editor = .{},
     keymap_return: Tab = .overview,
+    settings_file: SettingsDocument = .{},
     preferences: settings_page.Page = .{},
     extensions: extensions_page.Page = .{},
     extensions_open: bool = false,
@@ -166,7 +170,8 @@ pub const Shell = struct {
             (s.active_tab == .extensions and s.extensions_open) or
             (s.active_tab == .chat and s.hasChatTab()) or
             (s.active_tab == .keymap and s.keymap.open) or
-            (!s.workspace_open and !s.extensions_open and !s.keymap.open and !s.hasChatTab() and s.closeEmptyWindow());
+            (s.active_tab == .settings_file and s.settings_file.buffer != null) or
+            (!s.workspace_open and !s.extensions_open and !s.keymap.open and s.settings_file.buffer == null and !s.hasChatTab() and s.closeEmptyWindow());
     }
 
     fn closeEmptyWindow(s: *const Shell) bool {
@@ -199,6 +204,7 @@ pub const Shell = struct {
             .chat => if (s.hasChatTab()) .chat else .overview,
             .extensions => if (s.extensions_open) .extensions else .overview,
             .keymap => unreachable,
+            .settings_file => if (s.settings_file.buffer != null) .settings_file else .overview,
         };
         s.focus_request = .center;
     }
@@ -221,10 +227,14 @@ pub const Shell = struct {
                 c.changed = true;
                 return;
             },
+            .settings_file => if (s.settings_file.buffer != null) {
+                s.settings_file.requestClose(s, c);
+                return;
+            },
             .chat => if (s.hasChatTab()) return s.closeConversation(c, s.conversation.?.active),
             .overview => {},
         }
-        if (!s.workspace_open and !s.extensions_open and !s.keymap.open and !s.hasChatTab() and s.closeEmptyWindow()) c.request(.close);
+        if (!s.workspace_open and !s.extensions_open and !s.keymap.open and s.settings_file.buffer == null and !s.hasChatTab() and s.closeEmptyWindow()) c.request(.close);
     }
 
     /// Installs the borrowed effective keymap for dispatch and the editor.
@@ -239,6 +249,7 @@ pub const Shell = struct {
         s.icon_picker.deinit();
         s.extensions.deinit();
         s.keymap.deinit();
+        s.settings_file.deinit(gpa);
         s.preferences.deinit();
         s.navigation.deinit();
         s.panel_search.deinit();
@@ -293,6 +304,7 @@ pub const Shell = struct {
     pub fn settingsOpen(s: *const Shell) bool {
         return s.theme_picker.open or s.icon_picker.open or
             (s.active_tab == .keymap and s.keymap.editing) or
+            s.settings_file.confirm != null or
             s.settings_menu.open or (s.preferences.open and !s.preferences.detached) or s.navigation.open or
             s.title_worktrees.open or
             (s.debugger.open and (s.debugger.setup or s.debugger.picker or s.debugger.approval != null)) or
@@ -367,6 +379,7 @@ pub const Shell = struct {
         s.git_history.draw(c, s.locale, &s.workspace.editor_settings, if (s.git_history_data) |*result| result else null, s.workspace.currentBlame(), s.git_avatars);
         if (!s.preferences.detached or s.security.prompt.kind != .blanket)
             s.security.prompt.draw(c, s.locale);
+        s.settings_file.drawConfirm(s, c);
         if ((menu_was_open or settings_were_open) and !s.menu.open and !s.settingsOpen() and
             !c.hasNode(c.focus))
         {

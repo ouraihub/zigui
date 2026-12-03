@@ -64,7 +64,10 @@ pub fn draw(s: *Shell, c: *ui.Context) void {
     if (prefs.flag(.debugger_button, null) and !prefs.flag(.activity_bar_show, null)) panelButton(s, c, .debugger_panel, "status-debugger", .bolt, s.panelSelected(.debugger), h);
     if (s.terminal != null and prefs.flag(.terminal_button, null)) {
         if (ui.iconButton(c, "status-terminal", s.locale.text(.terminal), .terminal, .{ .size = h - 2, .selected = !s.center.zoomed and s.terminalOpen() }).clicked) s.toggleTerminal(c);
-        if (prefs.flag(.terminal_show_count_badge, null) and s.terminal.?.status == .running) labelText(c, "1");
+        if (prefs.flag(.terminal_show_count_badge, null) and s.terminal_tabs.len != 0) {
+            const count = c.alloc().print("{d}", .{s.terminal_tabs.len}) catch @panic("terminal count");
+            labelText(c, count);
+        }
     }
 }
 

@@ -127,3 +127,86 @@ test "zoom shortcuts change the editor font size for this session only" {
     // Session-only: nothing is written to settings.json.
     try t.expectError(error.FileNotFound, tmp.dir.statFile(t.io, "settings.json", .{}));
 }
+
+test "preferences file preserves drafts and applies only a valid conflict-free save" {
+    const t = std.testing;
+    const name = "settings.json";
+    const original = "\xef\xbb\xbf{\r\n  // Keep this comment\r\n  \"buffer_font_size\": 17,\r\n}\r\n";
+    const updated = "{\n  // Keep this comment\n  \"buffer_font_size\": 22,\n}\n";
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(t.io, .{ .sub_path = name, .data = original });
+    var config = try Config.load(t.allocator, t.io, tmp.dir);
+    defer config.deinit();
+    var text = try ui.FakeText.init(t.allocator);
+    defer text.deinit();
+    var window: ui.platform.Window = undefined;
+    var app: Workbench = .{
+        .allocator = t.allocator,
+        .config = &config,
+        .config_dir = tmp.dir,
+        .window = &window,
+        .log = .disabled,
+        .io = t.io,
+        .terminal_fixture = true,
+        .locale_override = .en,
+        .shell = .{ .locale = .en },
+    };
+    try window.init(t.allocator, text.system(), ui.View.init(&app.shell, @TypeOf(app.shell).view), .{
+        .size = .{ .w = 900, .h = 650 },
+        .visible = false,
+        .gpu = null,
+        .frame_hooks = .{ .ptr = &app, .before = Workbench.beforeFrame, .after = Workbench.afterFrame },
+    });
+    defer window.deinit();
+    defer app.deinit();
+    app.shell.revealWorkspace();
+    app.shell.preferences.show(.appearance);
+    try settings_window.open(&app, false, null);
+    try click(app.settings_window.?, "Edit in settings.json");
+    window.frame();
+    try t.expect(app.settings_window == null);
+    try t.expectEqual(.settings_file, app.shell.active_tab);
+    try t.expect(app.shell.workspace_open and app.workspace_path == null);
+
+    const doc = &app.shell.settings_file;
+    const checkDisk = struct {
+        fn check(dir: std.Io.Dir, expected: []const u8) !void {
+            const actual = try dir.readFileAlloc(t.io, name, t.allocator, .limited(1024));
+            defer t.allocator.free(actual);
+            try t.expectEqualStrings(expected, actual);
+        }
+    }.check;
+    try doc.buffer.?.setText("{oops");
+    window.frame();
+    try hoverClick(&window, "Save");
+    try t.expectEqual(.invalid, doc.notice.?);
+    try checkDisk(tmp.dir, original);
+    try t.expect(!Workbench.allowClose(&app));
+    try t.expectEqualStrings("{oops", doc.buffer.?.text());
+
+    try doc.buffer.?.setText(updated);
+    window.frame();
+    try hoverClick(&window, "Preferences file editor");
+    window.ctx.input.pushKey(.{ .key = .s, .mods = .{ .ctrl = true } });
+    window.frame();
+    try t.expectEqual(.saved, doc.notice.?);
+    try t.expectEqual(@as(f32, 22), app.shell.workspace.font_size);
+    try t.expect(!doc.dirty());
+    try checkDisk(tmp.dir, "\xef\xbb\xbf{\r\n  // Keep this comment\r\n  \"buffer_font_size\": 22,\r\n}\r\n");
+
+    const external = "{\"buffer_font_size\": 19}\n";
+    try tmp.dir.writeFile(t.io, .{ .sub_path = name, .data = external });
+    try doc.buffer.?.setText("{}\n");
+    window.frame();
+    try hoverClick(&window, "Save");
+    try t.expectEqual(.conflict, doc.notice.?);
+    try checkDisk(tmp.dir, external);
+    try t.expectEqualStrings("{}\n", doc.buffer.?.text());
+    try hoverClick(&window, "Close preferences file");
+    window.frame();
+    try hoverClick(&window, "Discard");
+    try t.expectEqual(.workspace, app.shell.active_tab);
+    try t.expect(doc.buffer == null);
+    try checkDisk(tmp.dir, external);
+}

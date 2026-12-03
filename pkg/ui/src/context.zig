@@ -349,18 +349,25 @@ pub const Context = struct {
         return s.offset;
     }
 
-    /// Scrolls a laid-out child into view inside its vertical scrolling container.
+    /// Scrolls a laid-out child into view along its container's scrolling axes.
     pub fn revealScrollChild(c: *Context, parent: Id, child: Id) bool {
         const view = c.rectOf(parent) orelse return false;
         const target = c.rectOf(child) orelse return false;
         const s = c.state.get(ScrollState, parent) orelse return false;
-        const dy = if (target.y < view.y or target.h > view.h) target.y - view.y else @max(0, target.y + target.h - view.y - view.h);
-        const next = std.math.clamp(s.offset.y + dy, 0, s.max.y);
-        if (next != s.offset.y) {
-            s.offset.y = next;
+        const next: types.Point = .{
+            .x = revealAxis(s.offset.x, s.max.x, view.x, view.w, target.x, target.w),
+            .y = revealAxis(s.offset.y, s.max.y, view.y, view.h, target.y, target.h),
+        };
+        if (next.x != s.offset.x or next.y != s.offset.y) {
+            s.offset = next;
             c.changed = true;
         }
         return true;
+    }
+
+    fn revealAxis(offset: f32, max: f32, view: f32, span: f32, start: f32, size: f32) f32 {
+        const delta = if (start < view or size > span) start - view else @max(0, start + size - view - span);
+        return std.math.clamp(offset + delta, 0, max);
     }
 
     /// Distance from the end of a vertical viewport, including input this frame.

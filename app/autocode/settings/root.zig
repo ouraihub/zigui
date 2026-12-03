@@ -109,6 +109,14 @@ pub const Config = struct {
         return loadWithSettings(gpa, io, dir, source, null, name);
     }
 
+    /// Builds the live snapshot against an unsaved preference document, without writing it.
+    pub fn loadEditedFile(gpa: Allocator, io: Io, dir: Io.Dir, source: []const u8, is_keymap: bool, profile: ?[]const u8) LoadError!Config {
+        if (!is_keymap) return loadWithSettings(gpa, io, dir, source, null, profile);
+        const root = try readOptional(gpa, io, dir, settings_file);
+        defer if (root) |bytes| gpa.free(bytes);
+        return loadWithSettings(gpa, io, dir, root, source, profile);
+    }
+
     /// Validates a replacement snapshot before publishing the selected theme to disk.
     /// Returns the new snapshot to the caller only after the write succeeds.
     pub fn saveTheme(
@@ -356,6 +364,7 @@ pub const Config = struct {
         for (layers) |layer| {
             if (layer.settings) |source| {
                 const root = try json.parse(arena, gpa, source);
+                if (root != .object) return error.InvalidSettings;
                 try general_settings.profileList(arena, &self.profiles, root);
                 if (name) |key| if (try general_settings.activeProfile(root, key)) |found| {
                     profile = found;
