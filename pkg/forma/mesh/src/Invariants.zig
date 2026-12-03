@@ -5,6 +5,10 @@ const std = @import("std");
 const math = @import("math.zig");
 const Mesh = @import("Mesh.zig");
 const Triangulator = @import("Triangulator.zig");
+const dsu = @import("components.zig");
+const decimal = @import("decimal.zig");
+const dsuFind = dsu.dsuFind;
+const dsuUnion = dsu.dsuUnion;
 
 const Allocator = std.mem.Allocator;
 const Vec3 = math.Vec3;
@@ -216,22 +220,6 @@ fn tagHistogram(gpa: Allocator, mesh: *const Mesh) Allocator.Error![]TagCount {
     return out;
 }
 
-fn dsuFind(parent: []u32, start: u32) u32 {
-    var x = start;
-    while (parent[x] != x) {
-        const gp = parent[parent[x]];
-        parent[x] = gp;
-        x = gp;
-    }
-    return x;
-}
-
-fn dsuUnion(parent: []u32, a: u32, b: u32) void {
-    const ra = dsuFind(parent, a);
-    const rb = dsuFind(parent, b);
-    if (ra != rb) parent[rb] = ra;
-}
-
 /// 体积为零或相对尺寸可忽略（平均厚度不超过包围盒对角线的 1e-9）。
 pub fn hasNegligibleVolume(self: *const Invariants) bool {
     if (!(std.math.isFinite(self.signed_volume) and self.signed_volume > 0)) return true;
@@ -249,26 +237,31 @@ pub fn isValidSolid(self: *const Invariants) bool {
 }
 
 /// 写出一行摘要，如 `- name: V=8 F=6 WT=ok …`，后接最多 8 个标签。
+/// 小数按精确值舍入，正好在中点时取偶数，与参照引擎一致。
 pub fn writeSummary(
     self: *const Invariants,
     w: *std.Io.Writer,
     name: []const u8,
 ) std.Io.Writer.Error!void {
     const wt = if (self.watertight and self.consistent_winding) "ok" else "BAD";
-    try w.print("- {s}: V={d} F={d} WT={s} NM={d} B={d} g={d} vol={d:.3}", .{
-        name,                self.verts, self.faces,  wt, self.non_manifold_edges,
-        self.boundary_edges, self.genus, self.volume,
+    try w.print("- {s}: V={d} F={d} WT={s} NM={d} B={d} g={d} vol={f}", .{
+        name,                self.verts, self.faces,                    wt, self.non_manifold_edges,
+        self.boundary_edges, self.genus, decimal.fixed(self.volume, 3),
     });
-    const lo = self.bbox_min;
-    const hi = self.bbox_max;
-    const sz = self.size;
-    try w.print(" bbox=[{d:.2},{d:.2},{d:.2}]..[{d:.2},{d:.2},{d:.2}]", .{
-        lo[0], lo[1], lo[2], hi[0], hi[1], hi[2],
-    });
-    try w.print(" size=[{d:.2},{d:.2},{d:.2}]", .{ sz[0], sz[1], sz[2] });
+    try w.writeAll(" bbox=");
+    try writeVec2(w, self.bbox_min);
+    try w.writeAll("..");
+    try writeVec2(w, self.bbox_max);
+    try w.writeAll(" size=");
+    try writeVec2(w, self.size);
     if (self.tags.len == 0) return;
     try w.writeAll("\n  tags:");
     for (self.tags[0..@min(8, self.tags.len)]) |t| try w.print(" {s}({d})", .{ t.name, t.count });
+}
+
+fn writeVec2(w: *std.Io.Writer, v: [3]f64) std.Io.Writer.Error!void {
+    const f = decimal.fixed;
+    try w.print("[{f},{f},{f}]", .{ f(v[0], 2), f(v[1], 2), f(v[2], 2) });
 }
 
 const testing = std.testing;

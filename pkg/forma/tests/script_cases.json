@@ -1,0 +1,62 @@
+[
+  {
+    "name": "box_and_transforms",
+    "steps": [
+      { "op": "eval", "code": "a = box(0.25, 0.75, 0.025)" },
+      { "op": "eval", "code": "a = a | move(1, 2, 3) | rot(0, 0, 45)" },
+      { "op": "inspect" }
+    ]
+  },
+  {
+    "name": "primitive_batch_and_pipe",
+    "steps": [
+      { "op": "eval", "code": "base = box(2, 2, 0.5, z0=0)" },
+      { "op": "eval", "code": "post = cyl(0.2, 1, segs=6, at=[(-0.5,0,0), (0.5,0,0)])" },
+      { "op": "eval", "code": "pipe_part = pipe(1, 0.5, 2, axis=\"x\") | move((1, 2, 3))" }
+    ]
+  },
+  {
+    "name": "material_and_placement",
+    "steps": [
+      { "op": "eval", "code": "a = box(2, 2, 1, z0=0) | mat(\"steel\", color=(0.5,0.6,0.7), metallic=0.8)" },
+      { "op": "eval", "code": "b = sphere(0.5) | on(a, gap=0.1) | color(1, 0, 0)" },
+      { "op": "inspect" }
+    ]
+  },
+  {
+    "name": "checkpoint_rollback_undo",
+    "steps": [
+      { "op": "eval", "code": "a = box(1)" },
+      { "op": "tx", "action": "checkpoint", "tag": "saved" },
+      { "op": "eval", "code": "b = box(2)" },
+      { "op": "tx", "action": "rollback", "tag": "saved" },
+      { "op": "tx", "action": "undo" },
+      { "op": "inspect" }
+    ]
+  },
+  {
+    "name": "math_and_lists",
+    "steps": [
+      { "op": "eval", "code": "v = [sqrt(4), sin(0), cos(0), abs(-2), deg(pi), rad(180), true, \"ok\"]" },
+      { "op": "eval", "code": "a = box(1) | align(axis=\"z\", mode=\"min\", val=2)" },
+      { "op": "inspect" }
+    ]
+  },
+  {
+    "name": "parse_and_argument_errors",
+    "steps": [
+      { "op": "eval", "code": "bad = nope(1)" },
+      { "op": "eval", "code": "bad = box(wdth=2)" },
+      { "op": "eval", "code": "bad = box(1) | scale(1, 0)" },
+      { "op": "inspect" }
+    ]
+  },
+  {
+    "name": "empty_and_reset",
+    "steps": [
+      { "op": "eval", "code": "" },
+      { "op": "tx", "action": "reset" },
+      { "op": "inspect" }
+    ]
+  }
+]

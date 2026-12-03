@@ -207,8 +207,8 @@ pub fn pipe(
     segs_in: usize,
     op_id: u32,
 ) Error!Mesh {
-    if (r_out <= 1e-6 or r_in <= 1e-6 or r_in >= r_out - 1e-6 or !std.math.isFinite(r_out) or
-        height <= 1e-6 or !std.math.isFinite(height))
+    // 与参照引擎相同的判定：无穷大半径或高度不在这里拦截，生成的网格由检查结果报告。
+    if (r_out <= 1e-6 or r_in <= 1e-6 or r_in >= r_out - 1e-6 or height <= 1e-6)
         return error.InvalidDimension;
     const segs = std.math.clamp(segs_in, 6, 128);
     const n: u32 = @intCast(segs);

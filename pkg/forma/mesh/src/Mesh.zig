@@ -7,6 +7,8 @@
 const std = @import("std");
 const math = @import("math.zig");
 
+pub const Material = @import("Material.zig");
+
 const Allocator = std.mem.Allocator;
 const Vec3 = math.Vec3;
 const Mesh = @This();
@@ -38,6 +40,8 @@ pub const Face = struct {
     op_id: u32,
     tag_ids: [max_tags]TagId = @splat(0),
     tag_count: u8 = 0,
+    /// `Mesh.materials` 的下标；网格没有材质时为 0 且不引用任何项。
+    mat_id: u16 = 0,
 
     /// 本面的标签序号；只读视图，随面本身失效。
     pub fn tags(self: *const Face) []const TagId {
@@ -61,6 +65,8 @@ corners: std.ArrayList(u32) = .empty,
 tag_bytes: std.ArrayList(u8) = .empty,
 /// 内部字段：标签表，第 i 项是 `TagId` i 在 `tag_bytes` 里的位置。
 tag_spans: std.ArrayList(Span) = .empty,
+/// 材质表。可读；写入只经 `addMaterial` / `assignMaterial` / `appendMesh`。材质名归网格所有。
+materials: std.ArrayList(Material) = .empty,
 /// 内部字段：下一个面的 `lineage`。
 next_lineage: u64 = 1,
 
@@ -72,6 +78,8 @@ pub fn deinit(self: *Mesh, gpa: Allocator) void {
     self.corners.deinit(gpa);
     self.tag_bytes.deinit(gpa);
     self.tag_spans.deinit(gpa);
+    for (self.materials.items) |m| gpa.free(m.name);
+    self.materials.deinit(gpa);
     self.* = undefined;
 }
 
@@ -84,7 +92,84 @@ pub fn clone(self: *const Mesh, gpa: Allocator) Allocator.Error!Mesh {
     out.corners = try self.corners.clone(gpa);
     out.tag_bytes = try self.tag_bytes.clone(gpa);
     out.tag_spans = try self.tag_spans.clone(gpa);
+    try out.materials.ensureTotalCapacity(gpa, self.materials.items.len);
+    for (self.materials.items) |m| {
+        var copy = m;
+        copy.name = try gpa.dupe(u8, m.name);
+        out.materials.appendAssumeCapacity(copy);
+    }
     return out;
+}
+
+/// 全部顶点（含未被面引用的）的包围盒；没有顶点时无效。
+pub fn aabb(self: *const Mesh) math.Aabb {
+    var bb = math.Aabb.empty();
+    for (self.verts.items) |v| bb.include(v);
+    return bb;
+}
+
+/// 已有相等材质时返回其下标，否则复制名称后追加。
+pub fn addMaterial(self: *Mesh, gpa: Allocator, mat: Material) Error!u16 {
+    for (self.materials.items, 0..) |m, i| if (m.eql(mat)) return @intCast(i);
+    if (self.materials.items.len > std.math.maxInt(u16)) return error.MeshTooLarge;
+    try self.materials.ensureUnusedCapacity(gpa, 1);
+    var owned = mat;
+    owned.name = try gpa.dupe(u8, mat.name);
+    self.materials.appendAssumeCapacity(owned);
+    return @intCast(self.materials.items.len - 1);
+}
+
+/// 把材质赋给所有面，或只赋给带 `tag` 标签的面。按标签赋值且网格还没有材质时，
+/// 先放入默认材质，让其余面仍指向默认材质。
+pub fn assignMaterial(self: *Mesh, gpa: Allocator, mat: Material, tag: ?[]const u8) Error!void {
+    if (tag != null and self.materials.items.len == 0) _ = try self.addMaterial(gpa, .default);
+    const id = try self.addMaterial(gpa, mat);
+    const filter: ?TagId = if (tag) |t| self.findTag(t) orelse return else null;
+    for (self.faces.items) |*f| {
+        if (filter == null or f.hasTag(filter.?)) f.mat_id = id;
+    }
+}
+
+/// 标签名对应的序号；不存在时为 null。
+pub fn findTag(self: *const Mesh, name: []const u8) ?TagId {
+    for (self.tag_spans.items, 0..) |s, i| {
+        if (std.mem.eql(u8, self.tag_bytes.items[s.start..][0..s.len], name)) return @intCast(i);
+    }
+    return null;
+}
+
+/// 把 `other` 的顶点、面、标签和材质追加进来（不做布尔运算）。追加的面分配新的 lineage。
+/// 失败时本网格可能多出未被引用的标签或材质项，几何不变；调用方应丢弃该网格。
+pub fn appendMesh(self: *Mesh, gpa: Allocator, other: *const Mesh) Error!void {
+    if (std.math.maxInt(u32) - self.verts.items.len < other.verts.items.len)
+        return error.MeshTooLarge;
+    try self.checkCornerRoom(other.corners.items.len);
+    if (std.math.maxInt(u32) - self.faces.items.len < other.faces.items.len)
+        return error.MeshTooLarge;
+    try self.reserve(gpa, other.verts.items.len, other.faces.items.len, other.corners.items.len);
+
+    const tag_map = try gpa.alloc(TagId, other.tagCount());
+    defer gpa.free(tag_map);
+    for (tag_map, 0..) |*t, i| t.* = try self.internTag(gpa, other.tagName(@intCast(i)));
+    const mat_map = try gpa.alloc(u16, other.materials.items.len);
+    defer gpa.free(mat_map);
+    if (mat_map.len > 0 and self.materials.items.len == 0 and self.faces.items.len > 0)
+        _ = try self.addMaterial(gpa, .default);
+    for (mat_map, other.materials.items) |*m, mat| m.* = try self.addMaterial(gpa, mat);
+
+    const v_off: u32 = @intCast(self.verts.items.len);
+    const c_off: u32 = @intCast(self.corners.items.len);
+    self.verts.appendSliceAssumeCapacity(other.verts.items);
+    for (other.corners.items) |c| self.corners.appendAssumeCapacity(c + v_off);
+    for (other.faces.items) |src| {
+        var f = src;
+        f.start += c_off;
+        f.lineage = self.next_lineage;
+        self.next_lineage += 1;
+        for (f.tag_ids[0..f.tag_count]) |*t| t.* = tag_map[t.*];
+        if (mat_map.len > 0) f.mat_id = if (src.mat_id < mat_map.len) mat_map[src.mat_id] else 0;
+        self.faces.appendAssumeCapacity(f);
+    }
 }
 
 /// 预留容量，之后的 `addVert` / `addFace` / `addRingFace` 在预留范围内不再分配。
