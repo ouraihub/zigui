@@ -99,6 +99,11 @@ pub fn fixedDialog(c: *Context, key: []const u8, open: *bool, size: types.Size) 
     }, size, 0, .fixed_dialog, null);
 }
 
+/// A focus-scoped command picker centered horizontally near the top of its window.
+pub fn commandDialog(c: *Context, key: []const u8, open: *bool, size: types.Size) ?Popup {
+    return popup(c, key, open, .{ .x = (c.size.w - size.w) / 2, .y = 80 }, size, 0, .scoped, null);
+}
+
 fn popup(
     c: *Context,
     key: []const u8,

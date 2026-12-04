@@ -1,0 +1,125 @@
+//! Publishes workspace-scoped launcher rows; no execution happens here.
+const std = @import("std");
+const App = @import("../../workbench.zig").Workbench;
+const View = @import("autocode_shell").Debugger;
+const trust = @import("../../workspace_trust.zig");
+const privacy = @import("../../workspace_private.zig");
+const files = @import("autocode_project").editor_file;
+const catalog = @import("debugger_catalog.zig");
+const processes = @import("debugger_processes.zig");
+const Launcher = @FieldType(View, "launcher");
+const Mode = @FieldType(Launcher, "mode");
+const Row = std.meta.Elem(@FieldType(Launcher, "rows"));
+
+const path_picker = @import("debugger_paths.zig");
+
+pub const Policy = struct {
+    app: *const App,
+
+    pub fn permits(self: Policy, path: []const u8) bool {
+        var end = path.len;
+        while (end > 0) {
+            if (privacy.private(self.app.config.general, path[0..end])) return false;
+            end = std.mem.lastIndexOfScalar(u8, path[0..end], '/') orelse 0;
+        }
+        return true;
+    }
+};
+
+pub const State = struct {
+    mode: ?Mode = null,
+    entries: ?catalog.Catalog = null,
+    running: ?[]processes.Entry = null,
+    rows: ?std.heap.ArenaAllocator = null,
+
+    pub fn clear(self: *State, app: *App) void {
+        const launcher = &app.shell.debugger.launcher;
+        launcher.rows = &.{};
+        launcher.failed = false;
+        launcher.has_history = false;
+        if (self.rows) |*a| a.deinit();
+        if (self.entries) |*entries| entries.deinit();
+        if (self.running) |running| processes.freeList(app.allocator, running);
+        self.* = .{};
+    }
+
+    pub fn sync(self: *State, app: *App, history: ?[]const u8) void {
+        const view = &app.shell.debugger;
+        const launcher = &view.launcher;
+        if (!view.setup or !launcher.allowed or launcher.mode == .launch) {
+            if (self.mode != null) self.clear(app);
+            return;
+        }
+        if (self.mode == launcher.mode) return;
+        self.clear(app);
+        self.mode = launcher.mode;
+        self.populate(app, history) catch { launcher.failed = true; };
+        app.window.waker().wake();
+    }
+
+    fn populate(self: *State, app: *App, history: ?[]const u8) !void {
+        const launcher = &app.shell.debugger.launcher;
+        const root = trust.executionRoot(app) orelse return;
+        if (!trust.validateExecutionRoot(app)) return;
+        self.rows = .init(app.allocator);
+        const a = self.rows.?.allocator();
+        const policy: Policy = .{ .app = app };
+        var rows: std.ArrayList(Row) = .empty;
+        switch (launcher.mode) {
+            .debug, .run => {
+                self.entries = try catalog.load(app.allocator, app.io, root, policy);
+                const entries = &self.entries.?;
+                if (launcher.mode == .debug) {
+                    if (history) |title| {
+                        try rows.append(a, .{ .title = try a.dupe(u8, title), .detail = if (app.shell.locale == .zh_cn) "最近调试" else "Recent debug session" });
+                        launcher.has_history = true;
+                    }
+                    launcher.failed = entries.debug_error != null;
+                    for (entries.scenarios) |scenario| try rows.append(a, .{ .title = scenario.label, .detail = catalog.debug_path });
+                } else {
+                    launcher.failed = entries.tasks_error != null;
+                    for (entries.tasks) |task| try rows.append(a, .{ .title = task.label, .detail = catalog.tasks_path });
+                }
+            },
+            .attach => {
+                self.running = try processes.list(app.allocator, app.io, root, app.workspace_trust.inode, "");
+                for (self.running.?, 0..) |entry, i| {
+                    const copy = try a.dupe(u8, entry.path);
+                    const relative = path_picker.workspaceRelative(root, copy) orelse continue;
+                    if (!files.validRelative(relative) or !policy.permits(relative)) continue;
+                    const name = std.Io.Dir.path.basename(entry.path);
+                    try rows.append(a, .{ .title = name, .detail = try a.print("PID {d} · {s}", .{ entry.pid, relative }), .index = i });
+                }
+            },
+            .launch => unreachable,
+        }
+        launcher.rows = rows.items;
+    }
+};
+
+pub fn editConfig(app: *App, debug: bool) !void {
+    if (!trust.validateExecutionRoot(app)) return error.Restricted;
+    const root = trust.executionRoot(app) orelse return error.Restricted;
+    const path = if (debug) catalog.debug_path else catalog.tasks_path;
+    const policy: Policy = .{ .app = app };
+    if (!policy.permits(path)) return error.Restricted;
+    if (app.editor.find(path) == null) {
+        if (files.read(app.allocator, app.io, root, path)) |existing| {
+            app.allocator.free(existing.bytes);
+        } else |err| switch (err) {
+            error.FileNotFound => {
+                files.applyTree(app.allocator, app.io, root, app.workspace_trust.inode, .create, .directory, "", ".autocode", policy) catch |create_err| switch (create_err) {
+                    error.PathAlreadyExists => {},
+                    else => return create_err,
+                };
+                try files.saveCopy(app.io, root, path, if (debug)
+                    "[\n  // {\"label\":\"Debug app\",\"adapter\":\"LLDB\",\"request\":\"launch\",\"program\":\"bin/app.exe\"}\n]\n"
+                else
+                    "[\n  // {\"label\":\"Build\",\"command\":\"zig\",\"args\":[\"build\"]}\n]\n");
+                if (app.worker) |worker| @import("../../workspace_scan_host.zig").configure(app, worker);
+            },
+            else => return err,
+        }
+    }
+    app.openPreview(path, null);
+}

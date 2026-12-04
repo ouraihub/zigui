@@ -1,4 +1,4 @@
-//! Prepares the reviewed executable, target and arguments for a local DAP session.
+//! Resolves and pins executable, target and arguments for a local DAP session.
 const std = @import("std");
 const base = @import("zigui_base");
 const launch = @import("../../lsp/launch.zig");
@@ -8,6 +8,7 @@ const wire = @import("debugger_protocol.zig");
 const Trace = @import("debugger_log.zig").Trace;
 const paths = @import("embedded_build_files.zig");
 const tcp = @import("debugger_tcp.zig");
+const processes = @import("debugger_processes.zig");
 const Io = std.Io;
 const Dir = Io.Dir;
 const w = std.os.windows;
@@ -22,8 +23,11 @@ pub const Plan = struct {
     runtime_exe: ?launch.Candidate,
     argv: []const []const u8,
     root: []const u8,
+    cwd: []const u8,
+    cwd_identity: ?u96,
+    args: []const []const u8,
+    stop_on_entry: bool,
     source: []const u8,
-    details: []const u8,
     env: std.process.Environ.Map,
     granularity: E.debugger.SteppingGranularity,
     port: ?u16,
@@ -39,6 +43,10 @@ pub const Preparation = struct {
     source: []const u8,
     target: []const u8,
     executable: []const u8 = "",
+    attach: ?processes.Selection = null,
+    cwd: []const u8 = "",
+    args: []const []const u8 = &.{},
+    stop_on_entry: bool = false,
     line: u31,
     granularity: E.debugger.SteppingGranularity,
     adapter: Adapter = .llvm,
@@ -54,13 +62,7 @@ pub const Preparation = struct {
     }
 
     pub fn pinRoot(self: *const Preparation) !Dir {
-        const dir = try Dir.openDirAbsolute(self.io, self.root, .{ .follow_symlinks = false });
-        errdefer dir.close(self.io);
-        var buffer: [Dir.max_path_bytes]u8 = undefined;
-        const info = try dir.stat(self.io);
-        if (info.kind != .directory or info.inode != self.inode or !std.mem.eql(u8, self.root, buffer[0..try dir.realPath(self.io, &buffer)]))
-            return error.WorkspaceChanged;
-        return dir;
+        return processes.pinRoot(self.io, self.root, self.inode);
     }
 
     fn prepare(self: *Preparation, runtime: Runtime) !Plan {
@@ -68,16 +70,45 @@ pub const Preparation = struct {
         const dir = try self.pinRoot();
         defer dir.close(self.io);
         const root = uri.localPath(self.root) orelse return error.InvalidInput;
-        const src = try files.read(a, self.io, root, self.source);
-        defer a.free(src.bytes);
-        if (self.line > 1 + std.mem.count(u8, src.bytes, "\n")) return error.InvalidInput;
-        const source = try localJoin(a, root, self.source);
-        const target_path = try localJoin(a, self.root, self.target);
+        const attach = self.attach;
+        if (attach != null and !self.adapter.native()) return error.AttachUnsupported;
+        const custom_cwd = self.cwd.len != 0 and !std.mem.eql(u8, self.cwd, ".");
+        if (attach != null and (custom_cwd or self.args.len != 0)) return error.InvalidInput;
+        var args_size: usize = 0;
+        for (self.args) |arg| {
+            if (arg.len > 32767 - args_size or !std.unicode.utf8ValidateSlice(arg) or std.mem.findScalar(u8, arg, 0) != null)
+                return error.InvalidInput;
+            args_size += arg.len + 1;
+            if (args_size > 32767) return error.InvalidInput;
+        }
+        const cwd = if (custom_cwd) blk: {
+            if (!files.validRelative(self.cwd)) return error.InvalidInput;
+            break :blk try localJoin(a, root, self.cwd);
+        } else root;
+        const cwd_identity = if (custom_cwd) blk: {
+            var pin = try pinWorkspacePath(a, cwd, dir, true);
+            defer pin.deinit(a);
+            break :blk try paths.identity(pin.handle());
+        } else null;
+        const source = if (self.line != 0) blk: {
+            const src = try files.read(a, self.io, root, self.source);
+            defer a.free(src.bytes);
+            if (self.line > 1 + std.mem.count(u8, src.bytes, "\n")) return error.InvalidInput;
+            break :blk try localJoin(a, root, self.source);
+        } else "";
+        const target_path = if (attach) |selected| selected.entry.path else try localJoin(a, self.root, self.target);
+        if (attach) |selected| try selected.recheck(self.gpa, self.io, self.root, self.inode);
         const command = if (self.executable.len == 0) self.adapter.command() else self.executable;
         if (self.executable.len != 0 and !paths.absolute(command)) return error.InvalidInput;
         const adapter = launch.resolve(a, self.io, runtime.env, runtime.config, runtime.exe, command) catch |err|
             return if (err == error.FileNotFound) error.AdapterNotFound else err;
-        const target = if (self.adapter.native())
+        const target = if (attach != null) blk: {
+            var pin = try pinWorkspacePath(a, target_path, dir, false);
+            defer pin.deinit(a);
+            const canonical = try paths.canonical(a, pin.handle());
+            if (!std.mem.eql(u8, canonical, target_path)) return error.DebugTargetChanged;
+            break :blk launch.Candidate{ .path = canonical, .sha256 = try launch.fingerprint(self.io, paths.asFile(pin.handle())) };
+        } else if (self.adapter.native())
             try launch.resolve(a, self.io, runtime.env, runtime.config, runtime.exe, target_path)
         else
             try self.inspectTarget(a, target_path);
@@ -107,13 +138,7 @@ pub const Preparation = struct {
             .python => try a.dupe([]const u8, &.{ adapter.path, "-I", "-m", "debugpy.adapter" }),
             .dotnet => try a.dupe([]const u8, &.{ adapter.path, "--interpreter=vscode" }),
         };
-        const args = try std.mem.join(a, " ", argv[1..]);
-        const host_details = if (runtime_exe) |host| try a.print("\nRuntime: {s}\nSHA-256: {s}\n", .{ host.path, std.fmt.bytesToHex(host.sha256, .lower) }) else "";
-        const details = try a.print("Adapter: {s}\nArguments: {s}\nSHA-256: {s}\n{s}\nTarget: {s}\nSHA-256: {s}\n\nWorking directory: {s}\nBreakpoint: {s}:{d}", .{
-            adapter.path, args, std.fmt.bytesToHex(adapter.sha256, .lower), host_details, target.path,
-            std.fmt.bytesToHex(target.sha256, .lower), root, source, self.line,
-        });
-        return .{ .adapter = adapter, .adapter_profile = self.adapter, .target = target, .runtime_exe = runtime_exe, .argv = argv, .root = root, .source = source, .details = details, .env = env, .granularity = self.granularity, .port = port };
+        return .{ .adapter = adapter, .adapter_profile = self.adapter, .target = target, .runtime_exe = runtime_exe, .argv = argv, .root = root, .cwd = cwd, .cwd_identity = cwd_identity, .args = self.args, .stop_on_entry = self.stop_on_entry, .source = source, .env = env, .granularity = self.granularity, .port = port };
     }
 
     fn inspectTarget(self: *Preparation, a: std.mem.Allocator, path: []const u8) !launch.Candidate {
@@ -123,13 +148,27 @@ pub const Preparation = struct {
         return .{ .path = try paths.canonical(a, pin.handle()), .sha256 = try launch.fingerprint(self.io, file) };
     }
 
-    pub fn pinTarget(self: *const Preparation, plan: Plan) !TargetPin {
-        if (self.adapter.native()) return .{ .file = try launch.verified(self.gpa, self.io, plan.target.path, plan.target.sha256) };
-        var pin = paths.Pin.init(self.gpa, plan.target.path, false, null) catch return error.DebugTargetChanged;
+    pub fn pinTarget(self: *const Preparation, plan: Plan, root_pin: Dir) !TargetPin {
+        if (self.adapter.native() and self.attach == null) return .{ .file = try launch.verified(self.gpa, self.io, plan.target.path, plan.target.sha256) };
+        var pin = (if (self.attach != null)
+            pinWorkspacePath(self.gpa, plan.target.path, root_pin, false)
+        else
+            paths.Pin.init(self.gpa, plan.target.path, false, null)) catch return error.DebugTargetChanged;
         errdefer pin.deinit(self.gpa);
+        const actual = try paths.canonical(self.gpa, pin.handle());
+        defer self.gpa.free(actual);
+        if (!std.mem.eql(u8, plan.target.path, actual)) return error.DebugTargetChanged;
         const digest = try launch.fingerprint(self.io, paths.asFile(pin.handle()));
         if (!std.mem.eql(u8, &digest, &plan.target.sha256)) return error.DebugTargetChanged;
         return .{ .path = pin };
+    }
+
+    pub fn pinCwd(self: *const Preparation, root: Dir, plan: Plan) !?paths.Pin {
+        const expected = plan.cwd_identity orelse return null;
+        var pin = try pinWorkspacePath(self.gpa, plan.cwd, root, true);
+        errdefer pin.deinit(self.gpa);
+        if ((try paths.identity(pin.handle())) != expected) return error.DebugTargetChanged;
+        return pin;
     }
 };
 
@@ -147,12 +186,14 @@ pub const TargetPin = union(enum) {
 
 pub fn sendLaunch(plan: *const Plan, a: std.mem.Allocator, writer: *Io.Writer, io: Io, log: *Trace) !void {
     const program = uri.localPath(plan.target.path) orelse return error.InvalidInput;
+    const args: ?[]const []const u8 = if (plan.args.len == 0) null else plan.args;
     switch (plan.adapter_profile) {
         .llvm, .codelldb => try wire.send(a, writer, 2, "launch", .{
             .program = program,
-            .cwd = plan.root,
+            .cwd = plan.cwd,
+            .args = args,
             .console = "internalConsole",
-            .stopOnEntry = false,
+            .stopOnEntry = plan.stop_on_entry,
             .disableASLR = false,
             .disableSTDIO = false,
             .shellExpandArguments = false,
@@ -161,21 +202,44 @@ pub fn sendLaunch(plan: *const Plan, a: std.mem.Allocator, writer: *Io.Writer, i
         }, io, log),
         .python => try wire.send(a, writer, 2, "launch", .{
             .program = program,
-            .cwd = plan.root,
+            .cwd = plan.cwd,
+            .args = args,
+            .stopOnEntry = plan.stop_on_entry,
             .python = .{plan.adapter.path},
             .console = "internalConsole",
             .redirectOutput = true,
             .subProcess = false,
             .justMyCode = true,
         }, io, log),
-        .dotnet => try wire.send(a, writer, 2, "launch", .{
-            .program = plan.runtime_exe.?.path,
-            .args = .{program},
-            .cwd = plan.root,
-            .stopAtEntry = false,
-            .justMyCode = true,
-        }, io, log),
+        .dotnet => {
+            const managed_args = try std.mem.concat(a, []const u8, &.{ &.{program}, plan.args });
+            defer a.free(managed_args);
+            try wire.send(a, writer, 2, "launch", .{
+                .program = plan.runtime_exe.?.path,
+                .args = managed_args,
+                .cwd = plan.cwd,
+                .stopAtEntry = plan.stop_on_entry,
+                .justMyCode = true,
+            }, io, log);
+        },
     }
+}
+
+pub fn sendAttach(plan: *const Plan, pid: u32, a: std.mem.Allocator, writer: *Io.Writer, io: Io, log: *Trace) !void {
+    const program = uri.localPath(plan.target.path) orelse return error.InvalidInput;
+    try wire.send(a, writer, 2, "attach", .{
+        .pid = pid,
+        .program = program,
+        .waitFor = false,
+        .stopOnEntry = false,
+        .initCommands = .{"settings set target.load-script-from-symbol-file false"},
+    }, io, log);
+}
+
+fn pinWorkspacePath(a: std.mem.Allocator, path: []const u8, root: Dir, directory: bool) !paths.Pin {
+    const anchor = try paths.canonical(a, root.handle);
+    defer a.free(anchor);
+    return processes.pinWithin(a, anchor, try paths.identity(root.handle), path, directory);
 }
 
 fn localJoin(a: std.mem.Allocator, root: []const u8, relative: []const u8) ![]const u8 {

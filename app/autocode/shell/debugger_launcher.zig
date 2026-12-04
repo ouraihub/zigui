@@ -1,0 +1,207 @@
+//! Searchable task, scenario and process picker for the debugger's + button.
+const std = @import("std");
+const ui = @import("zigui_ui");
+const Locale = @import("autocode_i18n").Locale;
+const tr = @import("settings_content.zig").localized;
+const View = @import("debugger_view.zig").State;
+
+pub const Mode = enum { run, debug, attach, launch };
+pub const Row = struct { title: []const u8, detail: []const u8 = "", index: ?usize = null };
+pub const State = struct {
+    mode: Mode = .debug,
+    query: ?ui.EditBuffer = null,
+    cursor: usize = 0,
+    rows: []const Row = &.{},
+    failed: bool = false,
+    choice: ?usize = null,
+    focus_search: bool = true,
+    has_history: bool = false,
+    allowed: bool = false,
+    notice: ?View.Status = null,
+
+    pub fn reset(self: *State, mode: Mode) void {
+        self.mode = mode;
+        self.notice = null;
+        if (self.query) |*query| query.setText("") catch {};
+        self.cursor = 0;
+        self.focus_search = true;
+    }
+};
+
+pub fn tabs(state: *State, c: *ui.Context, l: Locale) void {
+    const rail = ui.div(c).row().wFull().scrollX();
+    defer rail.end();
+    const row = ui.div(c).row().rounded(c.theme.radius).border(c.theme.border, c.theme.controls.stroke);
+    defer row.end();
+    for ([_]Mode{ .run, .debug, .attach, .launch }) |mode| {
+        const name = switch (mode) {
+            .run => tr(l, "Run", "运行"),
+            .debug => tr(l, "Debug", "调试"),
+            .attach => tr(l, "Attach", "附加"),
+            .launch => tr(l, "Launch", "启动"),
+        };
+        if (ui.tabButton(c, @tagName(mode), name, state.mode == mode).clicked and state.mode != mode) {
+            state.reset(mode);
+            // Row data belongs to the old mode until the host publishes the new list.
+            state.rows = &.{};
+            state.failed = false;
+            state.has_history = false;
+            c.changed = true;
+        }
+    }
+}
+
+pub fn draw(view: *View, c: *ui.Context, l: Locale) void {
+    const s = &view.launcher;
+    if (s.query == null) {
+        s.query = .init(c.gpa);
+        s.query.?.max_bytes = 256;
+    }
+    const label = switch (s.mode) {
+        .run => tr(l, "Find a task", "查找任务"),
+        .debug => tr(l, "Find a debug task or debug command", "查找调试任务，或调试命令"),
+        .attach => tr(l, "Find a workspace process by name or PID", "按名称或 PID 查找工作区进程"),
+        .launch => unreachable,
+    };
+    const field = ui.textField(c, label, &s.query.?, .{ .key = "launcher-query", .placeholder = label, .report_navigation = true });
+    if (s.focus_search) {
+        s.focus_search = false;
+        c.setFocus(field.id);
+    }
+    if (field.changed) s.cursor = 0;
+    var matches: [129]usize = undefined;
+    var len: usize = 0;
+    for (s.rows, 0..) |row, i| {
+        if (len == matches.len) break;
+        const text = std.mem.trim(u8, s.query.?.text(), " \t");
+        if (!contains(row.title, text) and !contains(row.detail, text)) continue;
+        matches[len] = i;
+        len += 1;
+    }
+    s.cursor = if (len == 0) 0 else @min(s.cursor, len - 1);
+    if (field.navigation) |direction| if (len > 0) {
+        s.cursor = switch (direction) { .up => (s.cursor + len - 1) % len, .down => (s.cursor + 1) % len };
+    };
+    ui.divider(c);
+    const list = ui.div(c).wFull().h(0).grow(1).gap(1).scrollY();
+    for (matches[0..len], 0..) |at, i| {
+        const row = s.rows[at];
+        c.keyInt(at);
+        const box = ui.div(c).wFull().shrink(0).px(8).py(4).rounded(c.theme.radius);
+        const hit = box.interact(.{ .name = row.title, .focusable = s.allowed, .cursor = if (s.allowed) .hand else .arrow });
+        c.node(box.index).semantic = .{ .button = .{ .selected = i == s.cursor, .disabled = !s.allowed } };
+        if (i == s.cursor or hit.hovered) _ = box.bg(c.theme.surface_hover);
+        if (hit.focused) _ = box.border(c.theme.focus, c.theme.controls.focus_width);
+        ui.text(c, row.title, .{ .truncate = true });
+        if (row.detail.len != 0) ui.text(c, row.detail, .{ .truncate = true, .size = c.theme.font_size * 0.85, .color = c.theme.muted });
+        box.end();
+        if (hit.clicked and s.allowed) s.choice = at;
+    }
+    if (len == 0) ui.text(c, if (s.failed) tr(l, "Could not load entries. Check the configuration or workspace permissions.", "无法加载列表，请检查配置或工作区权限。") else if (s.query.?.text().len != 0) tr(l, "No matching entries", "没有匹配项") else switch (s.mode) {
+        .run => tr(l, "No tasks defined in .autocode/tasks.json", "尚未在 .autocode/tasks.json 配置任务"),
+        .debug => tr(l, "No debug configurations. Use Launch to set one up.", "暂无调试配置，可切换到「启动」设置。"),
+        .attach => tr(l, "No running executables in this workspace", "当前工作区没有正在运行的可执行文件"),
+        .launch => unreachable,
+    }, .{ .wrap = true, .color = c.theme.muted });
+    list.end();
+    ui.divider(c);
+    const footer = ui.div(c).row().wFull().gap(c.theme.controls.gap).scrollX();
+    defer footer.end();
+    if (s.mode == .attach) {
+        if (ui.button(c, tr(l, "Refresh processes", "刷新进程"), .{ .key = "refresh", .disabled = !s.allowed }).clicked) view.request = .refresh_processes;
+    } else {
+        const edit = if (s.mode == .debug) tr(l, "Edit in debug.json", "在 debug.json 中编辑") else tr(l, "Edit tasks.json", "编辑 tasks.json");
+        if (ui.button(c, edit, .{ .key = "edit", .disabled = !s.allowed }).clicked or (s.allowed and c.focus == field.id and !field.composing and c.input.keyPressed(.enter, .{ .ctrl = true })))
+            view.request = if (s.mode == .debug) .edit_scenarios else .edit_tasks;
+        if (c.size.w >= 460) ui.text(c, "Ctrl+Enter", .{ .color = c.theme.muted });
+    }
+    ui.spacer(c);
+    const action = switch (s.mode) {
+        .run => tr(l, "Run task", "运行任务"),
+        .attach => tr(l, "Attach to process", "附加到进程"),
+        .debug => if (len > 0 and s.has_history and matches[s.cursor] == 0) tr(l, "Rerun", "重新运行") else tr(l, "Debug", "调试"),
+        .launch => unreachable,
+    };
+    if ((ui.button(c, action, .{ .key = "confirm", .disabled = !s.allowed or len == 0 }).clicked or (field.submitted and !c.input.keyPressed(.enter, .{ .ctrl = true }))) and s.allowed and len > 0)
+        s.choice = matches[s.cursor];
+    if (len > 0 and c.size.w >= 460) ui.text(c, "Enter", .{ .color = c.theme.muted });
+    if (s.choice != null and view.request == null) view.request = .launcher_choice;
+}
+
+fn contains(text: []const u8, query: []const u8) bool {
+    return std.ascii.findIgnoreCase(text, query) != null;
+}
+
+pub fn drawFields(self: *View, c: *ui.Context, l: Locale, status: ?[]const u8) void {
+        if (status) |message| ui.text(c, message, .{ .wrap = true });
+        if (self.breakpoint_store_failed) ui.text(c, tr(l, "Could not read or save the breakpoint.", "无法读取或保存断点。"), .{ .wrap = true, .color = c.theme.muted });
+        if (!self.adapter.native()) {
+            ui.text(c, self.adapter.label(), .{ .color = c.theme.muted });
+            if (drawRuntime(c, l, self.adapter, if (self.adapter == .python) &self.python_executable else &self.netcoredbg_executable, !self.eligible)) self.request = .pick_runtime;
+        }
+        if (self.target == null) {
+            self.target = .init(c.gpa);
+            self.target.?.max_bytes = 4096;
+            self.target.?.reject_nul = true;
+        }
+        if (self.line == null) {
+            self.line = .init(c.gpa);
+            self.line.?.max_bytes = 10;
+            self.line.?.reject_nul = true;
+        }
+        const target = tr(l, "Target path relative to workspace", "目标的工作区相对路径");
+        const line = tr(l, "Breakpoint line (optional)", "断点行号（可选）");
+        if (browseField(c, l, "target", target, switch (self.adapter) {
+            .python => self.source orelse "main.py",
+            .dotnet => "bin/Debug/net8.0/app.dll",
+            else => "app.exe",
+        }, tr(l, "Browse for debug target", "浏览调试目标"), &self.target.?, !self.eligible)) self.request = .pick_target;
+        if (self.cwd == null) {
+            self.cwd = .init(c.gpa);
+            self.cwd.?.max_bytes = 4096;
+            self.cwd.?.reject_nul = true;
+        }
+        if (browseField(c, l, "cwd", tr(l, "Working directory", "工作目录"), tr(l, "Workspace root", "工作区根目录"), tr(l, "Browse for working directory", "浏览工作目录"), &self.cwd.?, !self.eligible)) self.request = .pick_cwd;
+        _ = ui.checkbox(c, tr(l, "Stop on entry", "在入口暂停"), &self.stop_on_entry);
+        ui.text(c, line, .{ .wrap = true });
+        _ = ui.textField(c, line, &self.line.?, .{ .key = "line" });
+        if (!self.adapter.native()) return;
+        if (ui.button(c, self.adapter.label(), .{ .key = "debugger-adapter", .accessible_name = tr(l, "Choose debug adapter", "选择调试适配器") }).clicked) self.adapter = if (self.adapter == .llvm) .codelldb else .llvm;
+        const build_label = switch (self.build) {
+            .none => tr(l, "Prelaunch build: None", "启动前构建：无"),
+            .zig => "zig build",
+            .cargo => "cargo build",
+        };
+        if (ui.button(c, build_label, .{ .key = "debugger-build", .accessible_name = tr(l, "Choose prelaunch build", "选择启动前构建") }).clicked) self.build = switch (self.build) {
+            .none => .zig,
+            .zig => .cargo,
+            .cargo => .none,
+        };
+        if (self.adapter == .llvm) {
+            const transport = if (self.tcp) tr(l, "Transport: Local TCP", "传输方式：本地 TCP") else tr(l, "Transport: Standard I/O", "传输方式：标准输入输出");
+            if (ui.button(c, transport, .{ .key = "debugger-transport", .disabled = !self.eligible, .truncate = true }).clicked) self.tcp = !self.tcp;
+        }
+    }
+
+fn drawRuntime(c: *ui.Context, l: Locale, adapter: View.Adapter, slot: *?ui.EditBuffer, disabled: bool) bool {
+    if (slot.* == null) {
+        slot.* = .init(c.gpa);
+        slot.*.?.max_bytes = 4096;
+        slot.*.?.reject_nul = true;
+    }
+    const label = if (adapter == .python) tr(l, "Python interpreter path (optional)", "Python 解释器路径（可选）") else tr(l, "NetCoreDbg executable path (optional)", "NetCoreDbg 可执行文件路径（可选）");
+    const hint = if (adapter == .python) tr(l, "python.exe on PATH (requires debugpy)", "PATH 中的 python.exe（需安装 debugpy）") else "netcoredbg.exe (PATH)";
+    const browse = if (adapter == .python) tr(l, "Browse for Python interpreter", "浏览 Python 解释器") else tr(l, "Browse for NetCoreDbg", "浏览 NetCoreDbg");
+    return browseField(c, l, @tagName(adapter), label, hint, browse, &slot.*.?, disabled);
+}
+
+fn browseField(c: *ui.Context, l: Locale, key: []const u8, label: []const u8, hint: []const u8, browse: []const u8, value: *ui.EditBuffer, disabled: bool) bool {
+    ui.text(c, label, .{ .wrap = true });
+    c.key(key);
+    const row = ui.div(c).row().wFull().itemsCenter().gap(c.theme.controls.gap);
+    defer row.end();
+    const field = ui.div(c).w(0).grow(1);
+    _ = ui.textField(c, label, value, .{ .key = "value", .placeholder = hint });
+    field.end();
+    return ui.button(c, tr(l, "Browse…", "浏览…"), .{ .key = "browse", .accessible_name = browse, .disabled = disabled }).clicked;
+}

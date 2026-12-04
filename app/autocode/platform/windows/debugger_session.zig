@@ -10,6 +10,7 @@ const Io = std.Io;
 const w = std.os.windows;
 const operation_ms: u64 = 15_000;
 const disconnect_ms: u64 = 600;
+const detach_ms: u64 = 6_000; // Windows LLDB can wait up to five seconds to detach.
 const preparation = @import("debugger_launch.zig");
 const Preparation = preparation.Preparation;
 const Plan = preparation.Plan;
@@ -19,6 +20,14 @@ const Transport = struct {
     writer: *Io.Writer,
     poll: *const fn (?*anyopaque, Io) anyerror!bool,
     context: ?*anyopaque = null,
+    attach_pipe: ?*wire.AttachPipe = null,
+    attach_job: ?w.HANDLE = null,
+    adapter_may_be_attached: ?*bool = null,
+
+    fn next(self: Transport, frames: *proc.StdioReader) ![]const u8 {
+        if (self.attach_pipe) |pipe| pipe.beginFrame();
+        return try frames.next() orelse error.AdapterExited;
+    }
 };
 
 pub const Session = struct {
@@ -72,13 +81,19 @@ pub const Session = struct {
         if (self.stopping or self.canceled) return;
         self.stopping = true;
         self.progress.stopping = true;
-        self.progress.deadline = GetTickCount64() + disconnect_ms;
+        self.progress.deadline = GetTickCount64() + (if (self.p.attach != null) detach_ms else disconnect_ms);
     }
 
     pub fn join(self: *Session) void {
         self.mutex.lockUncancelable(self.p.io);
-        self.canceled = true;
-        if (self.job) |child| child.terminate();
+        if (self.p.attach == null) {
+            self.canceled = true;
+            if (self.job) |child| child.terminate();
+        } else if (!self.stopping and !self.progress.done) {
+            self.stopping = true;
+            self.progress.stopping = true;
+            self.progress.deadline = GetTickCount64() + detach_ms;
+        }
         self.mutex.unlock(self.p.io);
         self.thread.join();
     }
@@ -86,7 +101,7 @@ pub const Session = struct {
     pub fn run(self: *Session) void {
         const status = self.drive() catch |err| @import("debugger.zig").failureForSession(err);
         self.mutex.lockUncancelable(self.p.io);
-        self.progress.status = if (self.stopping) .stopped else status;
+        self.progress.status = if (self.stopping and self.p.attach == null) .stopped else status;
         self.progress.done = true;
         self.progress.inspection.clearStopped();
         self.mutex.unlock(self.p.io);
@@ -113,43 +128,58 @@ pub const Session = struct {
         self.publish(.starting, null, if (p.tcp_timeout) |timeout| operation_ms + timeout else operation_ms);
         const root_pin = try p.pinRoot();
         defer root_pin.close(p.io);
-        var target_pin: ?preparation.TargetPin = try p.pinTarget(self.plan);
+        var cwd_pin = try p.pinCwd(root_pin, self.plan);
+        defer if (cwd_pin) |*pin| pin.deinit(p.gpa);
+        if (p.attach) |selected| try selected.recheck(p.gpa, p.io, p.root, p.inode);
+        var target_pin: ?preparation.TargetPin = try p.pinTarget(self.plan, root_pin);
         defer if (target_pin) |*pin| pin.close(p);
         const runtime_pin = if (self.plan.runtime_exe) |host| try launch.verified(p.gpa, p.io, host.path, host.sha256) else null;
         defer if (runtime_pin) |pin| pin.close(p.io);
         var child = try self.spawn();
         defer child.deinit();
+        const attaching = p.attach != null;
+        var adapter_may_be_attached = false;
         self.mutex.lockUncancelable(p.io);
         self.job = &child;
         const canceled = self.canceled;
         self.mutex.unlock(p.io);
         var stderr: ?std.Thread = null;
         var stdout: ?std.Thread = null;
+        var finished: std.atomic.Value(bool) = .init(false);
+        const drain_stop: ?*const std.atomic.Value(bool) = if (attaching) &finished else null;
         defer {
             self.mutex.lockUncancelable(p.io);
-            child.terminate();
+            if (!adapter_may_be_attached) child.terminate();
             self.job = null;
             self.mutex.unlock(p.io);
+            if (attaching) {
+                child.closeStdin();
+                finished.store(true, .release);
+            }
             if (stderr) |thread| thread.join();
             if (stdout) |thread| thread.join();
             _ = child.waitTimeout(disconnect_ms) catch null;
         }
         if (canceled) return .stopped;
-        stderr = try std.Thread.spawn(.{}, drainPipe, .{ p.io, child.stderrFile() });
+        stderr = try std.Thread.spawn(.{}, drainPipe, .{ p.io, child.stderrFile(), drain_stop });
         var rx_buffer: [8192]u8 = undefined;
         var tx_buffer: [4096]u8 = undefined;
         if (self.plan.port) |port| {
-            stdout = try std.Thread.spawn(.{}, drainPipe, .{ p.io, child.stdoutFile() });
+            stdout = try std.Thread.spawn(.{}, drainPipe, .{ p.io, child.stdoutFile(), drain_stop });
             const network = try tcp.Runtime.init();
             defer network.deinit();
             const socket = try tcp.open(p.gpa, p.io, port, child.processId(), p.tcp_timeout.?, stopConnecting, self);
             var connection = tcp.Connection.init(socket, &rx_buffer, &tx_buffer, isCanceled, self);
             defer connection.deinit();
             self.publish(.starting, null, operation_ms);
-            return self.driveProtocol(.{ .reader = &connection.reader, .writer = &connection.writer, .poll = pollTcp, .context = &connection }, &target_pin);
+            return self.driveProtocol(.{ .reader = &connection.reader, .writer = &connection.writer, .poll = pollTcp, .context = &connection, .attach_job = if (attaching) child.job else null, .adapter_may_be_attached = if (attaching) &adapter_may_be_attached else null }, &target_pin);
         }
-        var rx = child.stdoutFile().readerStreaming(p.io, &rx_buffer);
+        if (attaching) {
+            var pipe = try wire.AttachPipe.init(p.io, child.stdoutFile(), child.stdinFile().?, &rx_buffer, &tx_buffer);
+            return self.driveProtocol(.{ .reader = &pipe.reader, .writer = &pipe.writer, .poll = pollChild, .context = &child, .attach_pipe = &pipe, .attach_job = child.job, .adapter_may_be_attached = &adapter_may_be_attached }, &target_pin);
+        }
         var tx = child.stdinFile().?.writerStreaming(p.io, &tx_buffer);
+        var rx = child.stdoutFile().readerStreaming(p.io, &rx_buffer);
         return self.driveProtocol(.{ .reader = &rx.interface, .writer = &tx.interface, .poll = pollChild, .context = &child }, &target_pin);
     }
 
@@ -173,13 +203,21 @@ pub const Session = struct {
         defer p.gpa.free(scratch);
         var frames = proc.StdioReader.init(transport.reader, scratch);
         try wire.initialize(p.gpa, transport.writer, p.io, &self.log, self.plan.adapter_profile.id());
-        var startup: wire.Startup = .{ .allow_pending_breakpoint = self.plan.adapter_profile == .dotnet };
+        const selected_process = p.attach;
+        var startup: wire.Startup = .{
+            .mode = if (selected_process != null) .attach else .launch,
+            .has_breakpoint = p.line != 0,
+            .allow_pending_breakpoint = self.plan.adapter_profile == .dotnet,
+        };
         var next: u32 = wire.first_resume;
         var pending: ?wire.PendingResume = null;
         var pause: ?wire.PendingPause = null;
         var threads: ?wire.PendingThreads = null;
         var awaiting_stop = false;
         var stop_sent = false;
+        var attach_sent = false;
+        // Errors (including an unverified breakpoint) still require detach.
+        defer if (attach_sent) self.detach(transport, next, &frames) catch {};
         var paused: ?struct { thread: u32, breakpoint: bool } = null;
         var inspect: @import("debugger_inspect.zig").Inspect = .{};
         var output_dirty = false;
@@ -187,6 +225,7 @@ pub const Session = struct {
         while (true) {
             self.mutex.lockUncancelable(p.io);
             const stop = self.stopping;
+            const deadline = self.progress.deadline;
             const cancel = self.canceled;
             const queued = self.queued_resume;
             self.queued_resume = null;
@@ -195,7 +234,13 @@ pub const Session = struct {
             self.mutex.unlock(p.io);
             if (cancel) return .stopped;
             if (stop and !stop_sent) {
-                try wire.send(p.gpa, transport.writer, next, "disconnect", .{ .terminateDebuggee = true }, p.io, &self.log);
+                if (selected_process != null) {
+                    if (!attach_sent) return .stopped;
+                    attach_sent = false;
+                    try self.detach(transport, next, &frames);
+                    return .stopped;
+                }
+                try wire.disconnect(p.gpa, transport.writer, next, .launch, p.io, &self.log);
                 stop_sent = true;
             } else if (!stop and queued != null and pending == null) {
                 if (next >= std.math.maxInt(i32)) return error.InvalidDapMessage;
@@ -210,7 +255,7 @@ pub const Session = struct {
                 const granularity = if (startup.supports_stepping_granularity) @tagName(self.plan.granularity) else null;
                 try request.sendRequest(p.gpa, transport.writer, p.io, &self.log, queued.?.thread, granularity);
             }
-            if (!stop and pause_requested and paused == null and pause == null and pending == null and threads == null and !awaiting_stop and startup.configuration_ok and startup.launch_ok) {
+            if (!stop and pause_requested and paused == null and pause == null and pending == null and threads == null and !awaiting_stop and startup.configuration_ok and startup.target_ok) {
                 if (next >= std.math.maxInt(i32)) return error.InvalidDapMessage;
                 threads = .{ .id = next };
                 next += 1;
@@ -222,11 +267,12 @@ pub const Session = struct {
                 output_wake = GetTickCount64() + 80;
                 self.updateInspection(&inspect.snapshot, true);
             }
+            if (selected_process != null and deadline != 0 and GetTickCount64() >= deadline) return .timed_out;
             if (transport.reader.bufferedLen() == 0 and !(try transport.poll(transport.context, p.io))) {
                 try p.io.sleep(.fromMilliseconds(25), .awake);
                 continue;
             }
-            const payload = try frames.next() orelse return error.AdapterExited;
+            const payload = try transport.next(&frames);
             const parsed = try std.json.parseFromSlice(std.json.Value, p.gpa, payload, .{ .max_value_len = wire.max_body });
             defer parsed.deinit();
             self.log.received(p.io, parsed.value, payload.len);
@@ -244,14 +290,14 @@ pub const Session = struct {
                 const category = wire.text(wire.field(body, "category"));
                 // Windows LLDB 22 may deliver inferior text as console events.
                 if (std.mem.eql(u8, category, "stdout") or std.mem.eql(u8, category, "stderr") or
-                    (startup.launch_ok and startup.configuration_ok and std.mem.eql(u8, category, "console")))
+                    (startup.target_ok and startup.configuration_ok and std.mem.eql(u8, category, "console")))
                 {
                     inspect.snapshot.output(wire.text(wire.field(body, "output")));
                     output_dirty = true;
                 }
             }
             const step = try startup.accept(message);
-            if (step == .launch) self.setCapabilities(startup.supports_stepping_granularity);
+            if (step == .launch or step == .attach) self.setCapabilities(startup.supports_stepping_granularity);
             switch (step) {
                 .launch => {
                     const confirmed = try p.pinRoot();
@@ -262,8 +308,26 @@ pub const Session = struct {
                     if (canceled_launch) continue;
                     try preparation.sendLaunch(&self.plan, p.gpa, transport.writer, p.io, &self.log);
                 },
+                .attach => {
+                    try selected_process.?.recheck(p.gpa, p.io, p.root, p.inode);
+                    if (stopConnecting(self)) continue;
+                    // Windows may kill the debuggee when its debugger dies.
+                    // Disable forced job cleanup before the adapter can attach.
+                    if (!SetInformationJobObject(transport.attach_job.?, 9, &zero_job_limits, @sizeOf(JobLimits)).toBool())
+                        return error.AttachUnsupported;
+                    transport.adapter_may_be_attached.?.* = true;
+                    attach_sent = true;
+                    try preparation.sendAttach(&self.plan, selected_process.?.entry.pid, p.gpa, transport.writer, p.io, &self.log);
+                },
                 .breakpoint => try wire.send(p.gpa, transport.writer, 3, "setBreakpoints", .{ .source = .{ .path = self.plan.source }, .breakpoints = .{.{ .line = p.line }} }, p.io, &self.log),
-                .configure => try wire.send(p.gpa, transport.writer, 4, "configurationDone", struct {}{}, p.io, &self.log),
+                .configure => {
+                    // CodeLLDB may defer the actual PID attach until this request.
+                    if (selected_process) |selected| {
+                        try selected.recheck(p.gpa, p.io, p.root, p.inode);
+                        if (stopConnecting(self)) continue;
+                    }
+                    try wire.send(p.gpa, transport.writer, 4, "configurationDone", struct {}{}, p.io, &self.log);
+                },
                 .ready, .ignore => {},
             }
             if (threads) |request| if (try request.thread(message)) |thread| {
@@ -277,13 +341,16 @@ pub const Session = struct {
                 pause = null;
                 awaiting_stop = paused == null;
             };
-            if (startup.launch_ok and startup.configuration_ok) {
+            if (startup.target_ok and startup.configuration_ok) {
                 if (target_pin.*) |*pin| pin.close(p);
                 target_pin.* = null;
             }
             if (message == .ended) {
                 if (output_dirty) self.updateInspection(&inspect.snapshot, false);
-                return if (startup.launch_ok) .ended else error.LaunchFailed;
+                // A DAP termination event ends the session, not necessarily the OS process.
+                // Let the adapter exit normally rather than forcing job teardown.
+                attach_sent = false;
+                return if (startup.target_ok) .ended else startup.targetFailure();
             }
             if (message == .stopped) {
                 paused = .{ .thread = message.stopped.thread, .breakpoint = message.stopped.breakpoint };
@@ -294,7 +361,7 @@ pub const Session = struct {
             }
             const resumed = if (pending) |request| try request.accept(message) else false;
             if (resumed) pending = null;
-            if (startup.configuration_ok and startup.launch_ok and pending == null and
+            if (startup.configuration_ok and startup.target_ok and pending == null and
                 (step == .ready or message == .stopped or resumed))
             {
                 if (paused) |at| {
@@ -304,6 +371,28 @@ pub const Session = struct {
                 } else self.publish(.running, null, if (awaiting_stop) operation_ms else 0);
             }
         }
+    }
+
+    fn detach(self: *Session, transport: Transport, seq: u32, frames: *proc.StdioReader) !void {
+        const p = self.p;
+        wire.disconnect(p.gpa, transport.writer, seq, .attach, p.io, &self.log) catch return error.AttachDetachFailed;
+        const deadline = GetTickCount64() + detach_ms;
+        while (GetTickCount64() < deadline) {
+            if (transport.reader.bufferedLen() == 0 and !(transport.poll(transport.context, p.io) catch return error.AttachDetachFailed)) {
+                try p.io.sleep(.fromMilliseconds(25), .awake);
+                continue;
+            }
+            const payload = transport.next(frames) catch return error.AttachDetachFailed;
+            const parsed = try std.json.parseFromSlice(std.json.Value, p.gpa, payload, .{ .max_value_len = wire.max_body });
+            defer parsed.deinit();
+            self.log.received(p.io, parsed.value, payload.len);
+            const message = wire.decode(parsed.value) catch continue;
+            if (message == .response and message.response.id == seq and std.mem.eql(u8, message.response.command, "disconnect")) {
+                if (!message.response.ok) return error.AttachDetachFailed;
+                return;
+            }
+        }
+        return error.AttachDetachFailed;
     }
 
     fn updateInspection(self: *Session, snapshot_value: *const View.Inspection.Snapshot, wake: bool) void {
@@ -331,10 +420,16 @@ pub const Session = struct {
     }
 };
 
+const JobLimits = extern struct {
+    basic: extern struct { per_process: i64, per_job: i64, flags: u32, min_ws: usize, max_ws: usize, active: u32, affinity: usize, priority: u32, scheduling: u32 },
+    io_counters: [6]u64,
+    memory_limits: [4]usize,
+};
+const zero_job_limits = std.mem.zeroes(JobLimits);
+
 fn pollChild(ctx: ?*anyopaque, io: Io) !bool {
     const child: *proc.Child = @ptrCast(@alignCast(ctx.?));
-    var bytes: u32 = 0;
-    if (!PeekNamedPipe(child.stdoutFile().handle, null, 0, null, &bytes, null).toBool()) return error.AdapterExited;
+    const bytes = wire.pipeAvailable(child.stdoutFile()) orelse return error.AdapterExited;
     if (bytes == 0) return (try child.waitTimeout(0)) != null;
     _ = io;
     return true;
@@ -344,10 +439,21 @@ fn pollTcp(ctx: ?*anyopaque, _: Io) !bool {
     return tcp.Connection.ready(ctx.?);
 }
 
-fn drainPipe(io: Io, file: Io.File) void {
+fn drainPipe(io: Io, file: Io.File, stop: ?*const std.atomic.Value(bool)) void {
     var scratch: [8192]u8 = undefined;
-    while (true) if ((file.readStreaming(io, &.{&scratch}) catch return) == 0) return;
+    while (true) {
+        const len = if (stop) |done| blk: {
+            if (done.load(.acquire)) return;
+            const bytes = wire.pipeAvailable(file) orelse return;
+            if (bytes == 0) {
+                io.sleep(.fromMilliseconds(25), .awake) catch return;
+                continue;
+            }
+            break :blk @min(bytes, scratch.len);
+        } else scratch.len;
+        if ((file.readStreaming(io, &.{scratch[0..len]}) catch return) == 0) return;
+    }
 }
 
 extern "kernel32" fn GetTickCount64() callconv(.winapi) u64;
-extern "kernel32" fn PeekNamedPipe(w.HANDLE, ?*anyopaque, u32, ?*u32, *u32, ?*u32) callconv(.winapi) w.BOOL;
+extern "kernel32" fn SetInformationJobObject(w.HANDLE, u32, *const JobLimits, u32) callconv(.winapi) w.BOOL;

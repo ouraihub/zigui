@@ -1,4 +1,4 @@
-//! Optional built-in prelaunch build. The host owns approval and root validation.
+//! Build and task runner. The host revalidates workspace trust before execution.
 const std = @import("std");
 const proc = @import("zigui_proc");
 const base = @import("zigui_base");
@@ -14,25 +14,18 @@ const Map = std.process.Environ.Map;
 /// This is the complete set of built-in prelaunch commands.
 pub const Kind = View.Build;
 pub const max_error = 192;
-pub const max_details = 1024;
 const build_deadline_ms: u64 = 15 * 60 * 1000;
 const poll_ms: u64 = 50;
 
-pub const Status = enum { checking, approval, running, succeeded, failed, canceled, missing, changed };
+pub const Status = enum { checking, ready, running, succeeded, failed, canceled, missing, changed };
 
 pub const Snapshot = struct {
     status: Status = .checking,
     inspection: View.Inspection.Snapshot = .{},
     exit_code: ?u32 = null,
     deadline: u64 = 0,
-    details: [max_details]u8 = undefined,
-    details_len: usize = 0,
     error_text: [max_error]u8 = undefined,
     error_len: usize = 0,
-
-    pub fn reviewedDetails(self: *const Snapshot) []const u8 {
-        return self.details[0..self.details_len];
-    }
 
     pub fn errorMessage(self: *const Snapshot) []const u8 {
         return self.error_text[0..self.error_len];
@@ -49,6 +42,7 @@ pub const Options = struct {
     root: []const u8,
     root_inode: Io.File.INode,
     kind: Kind,
+    task: ?@import("debugger_catalog.zig").Task = null,
     waker: ?base.Waker = null,
 };
 
@@ -62,19 +56,22 @@ pub const Run = struct {
     root: []const u8,
     root_inode: Io.File.INode,
     kind: Kind,
+    command: []const u8,
+    args: []const []const u8,
+    cwd: []const u8,
     env: Map,
     waker: ?base.Waker,
     thread: std.Thread = undefined,
     canceled: std.atomic.Value(bool) = .init(false),
-    approved: std.atomic.Value(bool) = .init(false),
+    started: std.atomic.Value(bool) = .init(false),
     done: std.atomic.Value(bool) = .init(false),
     mutex: Io.Mutex = .init,
     result: Snapshot = .{},
     candidate: ?launch.Candidate = null,
 
-    /// Starts only preparation. No build process is started until approve().
+    /// Prepares the executable without starting it.
     pub fn start(options: Options) !*Run {
-        if (options.kind == .none) return error.InvalidInput;
+        if (options.kind == .none and options.task == null) return error.InvalidInput;
         const self = try options.gpa.create(Run);
         errdefer options.gpa.destroy(self);
         self.* = .{
@@ -86,25 +83,41 @@ pub const Run = struct {
             .root = undefined,
             .root_inode = options.root_inode,
             .kind = options.kind,
+            .command = undefined,
+            .args = undefined,
+            .cwd = undefined,
             .env = undefined,
             .waker = options.waker,
         };
         errdefer self.arena.deinit();
         const a = self.arena.allocator();
         self.root = try a.dupe(u8, options.root);
+        if (options.task) |task| {
+            self.command = try a.dupe(u8, task.command);
+            const args = try a.alloc([]const u8, task.args.len);
+            for (task.args, args) |arg, *dest| dest.* = try a.dupe(u8, arg);
+            self.args = args;
+            const cwd = task.cwd orelse ".";
+            self.cwd = if (std.mem.eql(u8, cwd, ".")) self.root else try Dir.path.join(a, &.{ uri.localPath(self.root) orelse return error.InvalidInput, cwd });
+            if (!std.mem.eql(u8, cwd, ".")) std.mem.replaceScalar(u8, @constCast(self.cwd), '/', '\\');
+        } else {
+            self.command = if (self.kind == .zig) "zig" else "cargo";
+            self.args = &.{"build"};
+            self.cwd = self.root;
+        }
         self.env = try launch.environment(options.gpa, options.env);
         errdefer self.env.deinit();
         self.thread = try std.Thread.spawn(.{}, work, .{self});
         return self;
     }
 
-    /// Host calls this only after showing reviewedDetails and revalidating trust.
-    pub fn approve(self: *Run) void {
+    /// Continues after the host has revalidated the explicit run request.
+    pub fn begin(self: *Run) void {
         self.mutex.lockUncancelable(self.io);
-        if (self.result.status == .approval and !self.canceled.load(.acquire)) {
+        if (self.result.status == .ready and !self.canceled.load(.acquire)) {
             self.result.status = .running;
             self.result.deadline = GetTickCount64() + build_deadline_ms;
-            self.approved.store(true, .release);
+            self.started.store(true, .release);
             if (self.waker) |waker| waker.wake();
         }
         self.mutex.unlock(self.io);
@@ -142,29 +155,19 @@ pub const Run = struct {
         if (self.canceled.load(.acquire)) return error.Canceled;
         var root_pin = try pinRoot(self.io, self.root, self.root_inode);
         defer root_pin.close(self.io);
-        const command = switch (self.kind) {
-            .zig => "zig",
-            .cargo => "cargo",
-            .none => return error.InvalidInput,
-        };
-        const candidate = try launch.resolve(self.arena.allocator(), self.io, &self.env, self.config, self.exe, command);
+        var cwd_pin = try self.pinCwd();
+        defer if (cwd_pin) |*pin| pin.deinit(self.gpa);
+        const candidate = try launch.resolve(self.arena.allocator(), self.io, &self.env, self.config, self.exe, self.command);
         if (uri.within(self.root, candidate.path)) return error.InvalidExecutable;
         self.candidate = candidate;
         self.mutex.lockUncancelable(self.io);
-        const details = std.fmt.bufPrint(&self.result.details, "Tool: {s}\nSHA-256: {s}\nWorking directory: {s}\nArguments: {s} build", .{
-            candidate.path, std.fmt.bytesToHex(candidate.sha256, .lower), self.root, command,
-        }) catch {
-            self.mutex.unlock(self.io);
-            return error.InvalidInput;
-        };
-        self.result.details_len = details.len;
-        self.result.status = .approval;
+        self.result.status = .ready;
         self.mutex.unlock(self.io);
         if (self.waker) |waker| waker.wake();
     }
 
     fn waitAndBuild(self: *Run) void {
-        while (!self.approved.load(.acquire)) {
+        while (!self.started.load(.acquire)) {
             if (self.canceled.load(.acquire)) return self.setCanceled();
             self.io.sleep(.fromMilliseconds(poll_ms), .awake) catch |err| return self.setFailure(err);
         }
@@ -179,16 +182,18 @@ pub const Run = struct {
     fn execute(self: *Run) !u32 {
         var root_pin = try pinRoot(self.io, self.root, self.root_inode);
         defer root_pin.close(self.io);
+        var cwd_pin = try self.pinCwd();
+        defer if (cwd_pin) |*pin| pin.deinit(self.gpa);
         const candidate = self.candidate orelse return error.InvalidInput;
         // Exact reviewed path and digest are checked immediately before spawn.
         var tool_pin = try launch.verified(self.gpa, self.io, candidate.path, candidate.sha256);
         defer tool_pin.close(self.io);
         if (self.canceled.load(.acquire)) return error.Canceled;
-        const argv: []const []const u8 = switch (self.kind) {
-            .zig, .cargo => &.{ candidate.path, "build" },
-            .none => return error.InvalidInput,
-        };
-        var child = try proc.Child.spawn(self.gpa, .{ .argv = argv, .env = &self.env, .cwd = self.root });
+        var argv: [129][]const u8 = undefined;
+        if (self.args.len >= argv.len) return error.InvalidInput;
+        argv[0] = candidate.path;
+        @memcpy(argv[1..][0..self.args.len], self.args);
+        var child = try proc.Child.spawn(self.gpa, .{ .argv = argv[0 .. self.args.len + 1], .env = &self.env, .cwd = self.cwd });
         defer child.deinit();
         child.closeStdin();
         const stdout = try std.Thread.spawn(.{}, readOutput, .{ self, child.stdoutFile() });
@@ -208,6 +213,12 @@ pub const Run = struct {
         child.terminate();
         _ = child.waitTimeout(poll_ms) catch null;
         return error.Canceled;
+    }
+
+    fn pinCwd(self: *Run) !?@import("embedded_build_files.zig").Pin {
+        if (std.mem.eql(u8, self.root, self.cwd)) return null;
+        const paths = @import("embedded_build_files.zig");
+        return try paths.Pin.init(self.gpa, self.cwd, true, null);
     }
 
     fn setCanceled(self: *Run) void {

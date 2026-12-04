@@ -113,6 +113,7 @@ pub const menuBelow = @import("popups.zig").menuBelow;
 pub const contextMenu = @import("popups.zig").contextMenu;
 pub const dialog = @import("popups.zig").dialog;
 pub const fixedDialog = @import("popups.zig").fixedDialog;
+pub const commandDialog = @import("popups.zig").commandDialog;
 pub const tooltip = @import("popups.zig").tooltip;
 /// Opens a window-relative overlay; close the returned layout with `end`.
 pub const windowOverlay = @import("popups.zig").windowBox;

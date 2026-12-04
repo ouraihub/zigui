@@ -1,0 +1,106 @@
+//! Validates native file chooser results before updating the launch form.
+const std = @import("std");
+const App = @import("../../workbench.zig").Workbench;
+const View = @import("autocode_shell").Debugger;
+const trust = @import("../../workspace_trust.zig");
+const uri = @import("../../lsp/uri.zig");
+const paths = @import("embedded_build_files.zig");
+const files = @import("autocode_project").editor_file;
+
+pub fn pick(app: *App, field: enum { target, runtime, cwd }) !void {
+    const view = &app.shell.debugger;
+    if (!view.setup or !view.eligible) return;
+    const root = try app.allocator.dupe(u8, trust.executionRoot(app) orelse return);
+    defer app.allocator.free(root);
+    const inode = app.workspace_trust.inode;
+    const adapter = view.adapter;
+    const zh = app.shell.locale == .zh_cn;
+    const title = switch (field) {
+        .target => if (zh) "选择调试目标" else "Select debug target",
+        .cwd => if (zh) "选择工作目录" else "Select working directory",
+        .runtime => switch (adapter) {
+            .python => if (zh) "选择 Python 解释器" else "Select Python interpreter",
+            .dotnet => if (zh) "选择 NetCoreDbg" else "Select NetCoreDbg",
+            else => return,
+        },
+    };
+    const folder = uri.localPath(root) orelse return error.InvalidTargetSelection;
+    const pattern: [:0]const u16 = switch (if (field == .target) adapter else .llvm) {
+        .python => std.unicode.utf8ToUtf16LeStringLiteral("*.py"),
+        .dotnet => std.unicode.utf8ToUtf16LeStringLiteral("*.dll"),
+        else => std.unicode.utf8ToUtf16LeStringLiteral("*.exe"),
+    };
+    const picked = try app.window.pickPath(app.allocator, title, if (field == .cwd)
+        .{ .folder_at = folder }
+    else
+        .{ .filtered = .{ .pattern = pattern, .folder = if (field == .target) folder else null } }) orelse return;
+    defer app.allocator.free(picked);
+    if (app.window.closed or !view.open or !view.setup or !view.eligible or view.adapter != adapter or
+        app.workspace_trust.inode != inode) return;
+    const current = trust.executionRoot(app) orelse return;
+    if (!std.mem.eql(u8, current, root)) return;
+    const policy: @import("debugger_picker.zig").Policy = .{ .app = app };
+    switch (field) {
+        .target => {
+            const rel = workspaceRelative(current, picked) orelse return error.InvalidTargetSelection;
+            if (!validTarget(adapter, rel) or !policy.permits(rel)) return error.InvalidTargetSelection;
+            if (view.target) |*buffer| try buffer.setText(rel);
+        },
+        .cwd => {
+            const directory = std.mem.trimEnd(u8, picked, "/\\");
+            const at_root = std.os.windows.eqlIgnoreCaseWtf8(directory, std.mem.trimEnd(u8, folder, "/\\"));
+            const rel = if (at_root) "." else workspaceRelative(current, picked) orelse return error.InvalidDirectorySelection;
+            if (!at_root and (!files.validRelative(rel) or !policy.permits(rel))) return error.InvalidDirectorySelection;
+            if (view.cwd) |*buffer| try buffer.setText(rel);
+        },
+        .runtime => {
+            if (!paths.absolute(picked) or !std.ascii.endsWithIgnoreCase(picked, ".exe") or
+                paths.within(folder, picked)) return error.InvalidToolSelection;
+            const slot = if (adapter == .python) &view.python_executable else &view.netcoredbg_executable;
+            if (slot.*) |*buffer| try buffer.setText(picked);
+        },
+    }
+}
+
+pub fn workspaceRelative(root: []const u8, picked: []u8) ?[]const u8 {
+    const base = uri.localPath(root) orelse return null;
+    const path = uri.localPath(picked) orelse return null;
+    if (!paths.within(base, path)) return null;
+    var parts = std.mem.tokenizeAny(u8, path, "/\\");
+    var root_parts = std.mem.tokenizeAny(u8, base, "/\\");
+    while (root_parts.next() != null) _ = parts.next();
+    const start = parts.next() orelse return null;
+    const rel = picked[@intFromPtr(start.ptr) - @intFromPtr(picked.ptr)..];
+    std.mem.replaceScalar(u8, rel, '\\', '/');
+    return rel;
+}
+
+pub fn validTarget(adapter: View.Adapter, path: []const u8) bool {
+    const extension: []const u8 = switch (adapter) {
+        .python => ".py",
+        .dotnet => ".dll",
+        else => ".exe",
+    };
+    return std.ascii.endsWithIgnoreCase(path, extension) and files.validRelative(path);
+}
+
+test "debug target paths from the picker stay in the workspace" {
+    const t = std.testing;
+    var selected = "c:/work/工程\\bin\\Debug\\Demo.dll".*;
+    try t.expectEqualStrings("bin/Debug/Demo.dll", workspaceRelative("C:\\Work\\工程", &selected).?);
+    var outside = "C:\\Work\\工程2\\Demo.dll".*;
+    try t.expect(workspaceRelative("C:\\Work\\工程", &outside) == null);
+    var escape = "C:\\Work\\工程\\..\\Other\\Demo.dll".*;
+    try t.expect(!validTarget(.dotnet, workspaceRelative("C:\\Work\\工程", &escape).?));
+}
+
+test "debug target accepts only ordinary workspace-relative executables" {
+    const expect = std.testing.expect;
+    try expect(validTarget(.llvm, "bin/test app.exe"));
+    try expect(validTarget(.python, "examples/test app.py"));
+    try expect(validTarget(.dotnet, "bin/Debug/net8.0/Demo.dll"));
+    for ([_][]const u8{ "../app.exe", "C:/app.exe", "bin\\app.exe", "app.cmd", "app.exe:payload", "NUL.exe" }) |path|
+        try expect(!validTarget(.llvm, path));
+    try expect(!validTarget(.python, "../outside.py"));
+    try expect(!validTarget(.dotnet, "bin/app.exe"));
+}

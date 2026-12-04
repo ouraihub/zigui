@@ -2,24 +2,25 @@
 const ui = @import("zigui_ui");
 const Locale = @import("autocode_i18n").Locale;
 const tr = @import("settings_content.zig").localized;
+const launcher_ui = @import("debugger_launcher.zig");
 
 pub const State = struct {
     open: bool = false,
-    request: ?enum { prepare, approve, deny, pause, continue_target, next, step_in, step_out, stop, docs, rerun } = null,
+    request: ?enum { prepare, pause, continue_target, next, step_in, step_out, stop, docs, rerun, pick_target, pick_runtime, pick_cwd, launcher_choice, edit_scenarios, edit_tasks, refresh_processes } = null,
     status: Status = .idle,
     target: ?ui.EditBuffer = null,
     line: ?ui.EditBuffer = null,
+    cwd: ?ui.EditBuffer = null,
+    stop_on_entry: bool = false,
     python_executable: ?ui.EditBuffer = null,
     netcoredbg_executable: ?ui.EditBuffer = null,
     /// Host-owned text from the current workspace/launch plan; cleared before release.
     source: ?[]const u8 = null,
-    approval: ?[]const u8 = null,
     eligible: bool = false,
     deadline: ?u64 = null,
     tcp: bool = false,
     adapter: Adapter = .llvm,
     build: Build = .none,
-    review_build: bool = false,
     build_output: ?*const Inspection.Snapshot = null,
     build_in_terminal: bool = false,
     show_build: bool = true,
@@ -31,7 +32,7 @@ pub const State = struct {
     can_create: bool = true,
     picker: bool = false,
     picker_anchor: ui.Id = 0,
-    edit_setup: bool = false,
+    launcher: launcher_ui.State = .{},
     supports_granularity: bool = false,
     trace: @import("debugger_trace_view.zig").State = .{},
     breakpoint_store_failed: bool = false,
@@ -62,12 +63,10 @@ pub const State = struct {
         disabled,
         invalid,
         preparing,
-        approval,
         building,
         build_failed,
         build_missing,
         adapter_missing,
-        denied,
         missing,
         changed,
         incompatible,
@@ -82,6 +81,13 @@ pub const State = struct {
         tcp_timed_out,
         failed,
         docs_failed,
+        picker_failed,
+        invalid_target_selection,
+        invalid_tool_selection,
+        invalid_directory_selection,
+        config_failed,
+        attach_failed,
+        detach_failed,
 
         fn label(self: Status, l: Locale) []const u8 {
             return switch (self) {
@@ -91,14 +97,12 @@ pub const State = struct {
                 .disabled => tr(l, "This adapter is not selected in Debuggers for the language.", "此语言的「调试器」设置未选择该适配器。"),
                 .invalid => tr(l, "Check the target path and breakpoint line.", "请检查目标路径和断点行。"),
                 .preparing => tr(l, "Checking the adapter and target…", "正在检查调试适配器和目标…"),
-                .approval => tr(l, "Approve these exact executables for one run as the current user. This is not a sandbox.", "允许以下指定程序以当前用户身份运行一次。此功能不提供沙箱。"),
                 .building => tr(l, "Building debug target…", "正在构建调试目标…"),
                 .build_failed => tr(l, "Error: Build failed", "错误：构建失败"),
                 .build_missing => tr(l, "Build tool not found outside this workspace.", "未在工作区外找到构建工具。"),
                 .adapter_missing => tr(l, "Debug adapter not found. Check its installation or executable path.", "未找到调试适配器，请检查安装或可执行文件路径。"),
-                .denied => tr(l, "Approval denied. The reviewed command was not started.", "已拒绝授权。未运行所审核的命令。"),
                 .missing => tr(l, "Target or runtime not found. Check the path and build compiled targets first.", "未找到目标或运行时。请检查路径，并先构建需要编译的目标。"),
-                .changed => tr(l, "Workspace, adapter or target changed. Review a new launch.", "工作区、适配器或目标已更改，请重新审核启动。"),
+                .changed => tr(l, "Workspace, adapter or target changed. Start a new session.", "工作区、适配器或目标已更改，请重新启动调试。"),
                 .incompatible => tr(l, "The adapter does not support this DAP profile.", "此适配器不支持当前 DAP 配置。"),
                 .unverified => tr(l, "Breakpoint not verified. Check the source line and debug symbols.", "断点未验证，请检查源码行与调试符号。"),
                 .starting => tr(l, "Starting the debugger and setting the breakpoint…", "正在启动调试器并设置断点…"),
@@ -111,12 +115,19 @@ pub const State = struct {
                 .tcp_timed_out => tr(l, "Could not connect to the local TCP adapter before the deadline.", "连接本地 TCP 调试适配器超时。"),
                 .failed => tr(l, "The debugger could not start or the session failed.", "调试器无法启动或调试会话失败。"),
                 .docs_failed => tr(l, "Could not open the debugger documentation.", "无法打开调试文档。"),
+                .picker_failed => tr(l, "Could not open the file picker. Enter the path instead.", "无法打开文件选择器，可手动输入路径。"),
+                .invalid_target_selection => tr(l, "Choose a supported target inside the workspace.", "请选择工作区内受支持的调试目标。"),
+                .invalid_tool_selection => tr(l, "Choose an executable outside the workspace.", "请选择工作区外的可执行文件。"),
+                .invalid_directory_selection => tr(l, "Choose a directory inside the workspace.", "请选择工作区内的目录。"),
+                .config_failed => tr(l, "Could not use this configuration. Check the paths and settings in the JSON file.", "无法使用此配置，请检查 JSON 文件中的路径和设置。"),
+                .attach_failed => tr(l, "The adapter could not attach. Check that the process is still running and accessible.", "调试器未能附加，请检查进程是否仍在运行且允许附加。"),
+                .detach_failed => tr(l, "The adapter did not confirm detach. The process may still be attached.", "调试器未确认分离，进程可能仍处于附加状态。"),
             };
         }
 
         fn finished(self: Status) bool {
             return switch (self) {
-                .denied, .missing, .adapter_missing, .build_missing, .build_failed, .changed, .incompatible, .unverified, .stopped, .ended, .timed_out, .tcp_timed_out, .failed => true,
+                .missing, .adapter_missing, .build_missing, .build_failed, .changed, .incompatible, .unverified, .stopped, .ended, .timed_out, .tcp_timed_out, .failed, .attach_failed, .detach_failed => true,
                 else => false,
             };
         }
@@ -125,8 +136,10 @@ pub const State = struct {
     pub fn deinit(self: *State) void {
         if (self.target) |*buffer| buffer.deinit();
         if (self.line) |*buffer| buffer.deinit();
+        if (self.cwd) |*buffer| buffer.deinit();
         if (self.python_executable) |*buffer| buffer.deinit();
         if (self.netcoredbg_executable) |*buffer| buffer.deinit();
+        if (self.launcher.query) |*buffer| buffer.deinit();
         self.* = .{};
     }
 
@@ -183,9 +196,9 @@ pub const State = struct {
     fn toolbar(self: *State, c: *ui.Context, l: Locale, height: f32, compact: bool, terminal_open: bool) Action {
         const bar = strip(c, height);
         defer bar.end();
-        const paused = (self.status == .breakpoint or self.status == .paused) and !self.stopping and !self.setup and self.approval == null;
-        const running = self.status == .running and !self.stopping and !self.setup and self.approval == null;
-        const configure = self.can_create and self.approval == null and !self.setup;
+        const paused = (self.status == .breakpoint or self.status == .paused) and !self.stopping and !self.setup;
+        const running = self.status == .running and !self.stopping and !self.setup;
+        const configure = self.can_create and !self.setup;
         if (running) {
             if (tool(self, c, "debugger-pause", tr(l, "Pause", "暂停"), .minus, "debug_pause", false).clicked) self.request = .pause;
         } else if (tool(self, c, "debugger-resume", tr(l, "Continue", "继续"), .chevron_right, "debug_continue", !paused).clicked) self.request = .continue_target;
@@ -193,26 +206,23 @@ pub const State = struct {
         if (tool(self, c, "step-into", tr(l, "Step Into", "单步进入"), .arrow_down, "debug_step_into", !paused).clicked) self.request = .step_in;
         if (tool(self, c, "step-out", tr(l, "Step Out", "单步跳出"), .arrow_up, "debug_step_out", !paused).clicked) self.request = .step_out;
         separator(c);
-        if (tool(self, c, "debugger-restart", tr(l, "Review restart", "审核重新启动"), .refresh, "rotate_ccw", !self.can_rerun).clicked) self.request = .rerun;
+        if (tool(self, c, "debugger-restart", tr(l, "Restart", "重新启动"), .refresh, "rotate_ccw", !self.can_rerun).clicked) self.request = .rerun;
         if (tool(self, c, "debugger-stop", tr(l, "Stop", "停止"), .close, "power", !self.busy() or self.stopping).clicked) self.request = .stop;
         separator(c);
         {
             const history = ui.div(c).row().itemsCenter().shrink(0).rounded(4).border(c.theme.border, c.theme.controls.stroke);
             defer history.end();
-            if (tool(self, c, "debugger-rerun", tr(l, "Review last session", "审核上次会话"), .undo, "history_rerun", !self.can_rerun).clicked) self.request = .rerun;
+            if (tool(self, c, "debugger-rerun", tr(l, "Rerun last session", "重新运行上次会话"), .undo, "history_rerun", !self.can_rerun).clicked) self.request = .rerun;
             separator(c);
             const picker = tool(self, c, "debugger-history", tr(l, "Debug session history", "调试会话历史"), .chevron_down, "chevron_down", self.selected == null);
             if (picker.clicked) self.openPicker(picker.id);
         }
         ui.spacer(c);
         if (tool(self, c, "debugger-setup", tr(l, "New Debug Session", "新建调试会话"), .plus, "plus", !configure).clicked) {
-            self.edit_setup = false;
+            self.launcher.reset(.debug);
             self.setup = true;
         }
-        if (tool(self, c, "debugger-config", tr(l, "Edit launch configuration", "编辑启动配置"), .gear, "code", !configure).clicked) {
-            self.edit_setup = true;
-            self.setup = true;
-        }
+        if (tool(self, c, "debugger-config", tr(l, "Edit debug.json", "编辑 debug.json"), .gear, "code", !configure or !self.launcher.allowed).clicked) self.request = .edit_scenarios;
         if (tool(self, c, "debugger-docs", tr(l, "Debugger documentation", "调试文档"), .file, "circle_help", false).clicked) self.request = .docs;
         if (tool(self, c, "debugger-dap", tr(l, "DAP Communications", "DAP 通信"), .file, "notepad", !self.trace.enabled).clicked) {
             self.lower = .console;
@@ -243,7 +253,7 @@ pub const State = struct {
         if (it.clicked and self.selected != null) self.openPicker(it.id);
         const dot = ui.div(c).size(6, 6).shrink(0).rounded(3).bg(switch (status) {
             .running => c.theme.accent,
-            .breakpoint, .paused, .approval, .building => c.theme.focus,
+            .breakpoint, .paused, .building => c.theme.focus,
             .build_failed, .failed, .unverified, .incompatible, .adapter_missing => .hex(0xf38ba8),
             else => c.theme.muted,
         });
@@ -278,8 +288,8 @@ pub const State = struct {
                 if (line.len != 0) ui.textf(c, .{ .truncate = true }, "{s}:{s}", .{ source, line }) else muted(c, tr(l, "No breakpoint set for this file.", "当前文件未设置断点。"));
             } else muted(c, tr(l, "Select a saved source file to set a breakpoint.", "选择已保存的源文件以设置断点。"));
             if (self.breakpoint_store_failed) muted(c, tr(l, "Could not read or save the breakpoint.", "无法读取或保存断点。"));
-            if (self.can_create and self.approval == null and ui.button(c, tr(l, "Configure breakpoint…", "配置断点…"), .{ .truncate = true }).clicked) {
-                self.edit_setup = true;
+            if (self.can_create and ui.button(c, tr(l, "Configure breakpoint…", "配置断点…"), .{ .truncate = true }).clicked) {
+                self.launcher.reset(.launch);
                 self.setup = true;
             }
             return;
@@ -340,8 +350,8 @@ pub const State = struct {
     }
 
     pub fn drawDialogs(self: *State, c: *ui.Context, l: Locale) void {
-        if (!self.open or self.approval != null) self.setup = false;
-        if (!self.open or self.approval != null or self.setup) self.picker = false;
+        if (!self.open) self.setup = false;
+        if (!self.open or self.setup) self.picker = false;
         if (ui.menuAboveEnd(c, "debugger-session-picker", &self.picker, self.picker_anchor, .{ .w = 300, .h = 24 + 38 * @as(f32, @floatFromInt(max_sessions)) })) |menu| {
             defer menu.end();
             menu.setName(tr(l, "Debug sessions", "调试会话"));
@@ -355,81 +365,31 @@ pub const State = struct {
                 }
             }
         }
-        if (ui.dialog(c, "debugger-setup-dialog", &self.setup, .{ .w = 460, .h = 440 })) |form| {
+        const launcher_size: ui.Size = .{ .w = 550, .h = if (self.launcher.mode == .launch) 480 else 270 };
+        if (ui.commandDialog(c, "debugger-setup-dialog", &self.setup, launcher_size)) |form| {
             defer form.end();
-            form.setName(if (self.edit_setup) tr(l, "Edit launch configuration", "编辑启动配置") else tr(l, "New Debug Session", "新建调试会话"));
-            const fields = ui.div(c).wFull().h(0).grow(1).gap(c.theme.controls.gap).scrollY();
-            self.drawFields(c, l);
-            fields.end();
-            if (ui.button(c, tr(l, "Review launch", "审核启动"), .{ .key = "prepare", .disabled = !self.eligible }).clicked) {
-                self.lower = .console;
-                self.expanded = false;
-                self.request = .prepare;
-                form.dismiss();
+            form.setName(tr(l, "Debug launcher", "调试启动器"));
+            launcher_ui.tabs(&self.launcher, c, l);
+            if (self.launcher.mode == .launch) {
+                const fields = ui.div(c).wFull().h(0).grow(1).gap(c.theme.controls.inset).scrollY();
+                launcher_ui.drawFields(self, c, l, if (self.launcher.notice) |notice| notice.label(l) else if (!self.eligible) self.status.label(l) else null);
+                fields.end();
+                ui.divider(c);
+                const footer = ui.div(c).row().wFull().scrollX();
+                if (ui.button(c, tr(l, "Edit in debug.json", "在 debug.json 中编辑"), .{ .key = "edit", .disabled = !self.launcher.allowed }).clicked) self.request = .edit_scenarios;
+                ui.spacer(c);
+                if (ui.button(c, tr(l, "Start", "启动调试"), .{ .key = "prepare", .disabled = !self.eligible }).clicked) {
+                    self.lower = .console;
+                    self.expanded = false;
+                    self.request = .prepare;
+                    form.dismiss();
+                }
+                footer.end();
+            } else {
+                if (self.launcher.notice) |notice| muted(c, notice.label(l));
+                launcher_ui.draw(self, c, l);
             }
             if (self.setup and c.focus == 0) c.setFocus(c.preferredFocusWithin(form.panel.id()) orelse 0);
-        }
-        var reviewing = self.open and self.approval != null and self.request != .approve and self.request != .deny;
-        const was_reviewing = reviewing;
-        if (ui.dialog(c, "debugger-approval-dialog", &reviewing, .{ .w = 640, .h = 440 })) |form| {
-            defer form.end();
-            form.setName(if (self.review_build) tr(l, "Review prelaunch build", "审核启动前构建") else tr(l, "Review debug launch", "审核调试启动"));
-            ui.text(c, if (self.review_build) tr(l, "Allow this build once as the current user? The project’s build scripts and dependencies may execute code. This is not a sandbox.", "允许以当前用户身份构建一次？项目的构建脚本和依赖项可能执行代码。此功能不提供沙箱。") else Status.approval.label(l), .{ .wrap = true });
-            const details = ui.div(c).wFull().h(0).grow(1).scrollY();
-            ui.text(c, c.alloc().dupe(u8, self.approval.?) catch @panic("Debugger approval"), .{ .wrap = true });
-            details.end();
-            const buttons = ui.div(c).row().wFull().gap(c.theme.controls.gap).scrollX();
-            if (ui.button(c, tr(l, "Deny", "拒绝"), .{ .key = "deny" }).clicked) self.request = .deny;
-            if (ui.button(c, if (self.review_build) tr(l, "Allow and build once", "允许并构建一次") else tr(l, "Allow and launch once", "允许并启动一次"), .{ .key = "approve" }).clicked) self.request = .approve;
-            buttons.end();
-            if (self.request != null) form.dismiss() else if (c.focus == 0) c.setFocus(c.preferredFocusWithin(buttons.id()) orelse 0);
-        }
-        if (was_reviewing and !reviewing and self.request == null) self.request = .deny;
-    }
-
-    fn drawFields(self: *State, c: *ui.Context, l: Locale) void {
-        ui.text(c, self.status.label(l), .{ .wrap = true });
-        if (self.breakpoint_store_failed) ui.text(c, tr(l, "Could not read or save the breakpoint.", "无法读取或保存断点。"), .{ .wrap = true, .color = c.theme.muted });
-        if (self.source) |path| muted(c, path);
-        if (self.target == null) {
-            self.target = .init(c.gpa);
-            self.target.?.max_bytes = 4096;
-            self.target.?.reject_nul = true;
-        }
-        if (self.line == null) {
-            self.line = .init(c.gpa);
-            self.line.?.max_bytes = 10;
-            self.line.?.reject_nul = true;
-        }
-        const target = tr(l, "Target path relative to workspace", "目标的工作区相对路径");
-        const line = tr(l, "Breakpoint line (1-based)", "断点行号（从 1 开始）");
-        ui.text(c, target, .{ .wrap = true });
-        _ = ui.textField(c, target, &self.target.?, .{ .key = "target", .placeholder = switch (self.adapter) {
-            .python => self.source orelse "main.py",
-            .dotnet => "bin/Debug/net8.0/app.dll",
-            else => "app.exe",
-        } });
-        ui.text(c, line, .{ .wrap = true });
-        _ = ui.textField(c, line, &self.line.?, .{ .key = "line" });
-        if (!self.adapter.native()) {
-            muted(c, self.adapter.label());
-            drawRuntime(c, l, self.adapter, if (self.adapter == .python) &self.python_executable else &self.netcoredbg_executable);
-            return;
-        }
-        if (ui.button(c, self.adapter.label(), .{ .key = "debugger-adapter", .accessible_name = tr(l, "Choose debug adapter", "选择调试适配器") }).clicked) self.adapter = if (self.adapter == .llvm) .codelldb else .llvm;
-        const build_label = switch (self.build) {
-            .none => tr(l, "Prelaunch build: None", "启动前构建：无"),
-            .zig => "zig build",
-            .cargo => "cargo build",
-        };
-        if (ui.button(c, build_label, .{ .key = "debugger-build", .accessible_name = tr(l, "Choose prelaunch build", "选择启动前构建") }).clicked) self.build = switch (self.build) {
-            .none => .zig,
-            .zig => .cargo,
-            .cargo => .none,
-        };
-        if (self.adapter == .llvm) {
-            const transport = if (self.tcp) tr(l, "Transport: Local TCP", "传输方式：本地 TCP") else tr(l, "Transport: Standard I/O", "传输方式：标准输入输出");
-            if (ui.button(c, transport, .{ .key = "debugger-transport", .disabled = !self.eligible, .truncate = true }).clicked) self.tcp = !self.tcp;
         }
     }
 
@@ -441,24 +401,12 @@ pub const State = struct {
     }
 };
 
-fn drawRuntime(c: *ui.Context, l: Locale, adapter: State.Adapter, slot: *?ui.EditBuffer) void {
-    if (slot.* == null) {
-        slot.* = .init(c.gpa);
-        slot.*.?.max_bytes = 4096;
-        slot.*.?.reject_nul = true;
-    }
-    const label = if (adapter == .python) tr(l, "Python interpreter path (optional)", "Python 解释器路径（可选）") else tr(l, "NetCoreDbg executable path (optional)", "NetCoreDbg 可执行文件路径（可选）");
-    ui.text(c, label, .{ .wrap = true });
-    const hint = if (adapter == .python) tr(l, "python.exe on PATH (requires debugpy)", "PATH 中的 python.exe（需安装 debugpy）") else "netcoredbg.exe (PATH)";
-    _ = ui.textField(c, label, &slot.*.?, .{ .key = @tagName(adapter), .placeholder = hint });
-}
-
 fn tool(self: *State, c: *ui.Context, key: []const u8, name: []const u8, fallback: ui.Icon, comptime glyph: []const u8, disabled: bool) ui.IconButtonResponse {
     const button = ui.iconButton(c, key, name, fallback, .{
         .size = 22, .icon_size = 15, .disabled = disabled,
         .svg = if (self.icons) |cache| .{ .cache = cache, .source = @embedFile("activity_icons/" ++ glyph ++ ".svg") } else null,
     });
-    if (!disabled and !self.picker and !self.setup and self.approval == null) ui.tooltip(c, button.id, name);
+    if (!disabled and !self.picker and !self.setup) ui.tooltip(c, button.id, name);
     return button;
 }
 

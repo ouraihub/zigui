@@ -18,6 +18,7 @@ pub const icons = @import("autocode_icons");
 pub const language_registry = @import("language_registry.zig");
 pub const server_registry = @import("server_registry.zig");
 pub const server_settings = @import("server_settings.zig");
+pub const catalog_json = json;
 pub const HighlightSpan = contract.HighlightSpan;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;

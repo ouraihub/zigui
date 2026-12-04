@@ -1,0 +1,333 @@
+//! Read-only launcher catalog. Both files are top-level arrays, as in Zed's
+//! DebugTaskFile and TaskTemplates. Debug entries require `label`, `adapter`,
+//! `request: "launch"`, and `program`; `source` and a one-based `breakpoint`
+//! are optional Autocode extensions. Tasks require `label` and `command`.
+//! Both accept literal `args` and optional `cwd`. Program, source and cwd are
+//! workspace-relative; `.` denotes the workspace cwd. The task command is an
+//! opaque executable string, not a shell command line. No execution, path
+//! resolution, or interpolation occurs here. Unlisted keys reject the file.
+const std = @import("std");
+const files = @import("autocode_project").editor_file;
+const json = @import("autocode_settings").catalog_json;
+const Adapter = @import("autocode_shell").Debugger.Adapter;
+const Allocator = std.mem.Allocator;
+const Value = std.json.Value;
+
+pub const debug_path = ".autocode/debug.json";
+pub const tasks_path = ".autocode/tasks.json";
+pub const max_items = 128;
+pub const max_args = 128;
+pub const max_field_bytes = 4096;
+const max_depth = 8;
+
+pub const Scenario = struct {
+    label: []const u8,
+    adapter: Adapter,
+    program: []const u8,
+    source: ?[]const u8 = null,
+    breakpoint: ?u31 = null,
+    args: []const []const u8 = &.{},
+    cwd: ?[]const u8 = null,
+    stop_on_entry: bool = false,
+};
+
+pub const Task = struct {
+    label: []const u8,
+    command: []const u8,
+    args: []const []const u8 = &.{},
+    cwd: ?[]const u8 = null,
+};
+
+pub const Catalog = struct {
+    arena: std.heap.ArenaAllocator,
+    scenarios: []const Scenario = &.{},
+    tasks: []const Task = &.{},
+    debug_error: ?anyerror = null,
+    tasks_error: ?anyerror = null,
+
+    pub fn deinit(self: *Catalog) void {
+        self.arena.deinit();
+        self.* = undefined;
+    }
+};
+
+/// Each file is all-or-nothing and independent; missing files are empty.
+/// Items borrow the catalog arena, never the workspace file buffer.
+pub fn load(gpa: Allocator, io: std.Io, root: []const u8, policy: anytype) !Catalog {
+    var result: Catalog = .{ .arena = .init(gpa) };
+    errdefer result.deinit();
+    const a = result.arena.allocator();
+    result.scenarios = readItems(Scenario, a, gpa, io, root, debug_path, policy) catch |err| blk: {
+        if (err == error.OutOfMemory or err == error.Canceled) return err;
+        result.debug_error = err;
+        break :blk &.{};
+    };
+    result.tasks = readItems(Task, a, gpa, io, root, tasks_path, policy) catch |err| blk: {
+        if (err == error.OutOfMemory or err == error.Canceled) return err;
+        result.tasks_error = err;
+        break :blk &.{};
+    };
+    return result;
+}
+
+fn readItems(comptime T: type, a: Allocator, scratch: Allocator, io: std.Io, root: []const u8, path: []const u8, policy: anytype) anyerror![]const T {
+    if (!policy.permits(path)) return error.RestrictedPath;
+    const snapshot = files.read(scratch, io, root, path) catch |err| switch (err) {
+        error.FileNotFound => return &.{},
+        else => return err,
+    };
+    defer scratch.free(snapshot.bytes);
+    return parseItems(T, a, scratch, snapshot.bytes);
+}
+
+fn parseItems(comptime T: type, a: Allocator, scratch: Allocator, source: []const u8) ![]const T {
+    if (source.len > files.max_bytes) return error.TooLarge;
+    if (!files.validText(source)) return error.InvalidUtf8;
+    const bytes = try json.normalize(scratch, source);
+    defer scratch.free(bytes);
+    try checkDepth(bytes);
+
+    // Release the intermediate JSON tree even when only one entry is invalid.
+    var tree: std.heap.ArenaAllocator = .init(scratch);
+    defer tree.deinit();
+    const root = try json.parseNormalized(tree.allocator(), bytes);
+    if (root != .array) return error.InvalidShape;
+    if (root.array.items.len > max_items) return error.TooManyItems;
+    const items = try a.alloc(T, root.array.items.len);
+    for (root.array.items, items) |value, *item| item.* = try parseItem(T, a, value);
+    return items;
+}
+
+fn checkDepth(bytes: []const u8) !void {
+    var depth: usize = 0;
+    var quoted = false;
+    var escaped = false;
+    for (bytes) |ch| {
+        if (quoted) {
+            if (escaped) {
+                escaped = false;
+            } else if (ch == '\\') {
+                escaped = true;
+            } else if (ch == '"') {
+                quoted = false;
+            }
+        } else {
+            switch (ch) {
+                '"' => quoted = true,
+                '[', '{' => {
+                    depth += 1;
+                    if (depth > max_depth) return error.TooDeep;
+                },
+                ']', '}' => {
+                    if (depth == 0) return error.InvalidJson;
+                    depth -= 1;
+                },
+                else => {},
+            }
+        }
+    }
+}
+
+fn parseItem(comptime T: type, a: Allocator, value: Value) !T {
+    if (value != .object) return error.InvalidShape;
+    const object = value.object;
+    var fields = object.iterator();
+    while (fields.next()) |field| {
+        const key = field.key_ptr.*;
+        if (eq(key, "label") or eq(key, "args") or eq(key, "cwd")) continue;
+        if (T == Scenario) {
+            if (eq(key, "request") or eq(key, "adapter") or eq(key, "program") or
+                eq(key, "source") or eq(key, "breakpoint") or eq(key, "stop_on_entry")) continue;
+        } else if (eq(key, "command")) continue;
+        return error.UnsupportedField;
+    }
+    var item: T = undefined;
+    item.label = try a.dupe(u8, try text(object.get("label"), false));
+    if (T == Scenario) {
+        if (!eq(try text(object.get("request"), false), "launch")) return error.UnsupportedRequest;
+        item.adapter = try adapterByName(try text(object.get("adapter"), false));
+        item.program = try relative(a, try text(object.get("program"), false), false);
+        item.source = try optionalPath(a, object.get("source"), false);
+        item.breakpoint = null;
+        item.stop_on_entry = false;
+        if (object.get("stop_on_entry")) |stop| {
+            if (stop != .bool) return error.InvalidShape;
+            item.stop_on_entry = stop.bool;
+        }
+        if (object.get("breakpoint")) |line| {
+            if (line != .null) {
+                if (line != .integer or line.integer < 1 or line.integer > std.math.maxInt(u31)) return error.InvalidBreakpoint;
+                item.breakpoint = @intCast(line.integer);
+            }
+        }
+    } else {
+        const command = try text(object.get("command"), false);
+        try rejectTemplate(command);
+        item.command = try a.dupe(u8, command);
+    }
+    item.cwd = try optionalPath(a, object.get("cwd"), true);
+    item.args = &.{};
+    if (object.get("args")) |args| {
+        if (args != .array) return error.InvalidShape;
+        if (args.array.items.len > max_args) return error.TooManyArguments;
+        const argv = try a.alloc([]const u8, args.array.items.len);
+        for (args.array.items, argv) |arg, *out| {
+            const str = try text(arg, true);
+            try rejectTemplate(str);
+            out.* = try a.dupe(u8, str);
+        }
+        item.args = argv;
+    }
+    return item;
+}
+
+fn eq(left: []const u8, right: []const u8) bool {
+    return std.mem.eql(u8, left, right);
+}
+
+fn text(input: ?Value, allow_empty: bool) ![]const u8 {
+    const value = input orelse return error.MissingField;
+    if (value != .string) return error.InvalidShape;
+    const str = value.string;
+    if (str.len > max_field_bytes) return error.FieldTooLong;
+    if (!allow_empty and std.mem.trim(u8, str, " \t\r\n").len == 0) return error.EmptyField;
+    for (str) |ch| if (ch < 32 or ch == 127) return error.InvalidText;
+    return str;
+}
+
+fn rejectTemplate(str: []const u8) !void {
+    if (std.mem.indexOf(u8, str, "${") != null or std.mem.indexOf(u8, str, "$ZED_") != null)
+        return error.UnsupportedTemplate;
+}
+
+fn optionalPath(a: Allocator, field: ?Value, allow_root: bool) !?[]const u8 {
+    const value = field orelse return null;
+    if (value == .null) return null;
+    return try relative(a, try text(value, false), allow_root);
+}
+
+fn relative(a: Allocator, raw: []const u8, allow_root: bool) ![]const u8 {
+    try rejectTemplate(raw);
+    var path = raw;
+    while (path.len >= 2 and path[0] == '.' and (path[1] == '/' or path[1] == '\\')) path = path[2..];
+    if (allow_root and (path.len == 0 or eq(path, "."))) return ".";
+    const normalized = try a.dupe(u8, path);
+    std.mem.replaceScalar(u8, normalized, '\\', '/');
+    if (!files.validRelative(normalized)) return error.InvalidPath;
+    return normalized;
+}
+
+fn adapterByName(name: []const u8) !Adapter {
+    for ([_]Adapter{ .llvm, .codelldb, .python, .dotnet }) |adapter| {
+        if (std.ascii.eqlIgnoreCase(name, @tagName(adapter)) or
+            std.ascii.eqlIgnoreCase(name, adapter.id()) or
+            std.ascii.eqlIgnoreCase(name, adapter.label()) or
+            std.ascii.eqlIgnoreCase(name, adapter.command()) or
+            (adapter == .llvm and std.ascii.eqlIgnoreCase(name, "lldb"))) return adapter;
+    }
+    return error.UnsupportedAdapter;
+}
+
+test "catalog decodes a flat launch and structured task from JSONC" {
+    const t = std.testing;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const launch = (try parseItems(Scenario, a, t.allocator,
+        "\xef\xbb\xbf" ++
+            \\[ // flat Rust DebugScenario plus local breakpoint fields
+            \\  {"label":"Debug", "adapter":"LLDB", "request":"launch", "program":"./bin\\app.exe",
+            \\   "source":"./src/main.zig", "breakpoint":15, "args":["///*", "",], "cwd":"./subdir",},
+            \\]
+    ))[0];
+    try t.expectEqual(Adapter.llvm, launch.adapter);
+    try t.expectEqualStrings("bin/app.exe", launch.program);
+    try t.expectEqualStrings("src/main.zig", launch.source.?);
+    try t.expectEqual(@as(?u31, 15), launch.breakpoint);
+    try t.expectEqualStrings("subdir", launch.cwd.?);
+    try t.expectEqualStrings("///*", launch.args[0]);
+    try t.expectEqualStrings("", launch.args[1]);
+    const task = (try parseItems(Task, a, t.allocator,
+        \\[{"label":"Build", "command":"C:\\Program Files\\tool.exe", "args":["a b", "&"], /* root */ "cwd":"./"}]
+    ))[0];
+    try t.expectEqualStrings("C:\\Program Files\\tool.exe", task.command);
+    try t.expectEqualStrings("a b", task.args[0]);
+    try t.expectEqualStrings("&", task.args[1]);
+    try t.expectEqualStrings(".", task.cwd.?);
+}
+
+test "catalog rejects ambiguous shapes and unsupported execution semantics" {
+    const t = std.testing;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const prefix = "[{\"label\":\"Debug\",\"adapter\":\"CodeLLDB\",\"request\":\"launch\",\"program\":\"main.exe\"";
+    try t.expectError(error.UnsupportedField, parseItems(Scenario, a, t.allocator, prefix ++ ",\"build\":\"Build\"}]"));
+    try t.expectError(error.UnsupportedField, parseItems(Scenario, a, t.allocator, prefix ++ ",\"env\":{}}]"));
+    try t.expectError(error.UnsupportedField, parseItems(Scenario, a, t.allocator, prefix ++ ",\"tcp_connection\":{}}]"));
+    try t.expectError(error.InvalidBreakpoint, parseItems(Scenario, a, t.allocator, prefix ++ ",\"breakpoint\":0}]"));
+    try t.expectError(error.InvalidBreakpoint, parseItems(Scenario, a, t.allocator, prefix ++ ",\"breakpoint\":2147483648}]"));
+    try t.expectError(error.InvalidPath, parseItems(Scenario, a, t.allocator, prefix ++ ",\"source\":\"../secret.zig\"}]"));
+    try t.expectError(error.UnsupportedRequest, parseItems(Scenario, a, t.allocator, "[{\"label\":\"Attach\",\"adapter\":\"lldb\",\"request\":\"attach\"}]"));
+    try t.expectError(error.InvalidShape, parseItems(Task, a, t.allocator, "{\"tasks\":[]}"));
+    try t.expectError(error.InvalidJson, parseItems(Task, a, t.allocator, "[{\"label\":\"x\",\"command\":\"one\",\"command\":\"two\"}]"));
+    try t.expectError(error.UnsupportedField, parseItems(Task, a, t.allocator, "[{\"label\":\"x\",\"command\":\"one\",\"shell\":\"cmd\"}]"));
+    try t.expectError(error.UnsupportedTemplate, parseItems(Task, a, t.allocator, "[{\"label\":\"x\",\"command\":\"one\",\"args\":[\"${ZED_FILE}\"]}]"));
+    try t.expectError(error.InvalidText, parseItems(Task, a, t.allocator, "[{\"label\":\"x\",\"command\":\"one\\u0000two\"}]"));
+}
+
+test "catalog bounds bytes, nesting, array length and field length" {
+    const t = std.testing;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const large = try a.alloc(u8, files.max_bytes + 1);
+    @memset(large, ' ');
+    try t.expectError(error.TooLarge, parseItems(Task, a, t.allocator, large));
+    try t.expectError(error.TooDeep, parseItems(Task, a, t.allocator, "[[[[[[[[[0]]]]]]]]]"));
+    const items = try std.mem.concat(a, u8, &.{ "[", try repeat(a, "null,", max_items), "null]" });
+    try t.expectError(error.TooManyItems, parseItems(Task, a, t.allocator, items));
+    const args = try std.mem.concat(a, u8, &.{ "[{\"label\":\"x\",\"command\":\"tool\",\"args\":[", try repeat(a, "\"x\",", max_args), "\"x\"]}]" });
+    try t.expectError(error.TooManyArguments, parseItems(Task, a, t.allocator, args));
+    const long = try std.mem.concat(a, u8, &.{ "[{\"label\":\"", try repeat(a, "x", max_field_bytes + 1), "\",\"command\":\"tool\"}]" });
+    try t.expectError(error.FieldTooLong, parseItems(Task, a, t.allocator, long));
+}
+
+fn repeat(a: Allocator, chunk: []const u8, count: usize) ![]const u8 {
+    const out = try a.alloc(u8, chunk.len * count);
+    for (0..count) |i| @memcpy(out[i * chunk.len ..][0..chunk.len], chunk);
+    return out;
+}
+
+test "workspace catalog isolates missing, invalid and restricted files" {
+    const t = std.testing;
+    const Policy = struct {
+        deny_debug: bool = false,
+
+        pub fn permits(self: @This(), path: []const u8) bool {
+            return !(self.deny_debug and eq(path, debug_path));
+        }
+    };
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var storage: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const root = storage[0..try tmp.dir.realPath(t.io, &storage)];
+    {
+        var missing = try load(t.allocator, t.io, root, Policy{});
+        defer missing.deinit();
+        try t.expect(missing.debug_error == null and missing.scenarios.len == 0);
+        try t.expect(missing.tasks_error == null and missing.tasks.len == 0);
+    }
+    try tmp.dir.createDir(t.io, ".autocode", .default_dir);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = debug_path, .data = "{" });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = tasks_path, .data = "[{\"label\":\"Build\",\"command\":\"zig\"}]" });
+    var catalog = try load(t.allocator, t.io, root, Policy{});
+    defer catalog.deinit();
+    try t.expect((catalog.debug_error orelse return error.MissingDiagnostic) == error.InvalidJson and catalog.scenarios.len == 0);
+    try t.expectEqualStrings("zig", catalog.tasks[0].command);
+
+    var restricted = try load(t.allocator, t.io, root, Policy{ .deny_debug = true });
+    defer restricted.deinit();
+    try t.expect((restricted.debug_error orelse return error.MissingDiagnostic) == error.RestrictedPath and restricted.scenarios.len == 0);
+    try t.expectEqualStrings("Build", restricted.tasks[0].label);
+}

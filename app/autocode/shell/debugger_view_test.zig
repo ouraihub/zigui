@@ -23,7 +23,7 @@ test "debugger deadline schedules a frame with no visible panel" {
     try t.expectEqual(@as(?u32, 1), tester.ctx.frame_after_ms);
 }
 
-test "debugger panel keeps launch review explicit and hides stale or private inspection" {
+test "debugger panel separates browsing from launch and hides stale or private inspection" {
     var scene: Harness = .{};
     defer scene.state.deinit();
     var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 320, .h = 600 } });
@@ -32,14 +32,14 @@ test "debugger panel keeps launch review explicit and hides stale or private ins
     tester.frame(view);
     try tester.click("New Debug Session");
     try t.expect(scene.state.request == null);
+    try tester.expectText("No debug configurations. Use Launch to set one up.");
+    try tester.click("Launch");
     try tester.expectText("Target path relative to workspace");
-    tester.key(.escape, .{});
-    scene.state.approval = "Adapter and executable checksums";
-    scene.state.status = .approval;
-    tester.frame(view);
-    tester.key(.escape, .{});
-    try t.expect(scene.state.request == .deny);
-    scene.state.approval = null;
+    try tester.click("Browse for debug target");
+    try t.expect(scene.state.request == .pick_target and scene.state.setup);
+    scene.state.request = null;
+    try tester.click("Start");
+    try t.expect(scene.state.request == .prepare and !scene.state.setup);
     scene.state.request = null;
     scene.state.status = .breakpoint;
     scene.state.inspection.thread = 5;
