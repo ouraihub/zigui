@@ -336,7 +336,7 @@ pub const Host = struct {
         };
         const adapter = if (previous) |s| s.prep.adapter else switch (input) {
             .scenario => |scenario| scenario.adapter,
-            .attach => if (view.adapter.native()) view.adapter else .llvm,
+            .attach => view.launcher.attach_adapter orelse return error.AttachUnsupported,
             else => view.adapter,
         };
         const entered = if (view.target) |*field| std.mem.trim(u8, field.text(), " \t") else "";

@@ -1,4 +1,4 @@
-//! Local Attach discovery reads only PID, executable path and creation time.
+//! Discovers attachable workspace executables and reads optional process display metadata.
 const std = @import("std");
 const paths = @import("embedded_build_files.zig");
 const uri = @import("../../lsp/uri.zig");
@@ -86,6 +86,33 @@ pub fn select(a: A, io: Io, root: []const u8, inode: Io.File.INode, entry: Entry
     return .{ .handle = handle, .entry = .{ .pid = entry.pid, .creation_time = entry.creation_time, .path = try a.dupe(u8, entry.path) } };
 }
 
+/// Display metadata only. The caller must have admitted this row to the workspace picker.
+pub fn commandLine(a: A, entry: Entry) A.Error!?[]u8 {
+    const handle = open(entry.pid) catch return null;
+    defer w.CloseHandle(handle);
+    if (creationTime(handle) != entry.creation_time) return null;
+
+    // Query the OS snapshot, not the target's address space. Long or inaccessible
+    // command lines fall back to the executable path in the picker.
+    var storage: [4096]u8 align(@alignOf(w.UNICODE_STRING)) = undefined;
+    var used: u32 = 0;
+    if (w.ntdll.NtQueryInformationProcess(handle, .CommandLineInformation, &storage, storage.len, &used) != .SUCCESS or
+        used < @sizeOf(w.UNICODE_STRING) or used > storage.len) return null;
+    const result: *const w.UNICODE_STRING = @ptrCast(&storage);
+    const address = @intFromPtr(result.Buffer orelse return null);
+    const base = @intFromPtr(&storage);
+    if (address < base + @sizeOf(w.UNICODE_STRING) or address > base + used or address % @alignOf(u16) != 0 or
+        result.Length == 0 or result.Length % 2 != 0 or result.Length > base + used - address) return null;
+    const command = std.unicode.utf16LeToUtf8Alloc(a, result.slice()) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
+    for (command) |*byte| if (byte.* < 32 or byte.* == 127) {
+        byte.* = ' ';
+    };
+    return command;
+}
+
 pub fn pinRoot(io: Io, root: []const u8, inode: Io.File.INode) !Io.Dir {
     const dir = try Io.Dir.openDirAbsolute(io, root, .{ .follow_symlinks = false });
     errdefer dir.close(io);
@@ -125,13 +152,18 @@ fn inspect(a: A, io: Io, root: []const u8, root_id: u96, pid: u32, handle: w.HAN
     const prefix = std.mem.trimEnd(u8, root, "\\");
     if (actual.len <= prefix.len or !std.mem.startsWith(u8, actual, prefix) or actual[prefix.len] != '\\' or
         !nativeImage(paths.asFile(pin.handle()), io)) return error.DebugTargetChanged;
+    const created = creationTime(handle) orelse return error.DebugTargetChanged;
+    return .{ .pid = pid, .creation_time = created, .path = actual };
+}
+
+fn creationTime(handle: w.HANDLE) ?u64 {
     var creation: w.FILETIME = undefined;
     var exit: w.FILETIME = undefined;
     var kernel: w.FILETIME = undefined;
     var user: w.FILETIME = undefined;
     if (!GetProcessTimes(handle, &creation, &exit, &kernel, &user).toBool() or
-        WaitForSingleObject(handle, 0) != 258) return error.DebugTargetChanged;
-    return .{ .pid = pid, .creation_time = (@as(u64, creation.dwHighDateTime) << 32) | creation.dwLowDateTime, .path = actual };
+        WaitForSingleObject(handle, 0) != 258) return null;
+    return (@as(u64, creation.dwHighDateTime) << 32) | creation.dwLowDateTime;
 }
 
 pub fn pinWithin(a: A, root: []const u8, root_id: u96, path: []const u8, directory: bool) !paths.Pin {

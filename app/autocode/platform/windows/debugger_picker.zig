@@ -88,14 +88,38 @@ pub const State = struct {
                     const relative = path_picker.workspaceRelative(root, copy) orelse continue;
                     if (!files.validRelative(relative) or !policy.permits(relative)) continue;
                     const name = std.Io.Dir.path.basename(entry.path);
-                    try rows.append(a, .{ .title = name, .detail = try a.print("PID {d} · {s}", .{ entry.pid, relative }), .index = i });
+                    try rows.append(a, .{
+                        .title = try a.print("{s} {d}", .{ name, entry.pid }),
+                        .detail = relative,
+                        .command_line = if (app.config.general.redact_private_values) null else try commandPreview(a, entry, name),
+                        .index = i,
+                    });
                 }
+                std.mem.sort(Row, rows.items, {}, attachLessThan);
             },
             .launch => unreachable,
         }
         launcher.rows = rows.items;
     }
 };
+
+fn commandPreview(a: std.mem.Allocator, entry: processes.Entry, name: []const u8) !?[]const u8 {
+    const command = try processes.commandLine(a, entry) orelse return null;
+    defer a.free(command);
+    // Show the executable name instead of using the whole row for its absolute path.
+    const line = std.mem.trimStart(u8, command, " ");
+    const end = if (line.len != 0 and line[0] == '"')
+        1 + (std.mem.indexOfScalar(u8, line[1..], '"') orelse return null) + 1
+    else
+        std.mem.indexOfScalar(u8, line, ' ') orelse line.len;
+    const args = std.mem.trim(u8, line[end..], " ");
+    if (args.len == 0) return null;
+    return try a.print("{s} {s}", .{ name, args });
+}
+
+fn attachLessThan(_: void, left: Row, right: Row) bool {
+    return std.ascii.lessThanIgnoreCase(left.title, right.title);
+}
 
 pub fn editConfig(app: *App, debug: bool) !void {
     if (!trust.validateExecutionRoot(app)) return error.Restricted;

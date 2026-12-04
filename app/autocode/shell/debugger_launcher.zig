@@ -6,7 +6,12 @@ const tr = @import("settings_content.zig").localized;
 const View = @import("debugger_view.zig").State;
 
 pub const Mode = enum { run, debug, attach, launch };
-pub const Row = struct { title: []const u8, detail: []const u8 = "", index: ?usize = null };
+pub const Row = struct {
+    title: []const u8,
+    detail: []const u8 = "",
+    command_line: ?[]const u8 = null,
+    index: ?usize = null,
+};
 pub const State = struct {
     mode: Mode = .debug,
     query: ?ui.EditBuffer = null,
@@ -18,6 +23,7 @@ pub const State = struct {
     has_history: bool = false,
     allowed: bool = false,
     notice: ?View.Status = null,
+    attach_adapter: ?View.Adapter = null,
 
     pub fn reset(self: *State, mode: Mode) void {
         self.mode = mode;
@@ -60,7 +66,7 @@ pub fn draw(view: *View, c: *ui.Context, l: Locale) void {
     const label = switch (s.mode) {
         .run => tr(l, "Find a task", "查找任务"),
         .debug => tr(l, "Find a debug task or debug command", "查找调试任务，或调试命令"),
-        .attach => tr(l, "Find a workspace process by name or PID", "按名称或 PID 查找工作区进程"),
+        .attach => tr(l, "Select a process by executable name or PID", "按可执行文件名或 PID 查找要附加的进程"),
         .launch => unreachable,
     };
     const field = ui.textField(c, label, &s.query.?, .{ .key = "launcher-query", .placeholder = label, .report_navigation = true });
@@ -69,12 +75,14 @@ pub fn draw(view: *View, c: *ui.Context, l: Locale) void {
         c.setFocus(field.id);
     }
     if (field.changed) s.cursor = 0;
+    const can_submit = s.allowed and (s.mode != .attach or s.attach_adapter != null);
+    const text = std.mem.trim(u8, s.query.?.text(), " \t");
     var matches: [129]usize = undefined;
     var len: usize = 0;
     for (s.rows, 0..) |row, i| {
         if (len == matches.len) break;
-        const text = std.mem.trim(u8, s.query.?.text(), " \t");
-        if (!contains(row.title, text) and !contains(row.detail, text)) continue;
+        if (!contains(row.title, text) and !contains(row.detail, text) and
+            (view.hide_payloads or !contains(row.command_line orelse "", text))) continue;
         matches[len] = i;
         len += 1;
     }
@@ -84,6 +92,7 @@ pub fn draw(view: *View, c: *ui.Context, l: Locale) void {
     };
     ui.divider(c);
     const list = ui.div(c).wFull().h(0).grow(1).gap(1).scrollY();
+    var focus_adapter = false;
     for (matches[0..len], 0..) |at, i| {
         const row = s.rows[at];
         c.keyInt(at);
@@ -93,9 +102,14 @@ pub fn draw(view: *View, c: *ui.Context, l: Locale) void {
         if (i == s.cursor or hit.hovered) _ = box.bg(c.theme.surface_hover);
         if (hit.focused) _ = box.border(c.theme.focus, c.theme.controls.focus_width);
         ui.text(c, row.title, .{ .truncate = true });
-        if (row.detail.len != 0) ui.text(c, row.detail, .{ .truncate = true, .size = c.theme.font_size * 0.85, .color = c.theme.muted });
+        const detail = if (view.hide_payloads) row.detail else row.command_line orelse row.detail;
+        if (detail.len != 0) ui.text(c, detail, .{ .truncate = true, .size = c.theme.font_size * 0.85, .color = c.theme.muted });
+        if (i == s.cursor and (field.navigation != null or field.changed)) _ = c.revealScrollChild(list.id(), box.id());
         box.end();
-        if (hit.clicked and s.allowed) s.choice = at;
+        if (hit.clicked and s.allowed) {
+            s.cursor = i;
+            if (can_submit) s.choice = at else focus_adapter = true;
+        }
     }
     if (len == 0) ui.text(c, if (s.failed) tr(l, "Could not load entries. Check the configuration or workspace permissions.", "无法加载列表，请检查配置或工作区权限。") else if (s.query.?.text().len != 0) tr(l, "No matching entries", "没有匹配项") else switch (s.mode) {
         .run => tr(l, "No tasks defined in .autocode/tasks.json", "尚未在 .autocode/tasks.json 配置任务"),
@@ -105,7 +119,7 @@ pub fn draw(view: *View, c: *ui.Context, l: Locale) void {
     }, .{ .wrap = true, .color = c.theme.muted });
     list.end();
     ui.divider(c);
-    const footer = ui.div(c).row().wFull().gap(c.theme.controls.gap).scrollX();
+    const footer = ui.div(c).row().wFull().itemsCenter().gap(c.theme.controls.gap).scrollX();
     defer footer.end();
     if (s.mode == .attach) {
         if (ui.button(c, tr(l, "Refresh processes", "刷新进程"), .{ .key = "refresh", .disabled = !s.allowed }).clicked) view.request = .refresh_processes;
@@ -122,9 +136,25 @@ pub fn draw(view: *View, c: *ui.Context, l: Locale) void {
         .debug => if (len > 0 and s.has_history and matches[s.cursor] == 0) tr(l, "Rerun", "重新运行") else tr(l, "Debug", "调试"),
         .launch => unreachable,
     };
-    if ((ui.button(c, action, .{ .key = "confirm", .disabled = !s.allowed or len == 0 }).clicked or (field.submitted and !c.input.keyPressed(.enter, .{ .ctrl = true }))) and s.allowed and len > 0)
+    const enter = field.submitted and !c.input.keyPressed(.enter, .{ .ctrl = true });
+    if ((ui.button(c, action, .{ .key = "confirm", .disabled = !can_submit or len == 0 }).clicked or enter) and can_submit and len > 0)
         s.choice = matches[s.cursor];
-    if (len > 0 and c.size.w >= 460) ui.text(c, "Enter", .{ .color = c.theme.muted });
+    if (len > 0 and can_submit and c.size.w >= 460 and s.mode != .attach) ui.text(c, "Enter", .{ .color = c.theme.muted });
+    if (s.mode == .attach) {
+        const label_text = tr(l, "Select Debugger", "选择调试器");
+        const adapters = [_]View.Adapter{ .llvm, .codelldb };
+        const selected: ?usize = if (s.attach_adapter) |adapter| (if (adapter == .codelldb) 1 else 0) else null;
+        const selection = ui.select(c, label_text, &.{ adapters[0].label(), adapters[1].label() }, selected, .{
+            .key = "attach-debugger",
+            .placeholder = label_text,
+            .width = 148,
+            .menu_width = 160,
+            .compact = true,
+            .disabled = !s.allowed,
+        });
+        if (selection.picked) |index| s.attach_adapter = adapters[index];
+        if (focus_adapter or (enter and s.allowed and len > 0 and !can_submit)) c.setFocus(selection.id);
+    }
     if (s.choice != null and view.request == null) view.request = .launcher_choice;
 }
 

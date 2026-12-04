@@ -74,3 +74,31 @@ test "debugger panel selects another session without requesting a launch" {
     try t.expectEqual(@as(?usize, 1), scene.state.select);
     try t.expect(scene.state.request == null);
 }
+
+test "debugger panel requires an adapter before attaching and hides private arguments" {
+    var scene: Harness = .{};
+    defer scene.state.deinit();
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 900, .h = 650 } });
+    defer tester.deinit();
+    const view = ui.View.init(&scene, Harness.draw);
+    scene.state.setup = true;
+    scene.state.launcher.mode = .attach;
+    scene.state.launcher.allowed = true;
+    scene.state.launcher.rows = &.{
+        .{ .title = "fixture.exe 42", .detail = "bin/fixture.exe", .command_line = "fixture.exe --case=smoke", .index = 0 },
+    };
+    tester.frame(view);
+    try tester.expectText("fixture.exe --case=smoke");
+    try tester.click("fixture.exe 42");
+    try t.expect(scene.state.request == null);
+    try tester.click("Select Debugger");
+    try tester.click("CodeLLDB");
+    try t.expect(scene.state.request == null);
+    try t.expect(scene.state.launcher.attach_adapter == .codelldb);
+    scene.state.hide_payloads = true;
+    tester.frame(view);
+    try tester.expectText("bin/fixture.exe");
+    try t.expect(!tester.has("fixture.exe --case=smoke"));
+    try tester.click("fixture.exe 42");
+    try t.expect(scene.state.request == .launcher_choice and scene.state.launcher.choice == 0);
+}

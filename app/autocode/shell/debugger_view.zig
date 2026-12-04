@@ -365,7 +365,7 @@ pub const State = struct {
                 }
             }
         }
-        const launcher_size: ui.Size = .{ .w = 550, .h = if (self.launcher.mode == .launch) 480 else 270 };
+        const launcher_size: ui.Size = .{ .w = 550, .h = if (self.launcher.mode == .launch or self.launcher.mode == .attach) 480 else 270 };
         if (ui.commandDialog(c, "debugger-setup-dialog", &self.setup, launcher_size)) |form| {
             defer form.end();
             form.setName(tr(l, "Debug launcher", "调试启动器"));
