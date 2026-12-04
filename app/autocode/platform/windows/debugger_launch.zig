@@ -103,18 +103,20 @@ pub const Preparation = struct {
         const adapter = launch.resolve(a, self.io, runtime.env, runtime.config, runtime.exe, command) catch |err|
             return if (err == error.FileNotFound) error.AdapterNotFound else err;
         const target = if (attach != null) blk: {
-            var pin = try pinWorkspacePath(a, target_path, dir, false);
+            var pin = try self.pinAttachImage(a, target_path, dir);
             defer pin.deinit(a);
             const canonical = try paths.canonical(a, pin.handle());
-            if (!std.mem.eql(u8, canonical, target_path)) return error.DebugTargetChanged;
-            break :blk launch.Candidate{ .path = canonical, .sha256 = try launch.fingerprint(self.io, paths.asFile(pin.handle())) };
+            if (!w.eqlIgnoreCaseWtf8(canonical, target_path)) return error.DebugTargetChanged;
+            const image = paths.asFile(pin.handle());
+            if (!processes.nativeImage(image, self.io)) return error.AttachUnsupported;
+            break :blk launch.Candidate{ .path = canonical, .sha256 = try launch.fingerprint(self.io, image) };
         } else if (self.adapter.native())
             try launch.resolve(a, self.io, runtime.env, runtime.config, runtime.exe, target_path)
         else
             try self.inspectTarget(a, target_path);
         const runtime_exe = if (self.adapter == .dotnet) try launch.resolve(a, self.io, runtime.env, runtime.config, runtime.exe, "dotnet") else null;
         if (runtime_exe) |host| if (uri.within(self.root, host.path)) return error.InvalidInput;
-        if (!uri.within(self.root, target.path) or !w.eqlIgnoreCaseWtf8(target.path, target_path) or
+        if ((attach == null and !uri.within(self.root, target.path)) or !w.eqlIgnoreCaseWtf8(target.path, target_path) or
             uri.within(self.root, adapter.path) or !std.unicode.utf8ValidateSlice(adapter.path) or
             !std.unicode.utf8ValidateSlice(target.path)) return error.InvalidInput;
         var env = std.process.Environ.Map.init(a);
@@ -148,10 +150,14 @@ pub const Preparation = struct {
         return .{ .path = try paths.canonical(a, pin.handle()), .sha256 = try launch.fingerprint(self.io, file) };
     }
 
+    fn pinAttachImage(self: *const Preparation, a: std.mem.Allocator, path: []const u8, root: Dir) !paths.Pin {
+        return if (self.target.len != 0) pinWorkspacePath(a, path, root, false) else paths.Pin.init(a, path, false, null);
+    }
+
     pub fn pinTarget(self: *const Preparation, plan: Plan, root_pin: Dir) !TargetPin {
         if (self.adapter.native() and self.attach == null) return .{ .file = try launch.verified(self.gpa, self.io, plan.target.path, plan.target.sha256) };
         var pin = (if (self.attach != null)
-            pinWorkspacePath(self.gpa, plan.target.path, root_pin, false)
+            self.pinAttachImage(self.gpa, plan.target.path, root_pin)
         else
             paths.Pin.init(self.gpa, plan.target.path, false, null)) catch return error.DebugTargetChanged;
         errdefer pin.deinit(self.gpa);

@@ -77,10 +77,9 @@ pub fn draw(view: *View, c: *ui.Context, l: Locale) void {
     if (field.changed) s.cursor = 0;
     const can_submit = s.allowed and (s.mode != .attach or s.attach_adapter != null);
     const text = std.mem.trim(u8, s.query.?.text(), " \t");
-    var matches: [129]usize = undefined;
+    const matches = c.alloc().alloc(usize, s.rows.len) catch @panic("launcher results");
     var len: usize = 0;
     for (s.rows, 0..) |row, i| {
-        if (len == matches.len) break;
         if (!contains(row.title, text) and !contains(row.detail, text) and
             (view.hide_payloads or !contains(row.command_line orelse "", text))) continue;
         matches[len] = i;
@@ -91,33 +90,42 @@ pub fn draw(view: *View, c: *ui.Context, l: Locale) void {
         s.cursor = switch (direction) { .up => (s.cursor + len - 1) % len, .down => (s.cursor + 1) % len };
     };
     ui.divider(c);
-    const list = ui.div(c).wFull().h(0).grow(1).gap(1).scrollY();
+    c.key("launcher-results-body");
+    const body = ui.div(c).wFull().h(0).grow(1).clip();
     var focus_adapter = false;
-    for (matches[0..len], 0..) |at, i| {
-        const row = s.rows[at];
-        c.keyInt(at);
-        const box = ui.div(c).wFull().shrink(0).px(8).py(4).rounded(c.theme.radius);
-        const hit = box.interact(.{ .name = row.title, .focusable = s.allowed, .cursor = if (s.allowed) .hand else .arrow });
-        c.node(box.index).semantic = .{ .button = .{ .selected = i == s.cursor, .disabled = !s.allowed } };
-        if (i == s.cursor or hit.hovered) _ = box.bg(c.theme.surface_hover);
-        if (hit.focused) _ = box.border(c.theme.focus, c.theme.controls.focus_width);
-        ui.text(c, row.title, .{ .truncate = true });
-        const detail = if (view.hide_payloads) row.detail else row.command_line orelse row.detail;
-        if (detail.len != 0) ui.text(c, detail, .{ .truncate = true, .size = c.theme.font_size * 0.85, .color = c.theme.muted });
-        if (i == s.cursor and (field.navigation != null or field.changed)) _ = c.revealScrollChild(list.id(), box.id());
-        box.end();
-        if (hit.clicked and s.allowed) {
-            s.cursor = i;
-            if (can_submit) s.choice = at else focus_adapter = true;
+    if (len > 0) {
+        const viewport = c.rectOf(body.id());
+        if (viewport == null) c.changed = true;
+        const height = if (viewport) |rect| rect.h else 0;
+        const row_height = c.text.lineHeight(.{ .size = c.theme.font_size }) + c.text.lineHeight(.{ .size = c.theme.font_size * 0.85 }) + 8;
+        const reveal = if (field.navigation != null or field.changed) s.cursor else null;
+        const list = ui.virtualListReveal(c, "launcher-results", len, row_height, height, reveal);
+        for (matches[list.first..list.stop], list.first..) |at, i| {
+            const row = s.rows[at];
+            c.keyInt(at);
+            const box = ui.div(c).wFull().h(row_height).shrink(0).px(8).py(4).rounded(c.theme.radius);
+            const hit = box.interact(.{ .name = row.title, .focusable = s.allowed, .cursor = if (s.allowed) .hand else .arrow });
+            c.node(box.index).semantic = .{ .button = .{ .selected = i == s.cursor, .disabled = !s.allowed } };
+            if (i == s.cursor or hit.hovered) _ = box.bg(c.theme.surface_hover);
+            if (hit.focused) _ = box.border(c.theme.focus, c.theme.controls.focus_width);
+            ui.text(c, row.title, .{ .truncate = true });
+            const detail = if (view.hide_payloads) row.detail else row.command_line orelse row.detail;
+            if (detail.len != 0) ui.text(c, detail, .{ .truncate = true, .size = c.theme.font_size * 0.85, .color = c.theme.muted });
+            box.end();
+            if (hit.clicked and s.allowed) {
+                s.cursor = i;
+                if (can_submit) s.choice = at else focus_adapter = true;
+            }
         }
+        list.end();
     }
     if (len == 0) ui.text(c, if (s.failed) tr(l, "Could not load entries. Check the configuration or workspace permissions.", "无法加载列表，请检查配置或工作区权限。") else if (s.query.?.text().len != 0) tr(l, "No matching entries", "没有匹配项") else switch (s.mode) {
         .run => tr(l, "No tasks defined in .autocode/tasks.json", "尚未在 .autocode/tasks.json 配置任务"),
         .debug => tr(l, "No debug configurations. Use Launch to set one up.", "暂无调试配置，可切换到「启动」设置。"),
-        .attach => tr(l, "No running executables in this workspace", "当前工作区没有正在运行的可执行文件"),
+        .attach => tr(l, "No accessible local executables", "没有可查询的本机 EXE 进程"),
         .launch => unreachable,
     }, .{ .wrap = true, .color = c.theme.muted });
-    list.end();
+    body.end();
     ui.divider(c);
     const footer = ui.div(c).row().wFull().itemsCenter().gap(c.theme.controls.gap).scrollX();
     defer footer.end();

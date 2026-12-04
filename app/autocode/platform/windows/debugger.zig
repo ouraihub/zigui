@@ -408,11 +408,10 @@ pub const Host = struct {
             .cwd = if (spec.cwd) |dir| try a.dupe(u8, dir) else null,
         };
         if (input == .attach) {
-            const copy = try a.dupe(u8, input.attach.path);
-            const relative = paths.workspaceRelative(root, copy) orelse return error.Restricted;
-            if (!policy.permits(relative)) return error.Restricted;
+            const relative = try picker.workspaceRelative(a, root, input.attach.path);
+            if (relative) |path| if (!policy.permits(path)) return error.Restricted;
             slot.prep.attach = try processes.select(app.allocator, app.io, root, slot.prep.inode, input.attach);
-            slot.prep.target = relative;
+            slot.prep.target = relative orelse "";
         }
         errdefer if (slot.prep.attach) |*selection| selection.deinit(app.allocator);
         slot.title = if (previous) |s| try a.dupe(u8, s.title) else switch (input) {
@@ -481,7 +480,7 @@ fn adapterAllowed(app: *const Workbench, path: []const u8, adapter: View.Adapter
 
 pub fn failureForSession(err: anyerror) View.Status {
     return switch (err) {
-        error.Restricted => .restricted,
+        error.Restricted, error.RestrictedPath => .restricted,
         error.AdapterDisabled => .disabled,
         error.AdapterNotFound => .adapter_missing,
         error.InvalidInput, error.InvalidExecutable => .invalid,

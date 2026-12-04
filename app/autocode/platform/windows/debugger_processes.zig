@@ -1,4 +1,4 @@
-//! Discovers attachable workspace executables and reads optional process display metadata.
+//! Discovers local executables and revalidates the explicitly selected process.
 const std = @import("std");
 const paths = @import("embedded_build_files.zig");
 const uri = @import("../../lsp/uri.zig");
@@ -8,7 +8,6 @@ const A = std.mem.Allocator;
 
 pub const Entry = struct { pid: u32, creation_time: u64, path: []const u8 };
 const max_pids = 8192;
-const max_results = 128;
 
 pub const Selection = struct {
     entry: Entry,
@@ -23,9 +22,7 @@ pub const Selection = struct {
     pub fn recheck(self: Selection, a: A, io: Io, root: []const u8, inode: Io.File.INode) !void {
         const trusted = try pinRoot(io, root, inode);
         defer trusted.close(io);
-        const canonical = try paths.canonical(a, trusted.handle);
-        defer a.free(canonical);
-        const actual = try inspect(a, io, canonical, try paths.identity(trusted.handle), self.entry.pid, self.handle);
+        const actual = try inspect(a, self.entry.pid, self.handle);
         defer a.free(actual.path);
         if (actual.creation_time != self.entry.creation_time or !std.mem.eql(u8, actual.path, self.entry.path))
             return error.DebugTargetChanged;
@@ -37,24 +34,12 @@ pub fn freeList(a: A, entries: []Entry) void {
     a.free(entries);
 }
 
-pub fn list(a: A, io: Io, root: []const u8, inode: Io.File.INode, filter: []const u8) ![]Entry {
-    const trusted = try pinRoot(io, root, inode);
-    defer trusted.close(io);
-    const canonical = try paths.canonical(a, trusted.handle);
-    defer a.free(canonical);
-    const root_id = try paths.identity(trusted.handle);
-    const needle = std.mem.trim(u8, filter, " \t");
-    // An exact decimal PID does not require inspecting any other process.
+/// Read-only enumeration. Do not open executable files until a process is selected.
+pub fn list(a: A) ![]Entry {
     var pids: [max_pids]u32 = undefined;
-    const by_pid = needle.len != 0 and std.mem.findNone(u8, needle, "0123456789") == null;
-    const count: usize = if (by_pid) blk: {
-        pids[0] = std.fmt.parseInt(u32, needle, 10) catch 0;
-        break :blk @as(usize, 1);
-    } else blk: {
-        var used: u32 = 0;
-        if (!K32EnumProcesses(&pids, @sizeOf(@TypeOf(pids)), &used).toBool()) return error.ProcessListUnavailable;
-        break :blk @min(pids.len, used / @sizeOf(u32));
-    };
+    var used: u32 = 0;
+    if (!K32EnumProcesses(&pids, @sizeOf(@TypeOf(pids)), &used).toBool()) return error.ProcessListUnavailable;
+    const count = @min(pids.len, used / @sizeOf(u32));
     var results: std.ArrayList(Entry) = .empty;
     errdefer {
         for (results.items) |entry| a.free(entry.path);
@@ -63,17 +48,12 @@ pub fn list(a: A, io: Io, root: []const u8, inode: Io.File.INode, filter: []cons
     for (pids[0..count]) |pid| {
         const handle = open(pid) catch continue;
         defer w.CloseHandle(handle);
-        const entry = inspect(a, io, canonical, root_id, pid, handle) catch |err| switch (err) {
+        const entry = inspect(a, pid, handle) catch |err| switch (err) {
             error.OutOfMemory => return err,
             else => continue,
         };
         errdefer a.free(entry.path);
-        if (!by_pid and std.ascii.findIgnoreCase(entry.path, needle) == null) {
-            a.free(entry.path);
-            continue;
-        }
         try results.append(a, entry);
-        if (results.items.len == max_results) break;
     }
     return results.toOwnedSlice(a);
 }
@@ -129,7 +109,7 @@ fn open(pid: u32) !w.HANDLE {
     return OpenProcess(0x00101000, .FALSE, pid) orelse error.DebugTargetChanged;
 }
 
-fn inspect(a: A, io: Io, root: []const u8, root_id: u96, pid: u32, handle: w.HANDLE) !Entry {
+fn inspect(a: A, pid: u32, handle: w.HANDLE) !Entry {
     if (GetProcessId(handle) != pid or WaitForSingleObject(handle, 0) != 258) return error.DebugTargetChanged;
     var wide: [w.PATH_MAX_WIDE]u16 = undefined;
     var len: u32 = wide.len;
@@ -138,22 +118,11 @@ fn inspect(a: A, io: Io, root: []const u8, root_id: u96, pid: u32, handle: w.HAN
         error.OutOfMemory => return err,
         else => return error.DebugTargetChanged,
     };
-    defer a.free(image);
+    errdefer a.free(image);
     const path = uri.localPath(image) orelse return error.DebugTargetChanged;
-    if (!uri.within(root, path) or !std.ascii.endsWithIgnoreCase(path, ".exe")) return error.DebugTargetChanged;
-    var pin = pinWithin(a, root, root_id, path, false) catch |err| switch (err) {
-        error.OutOfMemory => return err,
-        else => return error.DebugTargetChanged,
-    };
-    defer pin.deinit(a);
-    const actual = try paths.canonical(a, pin.handle());
-    errdefer a.free(actual);
-    // Compare canonical casing too: Windows directories may be case-sensitive.
-    const prefix = std.mem.trimEnd(u8, root, "\\");
-    if (actual.len <= prefix.len or !std.mem.startsWith(u8, actual, prefix) or actual[prefix.len] != '\\' or
-        !nativeImage(paths.asFile(pin.handle()), io)) return error.DebugTargetChanged;
+    if (path.len != image.len or !std.ascii.endsWithIgnoreCase(path, ".exe")) return error.DebugTargetChanged;
     const created = creationTime(handle) orelse return error.DebugTargetChanged;
-    return .{ .pid = pid, .creation_time = created, .path = actual };
+    return .{ .pid = pid, .creation_time = created, .path = image };
 }
 
 fn creationTime(handle: w.HANDLE) ?u64 {
@@ -176,8 +145,8 @@ pub fn pinWithin(a: A, root: []const u8, root_id: u96, path: []const u8, directo
 }
 
 // Read only the on-disk PE headers, not modules or memory from a running process.
-// Do not offer CLR images to a native adapter. A native host may still load a runtime.
-fn nativeImage(file: Io.File, io: Io) bool {
+/// The native adapters do not support CLR executable images.
+pub fn nativeImage(file: Io.File, io: Io) bool {
     var dos: [64]u8 = undefined;
     if ((file.readPositionalAll(io, &dos, 0) catch return false) != dos.len or !std.mem.eql(u8, dos[0..2], "MZ")) return false;
     var pe: [24]u8 = undefined;

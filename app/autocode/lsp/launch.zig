@@ -89,19 +89,17 @@ extern "kernel32" fn CreateFileW(
     ?w.HANDLE,
 ) callconv(.winapi) w.HANDLE;
 
-/// Hashes at most 256 MiB from the beginning of a newly opened file.
+/// Hashes at most 256 MiB from offset zero, regardless of earlier reads.
 pub fn fingerprint(io: Io, file: Io.File) !Digest {
     var hasher = Sha256.init(.{});
     var buffer: [32 * 1024]u8 = undefined;
-    var remaining: usize = 256 * 1024 * 1024;
+    const limit = 256 * 1024 * 1024;
+    var offset: u64 = 0;
     while (true) {
-        const count = file.readStreaming(io, &.{&buffer}) catch |err| switch (err) {
-            error.EndOfStream => break,
-            else => return err,
-        };
+        const count = try file.readPositional(io, &.{&buffer}, offset);
         if (count == 0) break;
-        if (count > remaining) return error.InvalidExecutable;
-        remaining -= count;
+        if (count > limit - offset) return error.InvalidExecutable;
+        offset += count;
         hasher.update(buffer[0..count]);
     }
     return hasher.finalResult();
@@ -115,4 +113,19 @@ pub fn environment(gpa: Allocator, parent: *const Map) Allocator.Error!Map {
         if (parent.get(key)) |value| try child.put(key, value);
     }
     return child;
+}
+
+test "attach executable fingerprint starts at zero after reading its header" {
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const contents = "executable header followed by the image";
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "image.exe", .data = contents });
+    const file = try tmp.dir.openFile(t.io, "image.exe", .{});
+    defer file.close(t.io);
+    var header: [6]u8 = undefined;
+    try t.expectEqual(header.len, try file.readPositionalAll(t.io, &header, 0));
+    var expected: Digest = undefined;
+    Sha256.hash(contents, &expected, .{});
+    try t.expectEqual(expected, try fingerprint(t.io, file));
 }

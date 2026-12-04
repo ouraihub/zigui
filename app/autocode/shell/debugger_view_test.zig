@@ -102,3 +102,18 @@ test "debugger panel requires an adapter before attaching and hides private argu
     try tester.click("fixture.exe 42");
     try t.expect(scene.state.request == .launcher_choice and scene.state.launcher.choice == 0);
 }
+
+test "debugger panel reaches processes after the first 128 rows" {
+    const std = @import("std");
+    var rows: [130]@import("debugger_launcher.zig").Row = undefined;
+    var names: [rows.len][32]u8 = undefined;
+    for (&rows, &names, 0..) |*row, *name, i| row.* = .{ .title = try std.fmt.bufPrint(name, "fixture.exe {d}", .{1000 + i}), .index = i };
+    var scene: Harness = .{ .state = .{ .open = true, .setup = true, .launcher = .{ .mode = .attach, .allowed = true, .rows = &rows, .attach_adapter = .llvm } } };
+    defer scene.state.deinit();
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 900, .h = 650 } });
+    defer tester.deinit();
+    tester.frame(ui.View.init(&scene, Harness.draw));
+    tester.key(.up, .{});
+    try tester.click("fixture.exe 1129");
+    try t.expectEqual(@as(?usize, 129), scene.state.launcher.choice);
+}

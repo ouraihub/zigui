@@ -1,4 +1,4 @@
-//! Publishes workspace-scoped launcher rows; no execution happens here.
+//! Publishes launcher rows; no execution happens here.
 const std = @import("std");
 const App = @import("../../workbench.zig").Workbench;
 const View = @import("autocode_shell").Debugger;
@@ -82,16 +82,18 @@ pub const State = struct {
                 }
             },
             .attach => {
-                self.running = try processes.list(app.allocator, app.io, root, app.workspace_trust.inode, "");
+                self.running = try processes.list(app.allocator);
                 for (self.running.?, 0..) |entry, i| {
-                    const copy = try a.dupe(u8, entry.path);
-                    const relative = path_picker.workspaceRelative(root, copy) orelse continue;
-                    if (!files.validRelative(relative) or !policy.permits(relative)) continue;
+                    const relative = workspaceRelative(a, root, entry.path) catch |err| switch (err) {
+                        error.RestrictedPath => continue,
+                        else => return err,
+                    };
+                    if (relative) |path| if (!policy.permits(path)) continue;
                     const name = std.Io.Dir.path.basename(entry.path);
                     try rows.append(a, .{
                         .title = try a.print("{s} {d}", .{ name, entry.pid }),
-                        .detail = relative,
-                        .command_line = if (app.config.general.redact_private_values) null else try commandPreview(a, entry, name),
+                        .detail = relative orelse entry.path,
+                        .command_line = if (relative != null and !app.config.general.redact_private_values) try commandPreview(a, entry, name) else null,
                         .index = i,
                     });
                 }
@@ -102,6 +104,18 @@ pub const State = struct {
         launcher.rows = rows.items;
     }
 };
+
+/// Outside images have no workspace-relative path. Reject invalid paths inside the workspace.
+pub fn workspaceRelative(a: std.mem.Allocator, root: []const u8, path: []const u8) !?[]const u8 {
+    const uri = @import("../../lsp/uri.zig");
+    const base = uri.localPath(root) orelse return error.RestrictedPath;
+    if (!@import("embedded_build_files.zig").within(base, path)) return null;
+    const copy = try a.dupe(u8, path);
+    errdefer a.free(copy);
+    const relative = path_picker.workspaceRelative(root, copy) orelse return error.RestrictedPath;
+    if (!files.validRelative(relative)) return error.RestrictedPath;
+    return relative;
+}
 
 fn commandPreview(a: std.mem.Allocator, entry: processes.Entry, name: []const u8) !?[]const u8 {
     const command = try processes.commandLine(a, entry) orelse return null;
