@@ -3,6 +3,22 @@ const std = @import("std");
 const Row = @import("autocode_shell").extensions_page.Row;
 
 const Bundled = struct { row: Row, digest: [32]u8 };
+
+fn language(comptime id: []const u8, comptime name: []const u8, comptime version: []const u8, comptime description: []const u8, comptime syntax: bool, comptime server: bool, comptime sha: []const u8) Bundled {
+    return .{ .row = .{
+        .id = id,
+        .name = name,
+        .version = version,
+        .description = description,
+        .enabled = false,
+        .installed = false,
+        .bundled = true,
+        .themes = false,
+        .languages = syntax,
+        .language_servers = server,
+    }, .digest = digest(sha) };
+}
+
 pub const bundled = [_]Bundled{
     .{ .row = .{
         .id = "catppuccin",
@@ -52,6 +68,14 @@ pub const bundled = [_]Bundled{
         .themes = false,
         .icon_themes = true,
     }, .digest = digest("90fc31bd2ebc9731f96d4a106cfa542feeb2746e9ccf56609443c665be1609b3") },
+    language("c-cpp", "C / C++", "0.1.0", "C and C++ highlighting, local clangd, and native debugging with LLDB DAP or CodeLLDB.", true, true, "5c51e88826be1c237a6a26db3809cf8bee488227520964a3104f66adb7ea09d1"),
+    language("csharp", "C#", "0.1.0", "C# highlighting and an optional locally installed csharp-ls language server.", true, true, "dff5748edad9ad06f039e471cf535034ffd69e0f1708e7af1e46e370897a58c8"),
+    language("python", "Python", "0.1.0", "Python highlighting and optional lint diagnostics from a local Ruff language server.", true, true, "9b454d92f4f6d30322b1f09126345649dbf1706bdcb8b507e29565e036f64418"),
+    language("typescript", "TypeScript", "0.1.0", "TypeScript and TSX highlighting.", true, false, "5eeb96a3083be8e9bc7b7208aa1370a87890c3ab88127cd4c4be43b481815093"),
+    language("css", "CSS", "0.1.0", "CSS highlighting.", true, false, "92419622713a87a96f669a19d3dc9d73ef73688b51c74861eea037c81e5467a5"),
+    language("svelte", "Svelte", "0.2.11", "Svelte syntax highlighting and an optional local language server.", true, true, "bcf7cb3b8ab4c1bd51d6a8b11c5704f26ce1af7cba47e0478d01651a1c8571ff"),
+    language("tailwindcss", "Tailwind CSS", "0.14.29", "Optional local Tailwind CSS IntelliSense for supported editor languages.", false, true, "14db52b5f96f181808ff6d0f97a0af0c65935c3a90d7ff1e9f860438a5c3536e"),
+    language("astro", "Astro", "0.2.2", "Astro 5 component syntax highlighting and an optional local language server.", true, true, "ca7009f9cb1464426cf51843ad50793231b8934f3c0207723cf151673b6f02d1"),
     .{ .row = .{
         .id = "keil-task-in-autocode",
         .name = "Keil Task for Autocode",
@@ -66,6 +90,7 @@ pub const bundled = [_]Bundled{
 };
 
 fn digest(comptime hex: []const u8) [32]u8 {
+    @setEvalBranchQuota(10000);
     var bytes: [32]u8 = undefined;
     _ = std.fmt.hexToBytes(&bytes, hex) catch unreachable;
     return bytes;

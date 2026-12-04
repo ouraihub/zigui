@@ -1,5 +1,15 @@
+# AutoCode
+
+## 语言与调试
+
+- 在「扩展」页安装对应语言包。C/C++ 调试可在打开源文件后新建调试会话，选择 LLDB DAP 或 CodeLLDB，填入带调试符号的工作区内 `.exe` 和断点行。
+- Python：安装 Python 扩展，在选定的解释器环境中安装 `debugpy`，打开 `.py` 后新建调试会话。目标留空时运行当前脚本；解释器留空时使用 `PATH` 中的 `python.exe`。可填写工作区外的虚拟环境解释器绝对路径。
+- C#：安装 C# 扩展，用 `dotnet build` 生成带 PDB 的 Debug 构建。打开 `.cs`，新建调试会话并填写工作区相对的 `.dll` 路径和断点行。需要本机 .NET 和 NetCoreDbg；可填写 `netcoredbg.exe` 的绝对路径，留空时从 `PATH` 查找。若 NetCoreDbg 启动失败，优先将其解压到不含非 ASCII 字符的目录（Windows 实测该安装路径会影响启动）。
+- Svelte、Astro 和 Tailwind 的 npm 服务可把 `lsp.<服务器 ID>.binary.path` 指向本机 `node.exe`，并在 `binary.arguments` 中填写服务入口的绝对路径与 `--stdio`。Astro 还需设置 `lsp.astro-language-server.initialization_options.typescript.tsdk` 为本机 TypeScript 的 `lib` 目录。每个文件只使用一个语言服务器；可在语言设置中优先选 `tailwindcss-language-server`。
 
 ## 参考与来源
 
 - PlatformIO 配置高亮查询源自 [zed-platformio v0.0.2](https://github.com/weirdo-adam/zed-platformio/tree/db1883b6e28eb31ba19ef7715c1fbe73ed124bac)，INI 解析器来自 [tree-sitter-ini](https://github.com/justinmk/tree-sitter-ini/tree/e4018b5176132b4f3c5d6e61cea383f42288d0f5)。
 - 嵌入式任务调用本机工具，按 [PlatformIO Core CLI](https://docs.platformio.org/en/latest/core/userguide/cmd_run.html) 和 [Keil µVision 命令行](https://www.keil.com/support/man/docs/uv4/uv4_commandline.asp) 实现。
+- C/C++、C#、Python、CSS 的解析器和高亮查询来自 [Tree-sitter grammars](https://github.com/tree-sitter)；TypeScript/TSX 使用 [Zed 的 TypeScript 语法分支](https://github.com/zed-industries/tree-sitter-typescript/tree/e2c53597d6a5d9cf7bbe8dccde576fe1e46c5899)和 [JavaScript 基础查询](https://github.com/tree-sitter/tree-sitter-javascript/tree/v0.23.1)。
+- Svelte / Astro 的查询来自 [Svelte 扩展](https://github.com/zed-extensions/svelte/tree/ca6c2c6c891583a23820d9b23772e116426cc57d)和 [Astro 扩展](https://github.com/zed-extensions/astro/tree/1f08b4175c2c79d79af4ca950db30f5a83999d5f)，解析器来自 [tree-sitter-svelte](https://github.com/tree-sitter-grammars/tree-sitter-svelte/tree/3f06f705410683adb17d146b5eca28c62fe81ba6)与 [tree-sitter-astro](https://github.com/virchau13/tree-sitter-astro/tree/4be180759ec13651f72bacee65fa477c64222a1a)。Tailwind 使用 [Tailwind CSS IntelliSense](https://github.com/tailwindlabs/tailwindcss-intellisense) 的语言服务。

@@ -1,0 +1,3 @@
+name = "CSS"
+grammar = "css"
+path_suffixes = ["css", "postcss", "pcss"]

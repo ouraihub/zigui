@@ -1,0 +1,14 @@
+id = "tailwindcss"
+name = "Tailwind CSS"
+description = "Optional local Tailwind CSS IntelliSense for supported editor languages."
+version = "0.14.29"
+schema_version = 1
+authors = ["Tailwind Labs"]
+repository = "https://github.com/tailwindlabs/tailwindcss-intellisense"
+
+[language_servers.tailwindcss-language-server]
+name = "Tailwind CSS Language Server"
+languages = ["CSS", "TypeScript", "TSX", "Svelte", "Astro"]
+language_ids = { CSS = "css", TypeScript = "typescript", TSX = "typescriptreact", Svelte = "svelte", Astro = "astro" }
+command = "tailwindcss-language-server"
+args = ["--stdio"]

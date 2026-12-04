@@ -9,6 +9,8 @@ pub const State = struct {
     status: Status = .idle,
     target: ?ui.EditBuffer = null,
     line: ?ui.EditBuffer = null,
+    python_executable: ?ui.EditBuffer = null,
+    netcoredbg_executable: ?ui.EditBuffer = null,
     /// Host-owned text from the current workspace/launch plan; cleared before release.
     source: ?[]const u8 = null,
     approval: ?[]const u8 = null,
@@ -45,14 +47,7 @@ pub const State = struct {
 
     pub const Inspection = @import("autocode_debugger_trace").inspection;
     const Action = enum { none, terminal, reveal_terminal };
-    pub const Adapter = enum {
-        llvm,
-        codelldb,
-
-        pub fn label(self: Adapter) []const u8 {
-            return if (self == .llvm) "LLDB DAP" else "CodeLLDB";
-        }
-    };
+    pub const Adapter = @import("debugger_adapter.zig").Adapter;
     pub const Build = enum { none, zig, cargo };
     pub const max_sessions = 4;
     pub const Session = struct {
@@ -90,23 +85,23 @@ pub const State = struct {
 
         fn label(self: Status, l: Locale) []const u8 {
             return switch (self) {
-                .idle => tr(l, "Select a native executable with debug symbols.", "请选择带调试符号的本机程序。"),
+                .idle => tr(l, "Select a debug target and breakpoint line.", "请选择调试目标和断点行。"),
                 .restricted => tr(l, "Open and trust a local workspace to debug.", "请打开并信任本地工作区后再调试。"),
                 .no_source => tr(l, "Select a saved source file in a registered language.", "请选择已保存的已注册语言源文件。"),
                 .disabled => tr(l, "This adapter is not selected in Debuggers for the language.", "此语言的「调试器」设置未选择该适配器。"),
-                .invalid => tr(l, "Enter a workspace-relative .exe and a valid source line.", "请输入工作区相对路径的 .exe 文件以及有效的源代码行号。"),
-                .preparing => tr(l, "Checking the adapter and executable…", "正在检查调试适配器和可执行文件…"),
+                .invalid => tr(l, "Check the target path and breakpoint line.", "请检查目标路径和断点行。"),
+                .preparing => tr(l, "Checking the adapter and target…", "正在检查调试适配器和目标…"),
                 .approval => tr(l, "Approve these exact executables for one run as the current user. This is not a sandbox.", "允许以下指定程序以当前用户身份运行一次。此功能不提供沙箱。"),
                 .building => tr(l, "Building debug target…", "正在构建调试目标…"),
                 .build_failed => tr(l, "Error: Build failed", "错误：构建失败"),
                 .build_missing => tr(l, "Build tool not found outside this workspace.", "未在工作区外找到构建工具。"),
-                .adapter_missing => tr(l, "CodeLLDB not found. Install CodeLLDB and put codelldb.exe on PATH.", "未找到 CodeLLDB。请安装 CodeLLDB 并将 codelldb.exe 加入 PATH。"),
+                .adapter_missing => tr(l, "Debug adapter not found. Check its installation or executable path.", "未找到调试适配器，请检查安装或可执行文件路径。"),
                 .denied => tr(l, "Approval denied. The reviewed command was not started.", "已拒绝授权。未运行所审核的命令。"),
-                .missing => tr(l, "Executable not found. Check the adapter and build the target first.", "未找到可执行文件。请检查调试适配器并先构建目标。"),
-                .changed => tr(l, "Workspace or executable changed. Review a new launch before continuing.", "工作区或可执行文件已更改。请重新审核启动。"),
-                .incompatible => tr(l, "The adapter does not support this LLDB DAP profile.", "此适配器不支持当前 LLDB DAP 配置。"),
-                .unverified => tr(l, "LLDB could not verify the breakpoint. Check the source line and build with debug symbols.", "LLDB 无法验证断点。请检查行号，并使用调试符号构建。"),
-                .starting => tr(l, "Starting LLDB and setting the breakpoint…", "正在启动 LLDB 并设置断点…"),
+                .missing => tr(l, "Target or runtime not found. Check the path and build compiled targets first.", "未找到目标或运行时。请检查路径，并先构建需要编译的目标。"),
+                .changed => tr(l, "Workspace, adapter or target changed. Review a new launch.", "工作区、适配器或目标已更改，请重新审核启动。"),
+                .incompatible => tr(l, "The adapter does not support this DAP profile.", "此适配器不支持当前 DAP 配置。"),
+                .unverified => tr(l, "Breakpoint not verified. Check the source line and debug symbols.", "断点未验证，请检查源码行与调试符号。"),
+                .starting => tr(l, "Starting the debugger and setting the breakpoint…", "正在启动调试器并设置断点…"),
                 .running => tr(l, "Running", "运行中"),
                 .breakpoint => tr(l, "Breakpoint hit", "已命中断点"),
                 .paused => tr(l, "Paused by the debugger", "调试器已暂停"),
@@ -130,6 +125,8 @@ pub const State = struct {
     pub fn deinit(self: *State) void {
         if (self.target) |*buffer| buffer.deinit();
         if (self.line) |*buffer| buffer.deinit();
+        if (self.python_executable) |*buffer| buffer.deinit();
+        if (self.netcoredbg_executable) |*buffer| buffer.deinit();
         self.* = .{};
     }
 
@@ -407,9 +404,18 @@ pub const State = struct {
         const target = tr(l, "Target path relative to workspace", "目标的工作区相对路径");
         const line = tr(l, "Breakpoint line (1-based)", "断点行号（从 1 开始）");
         ui.text(c, target, .{ .wrap = true });
-        _ = ui.textField(c, target, &self.target.?, .{ .key = "target", .placeholder = "app.exe" });
+        _ = ui.textField(c, target, &self.target.?, .{ .key = "target", .placeholder = switch (self.adapter) {
+            .python => self.source orelse "main.py",
+            .dotnet => "bin/Debug/net8.0/app.dll",
+            else => "app.exe",
+        } });
         ui.text(c, line, .{ .wrap = true });
         _ = ui.textField(c, line, &self.line.?, .{ .key = "line" });
+        if (!self.adapter.native()) {
+            muted(c, self.adapter.label());
+            drawRuntime(c, l, self.adapter, if (self.adapter == .python) &self.python_executable else &self.netcoredbg_executable);
+            return;
+        }
         if (ui.button(c, self.adapter.label(), .{ .key = "debugger-adapter", .accessible_name = tr(l, "Choose debug adapter", "选择调试适配器") }).clicked) self.adapter = if (self.adapter == .llvm) .codelldb else .llvm;
         const build_label = switch (self.build) {
             .none => tr(l, "Prelaunch build: None", "启动前构建：无"),
@@ -434,6 +440,18 @@ pub const State = struct {
         };
     }
 };
+
+fn drawRuntime(c: *ui.Context, l: Locale, adapter: State.Adapter, slot: *?ui.EditBuffer) void {
+    if (slot.* == null) {
+        slot.* = .init(c.gpa);
+        slot.*.?.max_bytes = 4096;
+        slot.*.?.reject_nul = true;
+    }
+    const label = if (adapter == .python) tr(l, "Python interpreter path (optional)", "Python 解释器路径（可选）") else tr(l, "NetCoreDbg executable path (optional)", "NetCoreDbg 可执行文件路径（可选）");
+    ui.text(c, label, .{ .wrap = true });
+    const hint = if (adapter == .python) tr(l, "python.exe on PATH (requires debugpy)", "PATH 中的 python.exe（需安装 debugpy）") else "netcoredbg.exe (PATH)";
+    _ = ui.textField(c, label, &slot.*.?, .{ .key = @tagName(adapter), .placeholder = hint });
+}
 
 fn tool(self: *State, c: *ui.Context, key: []const u8, name: []const u8, fallback: ui.Icon, comptime glyph: []const u8, disabled: bool) ui.IconButtonResponse {
     const button = ui.iconButton(c, key, name, fallback, .{

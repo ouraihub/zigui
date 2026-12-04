@@ -1,0 +1,6 @@
+id = "typescript"
+name = "TypeScript"
+version = "0.1.0"
+schema_version = 1
+description = "TypeScript and TSX highlighting."
+languages = ["languages/typescript/config.toml", "languages/tsx/config.toml"]

@@ -453,3 +453,8 @@ test "bundled Keil manifest enables only its native task adapter" {
     defer disabled.config.deinit();
     try t.expect(!disabled.config.keil_tasks and page.rows[0].embedded_tasks);
 }
+
+test {
+    _ = @import("extension_language_test.zig");
+}
+

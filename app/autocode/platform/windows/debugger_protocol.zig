@@ -161,6 +161,7 @@ pub const Startup = struct {
     breakpoint_ok: bool = false,
     configuration_ok: bool = false,
     supports_stepping_granularity: bool = false,
+    allow_pending_breakpoint: bool = false,
 
     pub const Next = enum { ignore, launch, breakpoint, configure, ready };
 
@@ -188,7 +189,9 @@ pub const Startup = struct {
                     3 => {
                         if (!self.initialized_event or self.breakpoint_ok or !std.mem.eql(u8, reply.command, "setBreakpoints")) return error.InvalidDapMessage;
                         const list = field(reply.body, "breakpoints");
-                        if (!reply.ok or list != .array or list.array.items.len != 1 or !yes(field(list.array.items[0], "verified"))) return error.UnverifiedBreakpoint;
+                        if (!reply.ok or list != .array or list.array.items.len != 1) return error.UnverifiedBreakpoint;
+                        const verified = field(list.array.items[0], "verified");
+                        if (verified != .bool or (!verified.bool and !self.allow_pending_breakpoint)) return error.UnverifiedBreakpoint;
                         self.breakpoint_ok = true;
                         return .configure;
                     },
@@ -228,6 +231,13 @@ test "reject reverse requests and require the breakpoint before configuration" {
     try t.expect(!startup.supports_stepping_granularity);
     try t.expectEqual(.breakpoint, try startup.accept(.initialized));
     try t.expectError(error.UnverifiedBreakpoint, startup.accept(.{ .response = .{ .id = 3, .command = "setBreakpoints", .ok = false, .body = .null } }));
+    const deferred = try std.json.parseFromSlice(Value, t.allocator, "{\"breakpoints\":[{\"verified\":false}]}", .{});
+    defer deferred.deinit();
+    const pending: Message = .{ .response = .{ .id = 3, .command = "setBreakpoints", .ok = true, .body = deferred.value } };
+    try t.expectError(error.UnverifiedBreakpoint, startup.accept(pending));
+    var managed = startup;
+    managed.allow_pending_breakpoint = true;
+    try t.expectEqual(.configure, try managed.accept(pending));
     const breakpoint = try std.json.parseFromSlice(Value, t.allocator, "{\"breakpoints\":[{\"verified\":true}]}", .{});
     defer breakpoint.deinit();
     try t.expectEqual(.configure, try startup.accept(.{ .response = .{ .id = 3, .command = "setBreakpoints", .ok = true, .body = breakpoint.value } }));

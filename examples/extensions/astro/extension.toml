@@ -1,0 +1,17 @@
+# Adapted from zed-extensions/astro at 1f08b4175c2c79d79af4ca950db30f5a83999d5f.
+id = "astro"
+name = "Astro"
+description = "Astro 5 component syntax highlighting and an optional local language server."
+version = "0.2.2"
+schema_version = 1
+authors = ["Alvaro Gaona", "0xk1f0"]
+repository = "https://github.com/zed-extensions/astro"
+languages = ["languages/astro/config.toml"]
+
+[language_servers.astro-language-server]
+name = "Astro Language Server"
+languages = ["Astro"]
+language_ids = { Astro = "astro" }
+command = "astro-ls"
+args = ["--stdio"]
+# The server requires lsp.astro-language-server.initialization_options.typescript.tsdk.

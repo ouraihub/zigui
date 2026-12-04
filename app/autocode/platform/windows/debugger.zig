@@ -6,7 +6,7 @@ const trust = @import("../../workspace_trust.zig");
 const privacy = @import("../../workspace_private.zig");
 const files = @import("autocode_project").editor_file;
 const dap = @import("debugger_session.zig");
-const Preparation = dap.Preparation;
+const Preparation = @import("debugger_launch.zig").Preparation;
 const Session = dap.Session;
 const store = @import("debugger_breakpoints.zig");
 const E = @import("autocode_settings_contract").editor;
@@ -73,6 +73,14 @@ pub const Host = struct {
         const view = &app.shell.debugger;
         const root = trust.executionRoot(app);
         const source = if (root != null) sourcePath(app) else null;
+        const runtime_adapter = if (source) |path| runtimeAdapter(app, path) else null;
+        if (runtime_adapter) |adapter| {
+            if (view.adapter != adapter) if (view.target) |*field| field.setText("") catch {};
+            view.adapter = adapter;
+        } else if (!view.adapter.native()) {
+            if (view.target) |*field| field.setText("") catch {};
+            view.adapter = .llvm;
+        }
         const eligible = app.language.runtime != null and if (source) |path| adapterAllowed(app, path, view.adapter) else false;
         view.eligible = eligible;
         view.source = source;
@@ -339,13 +347,19 @@ pub const Host = struct {
         const at = if (rerun) self.active.? else self.available() orelse return error.Restricted;
         const adapter = if (previous) |s| s.prep.adapter else view.adapter;
         if (!adapterAllowed(app, source, adapter)) return error.AdapterDisabled;
-        const target = if (previous) |s| s.prep.target else if (view.target) |*field| field.text() else return error.InvalidInput;
+        const entered = if (view.target) |*field| std.mem.trim(u8, field.text(), " \t") else "";
+        const target = if (previous) |s| s.prep.target else if (adapter == .python and entered.len == 0) source else entered;
+        const executable = if (previous) |s| s.prep.executable else switch (adapter) {
+            .python => if (view.python_executable) |*field| std.mem.trim(u8, field.text(), " \t") else "",
+            .dotnet => if (view.netcoredbg_executable) |*field| std.mem.trim(u8, field.text(), " \t") else "",
+            else => "",
+        };
         const line = if (previous) |s| s.prep.line else blk: {
             const text = if (view.line) |*field| field.text() else return error.InvalidInput;
             for (text) |ch| if (!std.ascii.isDigit(ch)) return error.InvalidInput;
             break :blk std.fmt.parseInt(u31, text, 10) catch return error.InvalidInput;
         };
-        if (line == 0 or !targetPath(target) or privacy.private(app.config.general, target)) return error.InvalidInput;
+        if (line == 0 or !targetPath(adapter, target) or privacy.private(app.config.general, target)) return error.InvalidInput;
         const slot = try app.allocator.create(Slot);
         errdefer app.allocator.destroy(slot);
         slot.* = .{
@@ -357,13 +371,14 @@ pub const Host = struct {
                 .granularity = app.config.editor.choice(E.debugger.SteppingGranularity, .debugger_stepping_granularity, null),
                 .tcp_timeout = if (adapter == .llvm and (if (previous) |s| s.prep.tcp_timeout != null else view.tcp)) @intFromFloat(app.config.editor.number(.debugger_timeout, null)) else null,
             },
-            .title = undefined, .kind = if (previous) |s| s.kind else view.build,
+            .title = undefined, .kind = if (previous) |s| s.kind else if (adapter.native()) view.build else .none,
         };
         errdefer slot.prep.arena.deinit();
         const a = slot.prep.arena.allocator();
         slot.prep.root = try a.dupe(u8, root);
         slot.prep.source = try a.dupe(u8, source);
         slot.prep.target = try a.dupe(u8, target);
+        slot.prep.executable = try a.dupe(u8, executable);
         slot.title = try a.print("{s} ({s})", .{ std.Io.Dir.path.basename(target), adapter.label() });
         try slot.start(runtime);
         if (self.slots[at]) |old| old.destroy(app.allocator);
@@ -390,16 +405,33 @@ fn currentSource(app: *const Workbench, slot: *const Slot) bool {
     return valid(app, slot) and std.mem.eql(u8, sourcePath(app) orelse return false, slot.prep.source);
 }
 
+fn runtimeAdapter(app: *const Workbench, path: []const u8) ?View.Adapter {
+    const language = app.config.matchLanguage(path) orelse return null;
+    return switch (language.definition.grammar) {
+        .python => .python,
+        .csharp => .dotnet,
+        else => null,
+    };
+}
+
 fn adapterAllowed(app: *const Workbench, path: []const u8, adapter: View.Adapter) bool {
     const language = app.config.matchLanguage(path) orelse return false;
+    if (runtimeAdapter(app, path)) |required| {
+        if (adapter != required) return false;
+    } else if (!adapter.native()) return false;
     const value = app.config.editor.get(.debuggers, language.definition.name) orelse return true;
-    const command = if (adapter == .llvm) "lldb-dap" else "codelldb";
-    for (value.names) |name| if (std.ascii.eqlIgnoreCase(name, command) or std.ascii.eqlIgnoreCase(name, adapter.label())) return true;
+    for (value.names) |name| if (std.ascii.eqlIgnoreCase(name, adapter.command()) or
+        std.ascii.eqlIgnoreCase(name, adapter.id()) or std.ascii.eqlIgnoreCase(name, adapter.label())) return true;
     return false;
 }
 
-fn targetPath(path: []const u8) bool {
-    if (path.len == 0 or path.len > 4096 or !std.ascii.endsWithIgnoreCase(path, ".exe")) return false;
+fn targetPath(adapter: View.Adapter, path: []const u8) bool {
+    const extension: []const u8 = switch (adapter) {
+        .python => ".py",
+        .dotnet => ".dll",
+        else => ".exe",
+    };
+    if (!std.ascii.endsWithIgnoreCase(path, extension)) return false;
     return files.validRelative(path);
 }
 
@@ -407,10 +439,10 @@ pub fn failureForSession(err: anyerror) View.Status {
     return switch (err) {
         error.Restricted => .restricted,
         error.AdapterDisabled => .disabled,
-        error.CodeLldbNotFound => .adapter_missing,
-        error.InvalidInput => .invalid,
+        error.AdapterNotFound => .adapter_missing,
+        error.InvalidInput, error.InvalidExecutable => .invalid,
         error.FileNotFound => .missing,
-        error.ExecutableChanged, error.WorkspaceChanged => .changed,
+        error.ExecutableChanged, error.WorkspaceChanged, error.DebugTargetChanged => .changed,
         error.IncompatibleAdapter => .incompatible,
         error.UnverifiedBreakpoint => .unverified,
         error.TcpTimeout => .tcp_timed_out,
@@ -431,7 +463,11 @@ test {
 
 test "debug target accepts only ordinary workspace-relative executables" {
     const expect = std.testing.expect;
-    try expect(targetPath("bin/test app.exe"));
+    try expect(targetPath(.llvm, "bin/test app.exe"));
+    try expect(targetPath(.python, "examples/test app.py"));
+    try expect(targetPath(.dotnet, "bin/Debug/net8.0/Demo.dll"));
     for ([_][]const u8{ "../app.exe", "C:/app.exe", "bin\\app.exe", "app.cmd", "app.exe:payload", "NUL.exe" }) |path|
-        try expect(!targetPath(path));
+        try expect(!targetPath(.llvm, path));
+    try expect(!targetPath(.python, "../outside.py"));
+    try expect(!targetPath(.dotnet, "bin/app.exe"));
 }

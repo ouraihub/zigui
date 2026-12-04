@@ -89,7 +89,8 @@ extern "kernel32" fn CreateFileW(
     ?w.HANDLE,
 ) callconv(.winapi) w.HANDLE;
 
-fn fingerprint(io: Io, file: Io.File) !Digest {
+/// Hashes at most 256 MiB from the beginning of a newly opened file.
+pub fn fingerprint(io: Io, file: Io.File) !Digest {
     var hasher = Sha256.init(.{});
     var buffer: [32 * 1024]u8 = undefined;
     var remaining: usize = 256 * 1024 * 1024;

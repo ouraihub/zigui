@@ -23,6 +23,15 @@ pub fn createModule(
         \\#include <tree_sitter/api.h>
         \\const TSLanguage *tree_sitter_ini(void);
         \\const TSLanguage *tree_sitter_zig(void);
+        \\const TSLanguage *tree_sitter_c(void);
+        \\const TSLanguage *tree_sitter_cpp(void);
+        \\const TSLanguage *tree_sitter_c_sharp(void);
+        \\const TSLanguage *tree_sitter_python(void);
+        \\const TSLanguage *tree_sitter_typescript(void);
+        \\const TSLanguage *tree_sitter_tsx(void);
+        \\const TSLanguage *tree_sitter_css(void);
+        \\const TSLanguage *tree_sitter_svelte(void);
+        \\const TSLanguage *tree_sitter_astro(void);
     );
     const c: Translator = .init(b.dependency("translate_c", .{}), .{
         .c_source_file = header,
@@ -56,6 +65,20 @@ pub fn createModule(
         .file = b.path("third_party/tree-sitter-ini/src/parser.c"),
         .flags = &.{"-std=c11"},
     });
+    native.root_module.addCSourceFile(.{
+        .file = b.path("third_party/tree-sitter-c/src/parser.c"),
+        .flags = &.{"-std=c11"},
+    });
+    for ([_][]const u8{
+        "tree-sitter-cpp/src", "tree-sitter-c-sharp/src", "tree-sitter-python/src",
+        "tree-sitter-typescript/typescript/src", "tree-sitter-typescript/tsx/src",
+        "tree-sitter-css/src", "tree-sitter-svelte/src", "tree-sitter-astro/src",
+    }) |root| native.root_module.addCSourceFiles(.{
+        .root = b.path(b.fmt("third_party/{s}", .{root})),
+        .files = &.{ "parser.c", "scanner.c" },
+        .flags = &.{"-std=c11"},
+    });
+    native.root_module.addIncludePath(b.path("third_party/tree-sitter-typescript/typescript/src"));
     native.root_module.addIncludePath(pcre_src);
     native.root_module.addIncludePath(generated.getDirectory());
     native.root_module.addCSourceFile(.{ .file = chartables, .flags = pcre_flags });

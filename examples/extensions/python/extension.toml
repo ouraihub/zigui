@@ -1,0 +1,13 @@
+id = "python"
+name = "Python"
+version = "0.1.0"
+schema_version = 1
+description = "Python highlighting and optional lint diagnostics from a local Ruff language server."
+languages = ["languages/python/config.toml"]
+
+[language_servers.ruff]
+name = "Ruff"
+languages = ["Python"]
+command = "ruff"
+args = ["server"]
+language_ids = { Python = "python" }

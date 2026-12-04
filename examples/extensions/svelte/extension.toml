@@ -1,0 +1,16 @@
+# Adapted from zed-extensions/svelte at ca6c2c6c891583a23820d9b23772e116426cc57d.
+id = "svelte"
+name = "Svelte"
+description = "Svelte syntax highlighting and an optional local language server."
+version = "0.2.11"
+schema_version = 1
+authors = ["Zed Industries"]
+repository = "https://github.com/zed-extensions/svelte"
+languages = ["languages/svelte/config.toml"]
+
+[language_servers.svelte-language-server]
+name = "Svelte Language Server"
+languages = ["Svelte"]
+language_ids = { Svelte = "svelte" }
+command = "svelteserver"
+args = ["--stdio"]

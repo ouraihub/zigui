@@ -6,7 +6,7 @@ const spans = @import("spans.zig");
 const Budget = @import("budget.zig").Budget;
 const Allocator = std.mem.Allocator;
 
-pub const Grammar = enum { ini, zig };
+pub const Grammar = enum { ini, zig, c, cpp, csharp, python, typescript, tsx, css, svelte, astro };
 pub const search = @import("search.zig");
 pub const Span = spans.Span;
 pub const Error = predicates.CompileError || predicates.MatchError || error{
@@ -42,6 +42,15 @@ pub const Query = struct {
         const language = switch (grammar) {
             .ini => c.tree_sitter_ini() orelse return error.IncompatibleGrammar,
             .zig => c.tree_sitter_zig() orelse return error.IncompatibleGrammar,
+            .c => c.tree_sitter_c() orelse return error.IncompatibleGrammar,
+            .cpp => c.tree_sitter_cpp() orelse return error.IncompatibleGrammar,
+            .csharp => c.tree_sitter_c_sharp() orelse return error.IncompatibleGrammar,
+            .python => c.tree_sitter_python() orelse return error.IncompatibleGrammar,
+            .typescript => c.tree_sitter_typescript() orelse return error.IncompatibleGrammar,
+            .tsx => c.tree_sitter_tsx() orelse return error.IncompatibleGrammar,
+            .css => c.tree_sitter_css() orelse return error.IncompatibleGrammar,
+            .svelte => c.tree_sitter_svelte() orelse return error.IncompatibleGrammar,
+            .astro => c.tree_sitter_astro() orelse return error.IncompatibleGrammar,
         };
         var kind: c.TSQueryError = c.TSQueryErrorNone;
         var offset: u32 = 0;

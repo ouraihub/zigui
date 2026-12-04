@@ -381,6 +381,7 @@ fn parent(scope: []const u8) ?[]const u8 {
 // Dark/Light pairs from Rust Autocode's theme family for the Zig preview captures.
 // Plain variables use editor text.
 const defaults = std.StaticStringMap([2]u24).initComptime(.{
+    .{ "attribute", .{ 0xf472b6, 0xbe185d } },
     .{ "boolean", .{ 0xfacc15, 0xa16207 } },
     .{ "comment", .{ 0x92929a, 0x6b7280 } },
     .{ "constant", .{ 0xfacc15, 0xa16207 } },
@@ -393,5 +394,9 @@ const defaults = std.StaticStringMap([2]u24).initComptime(.{
     .{ "punctuation", .{ 0xa1a1aa, 0x52525b } },
     .{ "string", .{ 0x34d399, 0x15803d } },
     .{ "string.escape", .{ 0x22d3ee, 0x0e7490 } },
+    .{ "tag", .{ 0x60a5fa, 0x2563eb } },
+    .{ "tag.component", .{ 0xc084fc, 0x7e22ce } },
+    .{ "tag.delimiter", .{ 0xa1a1aa, 0x52525b } },
+    .{ "tag.punctuation", .{ 0xa1a1aa, 0x52525b } },
     .{ "type", .{ 0xc084fc, 0x7e22ce } },
 });

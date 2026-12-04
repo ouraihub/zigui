@@ -1,115 +1,18 @@
 //! DAP session worker. Host owns consent and lifecycle; this module owns protocol state.
 const std = @import("std");
-const base = @import("zigui_base");
 const proc = @import("zigui_proc");
 const View = @import("autocode_shell").Debugger;
 const launch = @import("../../lsp/launch.zig");
-const uri = @import("../../lsp/uri.zig");
-const files = @import("autocode_project").editor_file;
 const wire = @import("debugger_protocol.zig");
 const trace = @import("debugger_log.zig");
 const tcp = @import("debugger_tcp.zig");
 const Io = std.Io;
-const Dir = Io.Dir;
 const w = std.os.windows;
-const Runtime = @import("../../lsp/controller.zig").Runtime;
-const E = @import("autocode_settings_contract").editor;
-const adapter_option = "--no-lldbinit";
 const operation_ms: u64 = 15_000;
 const disconnect_ms: u64 = 600;
-const Adapter = @import("autocode_shell").Debugger.Adapter;
-
-pub const Plan = struct {
-    adapter: launch.Candidate,
-    adapter_profile: Adapter,
-    target: launch.Candidate,
-    source: []const u8,
-    details: []const u8,
-    env: std.process.Environ.Map,
-    granularity: E.debugger.SteppingGranularity,
-    port: ?u16,
-};
-
-pub const Preparation = struct {
-    arena: std.heap.ArenaAllocator = undefined,
-    gpa: std.mem.Allocator,
-    io: Io,
-    waker: base.Waker,
-    inode: Io.File.INode,
-    root: []const u8,
-    source: []const u8,
-    target: []const u8,
-    line: u31,
-    granularity: E.debugger.SteppingGranularity,
-    adapter: Adapter = .llvm,
-    tcp_timeout: ?u32,
-    thread: std.Thread = undefined,
-    done: std.atomic.Value(bool) = .init(false),
-    result: anyerror!Plan = error.InvalidInput,
-
-    pub fn run(self: *Preparation, runtime: Runtime) void {
-        self.result = self.prepare(runtime);
-        self.done.store(true, .release);
-        self.waker.wake();
-    }
-
-    fn pinRoot(self: *const Preparation) !Dir {
-        const dir = try Dir.openDirAbsolute(self.io, self.root, .{ .follow_symlinks = false });
-        errdefer dir.close(self.io);
-        var buffer: [Dir.max_path_bytes]u8 = undefined;
-        const info = try dir.stat(self.io);
-        if (info.kind != .directory or info.inode != self.inode or !std.mem.eql(u8, self.root, buffer[0..try dir.realPath(self.io, &buffer)]))
-            return error.WorkspaceChanged;
-        return dir;
-    }
-
-    fn prepare(self: *Preparation, runtime: Runtime) !Plan {
-        const a = self.arena.allocator();
-        const dir = try self.pinRoot();
-        defer dir.close(self.io);
-        const root = uri.localPath(self.root) orelse return error.InvalidInput;
-        const src = try files.read(a, self.io, root, self.source);
-        defer a.free(src.bytes);
-        if (self.line > 1 + std.mem.count(u8, src.bytes, "\n")) return error.InvalidInput;
-        const source = try localJoin(a, root, self.source);
-        const target_path = try localJoin(a, self.root, self.target);
-        const adapter_name = if (self.adapter == .llvm) "lldb-dap" else "codelldb";
-        const adapter = launch.resolve(a, self.io, runtime.env, runtime.config, runtime.exe, adapter_name) catch |err| {
-            if (self.adapter == .codelldb and err == error.FileNotFound) return error.CodeLldbNotFound;
-            return err;
-        };
-        const target = try launch.resolve(a, self.io, runtime.env, runtime.config, runtime.exe, target_path);
-        if (!uri.within(self.root, target.path) or !w.eqlIgnoreCaseWtf8(target.path, target_path) or
-            uri.within(self.root, adapter.path) or !std.unicode.utf8ValidateSlice(adapter.path) or
-            !std.unicode.utf8ValidateSlice(target.path)) return error.InvalidInput;
-        var env = std.process.Environ.Map.init(a);
-        for ([_][]const u8{ "SystemRoot", "WINDIR", "TEMP", "TMP" }) |name| {
-            if (runtime.env.get(name)) |value| try env.put(name, value);
-        }
-        // Older Windows LLDB releases open a console even for internalConsole.
-        // Keep it from stealing focus while the adapter owns the debuggee.
-        try env.put("LLDB_LAUNCH_INFERIORS_WITHOUT_CONSOLE", "true");
-        const port = if (self.adapter == .llvm and self.tcp_timeout != null) blk: {
-            const network = try tcp.Runtime.init();
-            defer network.deinit();
-            break :blk try tcp.choosePort();
-        } else null;
-        var address_buffer: [40]u8 = undefined;
-        const address = if (port) |number| try tcp.address(&address_buffer, number) else null;
-        const args = if (address) |value| try a.print("{s} --connection {s}", .{ adapter_option, value }) else if (self.adapter == .llvm) adapter_option else "(none; CodeLLDB stdio)";
-        const details = try a.print("Adapter: {s}\nArguments: {s}\nSHA-256: {s}\n\nTarget: {s}\nSHA-256: {s}\n\nWorking directory: {s}\nBreakpoint: {s}:{d}", .{
-            adapter.path,                              args, std.fmt.bytesToHex(adapter.sha256, .lower), target.path,
-            std.fmt.bytesToHex(target.sha256, .lower), root, source,                                     self.line,
-        });
-        return .{ .adapter = adapter, .adapter_profile = self.adapter, .target = target, .source = source, .details = details, .env = env, .granularity = self.granularity, .port = port };
-    }
-};
-
-fn localJoin(a: std.mem.Allocator, root: []const u8, relative: []const u8) ![]const u8 {
-    const path = try Dir.path.join(a, &.{ root, relative });
-    std.mem.replaceScalar(u8, path, '/', '\\');
-    return path;
-}
+const preparation = @import("debugger_launch.zig");
+const Preparation = preparation.Preparation;
+const Plan = preparation.Plan;
 
 const Transport = struct {
     reader: *Io.Reader,
@@ -197,17 +100,11 @@ pub const Session = struct {
         self.mutex.lockUncancelable(p.io);
         defer self.mutex.unlock(p.io);
         if (self.canceled or self.stopping) return error.Canceled;
-        var address_buffer: [40]u8 = undefined;
-        const argv: []const []const u8 = if (self.plan.adapter_profile == .llvm and self.plan.port != null)
-            &.{ self.plan.adapter.path, adapter_option, "--connection", try tcp.address(&address_buffer, self.plan.port.?) }
-        else if (self.plan.adapter_profile == .llvm)
-            &.{ self.plan.adapter.path, adapter_option }
-        else
-            &.{ self.plan.adapter.path };
+        const argv = self.plan.argv;
         return proc.Child.spawn(p.gpa, .{
             .argv = argv,
             .env = &self.plan.env,
-            .cwd = Dir.path.dirname(self.plan.adapter.path) orelse return error.InvalidInput,
+            .cwd = std.Io.Dir.path.dirname(self.plan.adapter.path) orelse return error.InvalidInput,
         });
     }
 
@@ -216,8 +113,10 @@ pub const Session = struct {
         self.publish(.starting, null, if (p.tcp_timeout) |timeout| operation_ms + timeout else operation_ms);
         const root_pin = try p.pinRoot();
         defer root_pin.close(p.io);
-        var target_pin: ?Io.File = try launch.verified(p.gpa, p.io, self.plan.target.path, self.plan.target.sha256);
-        defer if (target_pin) |pin| pin.close(p.io);
+        var target_pin: ?preparation.TargetPin = try p.pinTarget(self.plan);
+        defer if (target_pin) |*pin| pin.close(p);
+        const runtime_pin = if (self.plan.runtime_exe) |host| try launch.verified(p.gpa, p.io, host.path, host.sha256) else null;
+        defer if (runtime_pin) |pin| pin.close(p.io);
         var child = try self.spawn();
         defer child.deinit();
         self.mutex.lockUncancelable(p.io);
@@ -268,13 +167,13 @@ pub const Session = struct {
         return self.stopping or self.canceled;
     }
 
-    fn driveProtocol(self: *Session, transport: Transport, target_pin: *?Io.File) !View.Status {
+    fn driveProtocol(self: *Session, transport: Transport, target_pin: *?preparation.TargetPin) !View.Status {
         const p = self.p;
         const scratch = try p.gpa.alloc(u8, wire.max_body);
         defer p.gpa.free(scratch);
         var frames = proc.StdioReader.init(transport.reader, scratch);
-        try wire.initialize(p.gpa, transport.writer, p.io, &self.log, if (self.plan.adapter_profile == .llvm) "lldb-dap" else "codelldb");
-        var startup: wire.Startup = .{};
+        try wire.initialize(p.gpa, transport.writer, p.io, &self.log, self.plan.adapter_profile.id());
+        var startup: wire.Startup = .{ .allow_pending_breakpoint = self.plan.adapter_profile == .dotnet };
         var next: u32 = wire.first_resume;
         var pending: ?wire.PendingResume = null;
         var pause: ?wire.PendingPause = null;
@@ -361,17 +260,7 @@ pub const Session = struct {
                     const canceled_launch = self.canceled or self.stopping;
                     self.mutex.unlock(p.io);
                     if (canceled_launch) continue;
-                    try wire.send(p.gpa, transport.writer, 2, "launch", .{
-                        .program = uri.localPath(self.plan.target.path).?,
-                        .cwd = uri.localPath(p.root).?,
-                        .console = "internalConsole",
-                        .stopOnEntry = false,
-                        .disableASLR = false,
-                        .disableSTDIO = false,
-                        .shellExpandArguments = false,
-                        .detachOnError = false,
-                        .initCommands = .{"settings set target.load-script-from-symbol-file false"},
-                    }, p.io, &self.log);
+                    try preparation.sendLaunch(&self.plan, p.gpa, transport.writer, p.io, &self.log);
                 },
                 .breakpoint => try wire.send(p.gpa, transport.writer, 3, "setBreakpoints", .{ .source = .{ .path = self.plan.source }, .breakpoints = .{.{ .line = p.line }} }, p.io, &self.log),
                 .configure => try wire.send(p.gpa, transport.writer, 4, "configurationDone", struct {}{}, p.io, &self.log),
@@ -388,8 +277,8 @@ pub const Session = struct {
                 pause = null;
                 awaiting_stop = paused == null;
             };
-            if (message == .response and message.response.id == 2) {
-                if (target_pin.*) |pin| pin.close(p.io);
+            if (startup.launch_ok and startup.configuration_ok) {
+                if (target_pin.*) |*pin| pin.close(p);
                 target_pin.* = null;
             }
             if (message == .ended) {

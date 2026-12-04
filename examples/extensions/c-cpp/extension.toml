@@ -1,0 +1,12 @@
+id = "c-cpp"
+name = "C / C++"
+version = "0.1.0"
+schema_version = 1
+description = "C and C++ highlighting, local clangd, and native debugging with LLDB DAP or CodeLLDB."
+languages = ["languages/c/config.toml", "languages/cpp/config.toml"]
+
+[language_servers.clangd]
+name = "clangd"
+languages = ["C", "C++"]
+command = "clangd"
+language_ids = { C = "c", "C++" = "cpp" }

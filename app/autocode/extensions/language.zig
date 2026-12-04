@@ -33,7 +33,7 @@ pub fn parse(arena: Allocator, bytes: []const u8) Error!Definition {
         if (value != .string or value.string.len == 0 or value.string.len > 64 or
             !std.ascii.isAlphanumeric(value.string[0])) return error.InvalidLanguage;
         for (value.string) |ch| {
-            if (!std.ascii.isAlphanumeric(ch) and ch != '.' and ch != '_' and ch != '-')
+            if (!std.ascii.isAlphanumeric(ch) and ch != '.' and ch != '_' and ch != '-' and ch != '+')
                 return error.InvalidLanguage;
         }
         for (result[0..i]) |prior| {

@@ -1,0 +1,3 @@
+name = "Svelte"
+grammar = "svelte"
+path_suffixes = ["svelte"]

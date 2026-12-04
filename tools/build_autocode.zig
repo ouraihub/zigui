@@ -379,6 +379,12 @@ pub fn addWorkbench(
         .install_subdir = "catalog/platformio",
         .include_extensions = &.{ ".toml", ".scm", "LICENSE" },
     });
+    for ([_][]const u8{ "c-cpp", "csharp", "python", "typescript", "css", "svelte", "tailwindcss", "astro" }) |id| b.installDirectory(.{
+        .source_dir = b.path(b.fmt("examples/extensions/{s}", .{id})),
+        .install_dir = .prefix,
+        .install_subdir = b.fmt("catalog/{s}", .{id}),
+        .include_extensions = &.{ ".toml", ".scm", "LICENSE" },
+    });
     b.installFile("examples/extensions/keil-task-in-autocode/extension.toml", "catalog/keil-task-in-autocode/extension.toml");
     b.installDirectory(.{
         .source_dir = b.path("examples/extensions/catppuccin-icons"),
