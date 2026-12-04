@@ -6,6 +6,8 @@ pub const Adapter = enum {
     codelldb,
     python,
     dotnet,
+    delve,
+    node,
 
     pub const Set = std.EnumSet(Adapter);
     pub const Request = enum { launch, attach };
@@ -72,5 +74,12 @@ const registry = std.EnumArray(Adapter, Profile).init(.{
     .python = .{ .label = "Python (debugpy)", .command = "python", .id = "debugpy", .attach = true },
     .dotnet = .{
         .label = "C# (NetCoreDbg)", .command = "netcoredbg", .id = "coreclr", .attach = true,
+    },
+    .delve = .{
+        .label = "Go (Delve)", .command = "dlv", .id = "go", .alias = "Delve",
+        .native = true, .attach = true,
+    },
+    .node = .{
+        .label = "JavaScript (Node.js)", .command = "node", .id = "pwa-node", .attach = true,
     },
 });

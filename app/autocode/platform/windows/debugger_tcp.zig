@@ -1,4 +1,4 @@
-//! Optional LLDB DAP transport. No remote address or workspace command is accepted.
+//! Local TCP transport for DAP and Inspector endpoint identity checks.
 //! Verify the established server endpoint belongs to the approved child before sending DAP.
 const std = @import("std");
 const Io = std.Io;
@@ -67,13 +67,12 @@ pub fn choosePort() !u16 {
 
 const Peer = enum { ready, absent, different };
 
-fn peer(gpa: std.mem.Allocator, own_port: u16, server_port: u16, pid: u32) !Peer {
+fn owner(gpa: std.mem.Allocator, kind: i32, own_port: u16, server_port: u16, pid: u32) !Peer {
     var size: u32 = 0;
-    // TCP_TABLE_OWNER_PID_CONNECTIONS. Bound allocations even on a busy system.
-    if (GetExtendedTcpTable(null, &size, 0, ws.AF.INET, 4, 0) != 122 or size > 4 * 1024 * 1024) return error.TcpUnavailable;
+    if (GetExtendedTcpTable(null, &size, 0, ws.AF.INET, kind, 0) != 122 or size > 4 * 1024 * 1024) return error.TcpUnavailable;
     const buf = try gpa.alignedAlloc(u8, .of(Row), size);
     defer gpa.free(buf);
-    switch (GetExtendedTcpTable(buf.ptr, &size, 0, ws.AF.INET, 4, 0)) {
+    switch (GetExtendedTcpTable(buf.ptr, &size, 0, ws.AF.INET, kind, 0)) {
         0 => {},
         122 => return .absent,
         else => return error.TcpUnavailable,
@@ -83,11 +82,18 @@ fn peer(gpa: std.mem.Allocator, own_port: u16, server_port: u16, pid: u32) !Peer
     if (count > (size - 4) / @sizeOf(Row)) return error.TcpUnavailable;
     const rows: [*]const Row = @ptrCast(@alignCast(buf[4..].ptr));
     for (rows[0..count]) |row| {
-        if (row.state == 5 and row.local == loopback and row.remote == loopback and
-            @as(u16, @truncate(row.local_port)) == server_port and @as(u16, @truncate(row.remote_port)) == own_port)
+        if (row.local != loopback or @as(u16, @truncate(row.local_port)) != server_port) continue;
+        if (if (kind == 3) row.state == 2 else row.state == 5 and row.remote == loopback and
+            @as(u16, @truncate(row.remote_port)) == own_port)
             return if (row.pid == pid) .ready else .different;
     }
     return .absent;
+}
+
+/// Check the Inspector port against the selected PID without speaking to the endpoint.
+pub fn checkListener(gpa: std.mem.Allocator, port: u16, pid: u32) !void {
+    if (try owner(gpa, 3, 0, std.mem.nativeToBig(u16, port), pid) != .ready)
+        return error.AttachFailed;
 }
 
 /// All calls run on the session worker. The caller's child handle pins the PID.
@@ -129,7 +135,7 @@ fn attempt(gpa: std.mem.Allocator, io: Io, port: u16, pid: u32, deadline: u64, c
     }
     const own_port = (try local(s)).port;
     while (!canceled(ctx)) {
-        switch (try peer(gpa, own_port, addr.port, pid)) {
+        switch (try owner(gpa, 4, own_port, addr.port, pid)) {
             .different => return error.TcpWrongProcess,
             .ready => {
                 nonblocking = 0;

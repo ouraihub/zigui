@@ -95,6 +95,8 @@ test "debugger panel requires an adapter before attaching and hides private argu
     try tester.expectText("LLDB DAP");
     try tester.expectText("CodeLLDB");
     try tester.expectText("Python (debugpy)");
+    try tester.expectText("Go (Delve)");
+    try tester.expectText("JavaScript (Node.js)");
     try tester.click("C# (NetCoreDbg)");
     tester.frame(view);
     try tester.expectText("NetCoreDbg executable path (optional)");

@@ -6,7 +6,11 @@ const launcher_ui = @import("debugger_launcher.zig");
 
 pub const State = struct {
     open: bool = false,
-    request: ?enum { prepare, pause, continue_target, next, step_in, step_out, stop, docs, rerun, pick_target, pick_runtime, pick_cwd, launcher_choice, edit_scenarios, edit_tasks, refresh_processes } = null,
+    request: ?enum {
+        prepare, pause, continue_target, next, step_in, step_out, stop, docs, rerun,
+        pick_target, pick_runtime, pick_cwd, pick_node_adapter, launcher_choice,
+        edit_scenarios, edit_tasks, refresh_processes,
+    } = null,
     status: Status = .idle,
     target: ?ui.EditBuffer = null,
     line: ?ui.EditBuffer = null,
@@ -14,6 +18,10 @@ pub const State = struct {
     stop_on_entry: bool = false,
     python_executable: ?ui.EditBuffer = null,
     netcoredbg_executable: ?ui.EditBuffer = null,
+    delve_executable: ?ui.EditBuffer = null,
+    node_executable: ?ui.EditBuffer = null,
+    node_adapter_script: ?ui.EditBuffer = null,
+    inspector_port: ?ui.EditBuffer = null,
     /// Host-owned text from the current workspace/launch plan; cleared before release.
     source: ?[]const u8 = null,
     eligible: bool = false,
@@ -159,6 +167,8 @@ pub const State = struct {
         return switch (adapter) {
             .python => &self.python_executable,
             .dotnet => &self.netcoredbg_executable,
+            .delve => &self.delve_executable,
+            .node => &self.node_executable,
             else => null,
         };
     }
@@ -169,10 +179,13 @@ pub const State = struct {
         return if (slot.*) |*field| @import("std").mem.trim(u8, field.text(), " \t") else "";
     }
 
-    /// Source eligible for the optional breakpoint in the selected managed attach profile.
+    /// Source eligible for an optional breakpoint with the selected attach profile.
     pub fn attachSource(self: *const State) ?[]const u8 {
         const adapter = self.launcher.attach_adapter orelse return null;
-        return if (!adapter.native() and self.launch_adapters.contains(adapter)) self.source else null;
+        return if (adapter != .llvm and adapter != .codelldb and self.launch_adapters.contains(adapter))
+            self.source
+        else
+            null;
     }
 
     /// Resolve the runtime picker against the active dialog tab.
@@ -185,12 +198,31 @@ pub const State = struct {
         };
     }
 
+    /// Explicit js-debug entry point, supplied by the user rather than the workspace.
+    pub fn nodeAdapterScript(self: *const State) []const u8 {
+        return if (self.node_adapter_script) |*field| @import("std").mem.trim(u8, field.text(), " \t") else "";
+    }
+
+    /// IPv4 loopback Inspector port for the selected local Node process.
+    pub fn inspectorPort(self: *const State) !u16 {
+        const std = @import("std");
+        const raw = if (self.inspector_port) |*field| field.text() else "";
+        if (raw.len == 0) return 9229;
+        for (raw) |ch| if (!std.ascii.isDigit(ch)) return error.InvalidInput;
+        const port = std.fmt.parseInt(u16, raw, 10) catch return error.InvalidInput;
+        return if (port != 0) port else error.InvalidInput;
+    }
+
     pub fn deinit(self: *State) void {
         if (self.target) |*buffer| buffer.deinit();
         if (self.line) |*buffer| buffer.deinit();
         if (self.cwd) |*buffer| buffer.deinit();
         if (self.python_executable) |*buffer| buffer.deinit();
         if (self.netcoredbg_executable) |*buffer| buffer.deinit();
+        if (self.delve_executable) |*buffer| buffer.deinit();
+        if (self.node_executable) |*buffer| buffer.deinit();
+        if (self.node_adapter_script) |*buffer| buffer.deinit();
+        if (self.inspector_port) |*buffer| buffer.deinit();
         if (self.launcher.query) |*buffer| buffer.deinit();
         self.* = .{};
     }
@@ -417,32 +449,8 @@ pub const State = struct {
                 }
             }
         }
-        const launcher_size: ui.Size = .{ .w = 550, .h = if (self.launcher.mode == .launch or self.launcher.mode == .attach) 480 else 270 };
-        if (ui.commandDialog(c, "debugger-setup-dialog", &self.setup, launcher_size)) |form| {
-            defer form.end();
-            form.setName(tr(l, "Debug launcher", "调试启动器"));
-            launcher_ui.tabs(&self.launcher, c, l);
-            if (self.launcher.mode == .launch) {
-                const fields = ui.div(c).wFull().h(0).grow(1).gap(c.theme.controls.inset).scrollY();
-                launcher_ui.drawFields(self, c, l, if (self.launcher.notice) |notice| notice.label(l) else if (!self.eligible) self.status.label(l) else null);
-                fields.end();
-                ui.divider(c);
-                const footer = ui.div(c).row().wFull().scrollX();
-                if (ui.button(c, tr(l, "Edit in debug.json", "在 debug.json 中编辑"), .{ .key = "edit", .disabled = !self.launcher.allowed }).clicked) self.request = .edit_scenarios;
-                ui.spacer(c);
-                if (ui.button(c, tr(l, "Start", "启动调试"), .{ .key = "prepare", .disabled = !self.eligible }).clicked) {
-                    self.lower = .console;
-                    self.expanded = false;
-                    self.request = .prepare;
-                    form.dismiss();
-                }
-                footer.end();
-            } else {
-                if (self.launcher.notice) |notice| muted(c, notice.label(l));
-                launcher_ui.draw(self, c, l);
-            }
-            if (self.setup and c.focus == 0) c.setFocus(c.preferredFocusWithin(form.panel.id()) orelse 0);
-        }
+        const notice = if (self.launcher.notice) |status| status.label(l) else null;
+        launcher_ui.dialog(self, c, l, notice, self.status.label(l));
     }
 
     fn busy(self: *const State) bool {

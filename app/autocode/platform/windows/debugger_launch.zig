@@ -31,6 +31,8 @@ pub const Plan = struct {
     env: std.process.Environ.Map,
     granularity: E.debugger.SteppingGranularity,
     port: ?u16,
+    adapter_script: ?launch.Candidate = null,
+    inspector_port: ?u16 = null,
 };
 
 pub const Preparation = struct {
@@ -43,6 +45,8 @@ pub const Preparation = struct {
     source: []const u8,
     target: []const u8,
     executable: []const u8 = "",
+    adapter_script: []const u8 = "",
+    inspector_port: ?u16 = null,
     attach: ?processes.Selection = null,
     cwd: []const u8 = "",
     args: []const []const u8 = &.{},
@@ -129,8 +133,18 @@ pub const Preparation = struct {
         }
         // Older Windows LLDB releases open a console even for internalConsole.
         // Keep it from stealing focus while the adapter owns the debuggee.
-        if (self.adapter.native()) try env.put("LLDB_LAUNCH_INFERIORS_WITHOUT_CONSOLE", "true");
-        const port = if (self.adapter == .llvm and self.tcp_timeout != null) blk: {
+        if (self.adapter == .llvm or self.adapter == .codelldb)
+            try env.put("LLDB_LAUNCH_INFERIORS_WITHOUT_CONSOLE", "true");
+        const adapter_script = if (self.adapter == .node) blk: {
+            if (!paths.absolute(self.adapter_script) or
+                !std.ascii.eqlIgnoreCase(Dir.path.basename(self.adapter_script), "dapDebugServer.js"))
+                return error.AdapterNotFound;
+            if (uri.within(self.root, self.adapter_script)) return error.InvalidInput;
+            const script = try self.inspectTarget(a, self.adapter_script);
+            if (uri.within(self.root, script.path)) return error.InvalidInput;
+            break :blk script;
+        } else null;
+        const port = if (self.tcp_timeout != null) blk: {
             const network = try tcp.Runtime.init();
             defer network.deinit();
             break :blk try tcp.choosePort();
@@ -143,8 +157,29 @@ pub const Preparation = struct {
             .codelldb => try a.dupe([]const u8, &.{adapter.path}),
             .python => try a.dupe([]const u8, &.{ adapter.path, "-I", "-m", "debugpy.adapter" }),
             .dotnet => try a.dupe([]const u8, &.{ adapter.path, "--interpreter=vscode" }),
+            .delve => try a.dupe([]const u8, &.{ adapter.path, "dap", "--listen", try std.fmt.allocPrint(a, "127.0.0.1:{d}", .{port.?}) }),
+            .node => try a.dupe([]const u8, &.{ adapter.path, uri.localPath(adapter_script.?.path).?, try std.fmt.allocPrint(a, "{d}", .{port.?}), "127.0.0.1" }),
         };
-        return .{ .adapter = adapter, .adapter_profile = self.adapter, .target = target, .runtime_exe = runtime_exe, .argv = argv, .root = root, .cwd = cwd, .cwd_identity = cwd_identity, .args = self.args, .stop_on_entry = self.stop_on_entry, .source = source, .env = env, .granularity = self.granularity, .port = port };
+        return .{
+            .adapter = adapter, .adapter_profile = self.adapter, .target = target,
+            .runtime_exe = runtime_exe, .argv = argv, .root = root, .cwd = cwd,
+            .cwd_identity = cwd_identity, .args = self.args, .stop_on_entry = self.stop_on_entry,
+            .source = source, .env = env, .granularity = self.granularity, .port = port,
+            .adapter_script = adapter_script, .inspector_port = self.inspector_port,
+        };
+    }
+
+    /// Keep the selected js-debug entry unchanged until the adapter session has ended.
+    pub fn pinAdapterScript(self: *const Preparation, plan: Plan) !?paths.Pin {
+        const script = plan.adapter_script orelse return null;
+        var pin = try paths.Pin.init(self.gpa, script.path, false, null);
+        errdefer pin.deinit(self.gpa);
+        const actual = try paths.canonical(self.gpa, pin.handle());
+        defer self.gpa.free(actual);
+        const digest = try launch.fingerprint(self.io, paths.asFile(pin.handle()));
+        if (!std.mem.eql(u8, actual, script.path) or !std.mem.eql(u8, &digest, &script.sha256))
+            return error.ExecutableChanged;
+        return pin;
     }
 
     fn inspectTarget(self: *Preparation, a: std.mem.Allocator, path: []const u8) !launch.Candidate {
@@ -232,6 +267,15 @@ pub fn sendLaunch(plan: *const Plan, a: std.mem.Allocator, writer: *Io.Writer, i
                 .justMyCode = true,
             }, io, log);
         },
+        .delve => try wire.send(a, writer, 2, "launch", .{
+            .program = program, .cwd = plan.cwd, .args = args, .mode = "exec",
+            .stopOnEntry = plan.stop_on_entry,
+        }, io, log),
+        .node => try wire.send(a, writer, 2, "launch", .{
+            .type = "pwa-node", .request = "launch", .program = program, .cwd = plan.cwd, .args = args,
+            .runtimeExecutable = uri.localPath(plan.adapter.path).?, .console = "internalConsole",
+            .stopOnEntry = plan.stop_on_entry, .autoAttachChildProcesses = false, .sourceMaps = false,
+        }, io, log),
     }
 }
 
@@ -248,6 +292,19 @@ pub fn sendAttach(plan: *const Plan, pid: u32, a: std.mem.Allocator, writer: *Io
             .processId = pid, .subProcess = false, .justMyCode = true,
         }, io, log),
         .dotnet => try wire.send(a, writer, 2, "attach", .{ .processId = pid }, io, log),
+        .delve => try wire.send(a, writer, 2, "attach", .{
+            .mode = "local", .processId = pid, .stopOnEntry = false,
+        }, io, log),
+        .node => {
+            const port = plan.inspector_port orelse return error.InvalidInput;
+            try tcp.checkListener(a, port, pid);
+            try wire.send(a, writer, 2, "attach", .{
+                .type = "pwa-node", .request = "attach", .address = "127.0.0.1", .port = port,
+                .runtimeExecutable = uri.localPath(plan.adapter.path).?,
+                .cwd = plan.cwd, .autoAttachChildProcesses = false, .attachExistingChildren = false,
+                .sourceMaps = false, .restart = false,
+            }, io, log);
+        },
     }
 }
 

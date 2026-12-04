@@ -13,15 +13,22 @@ pub const Entry = struct {
     query: ?syntax.Query = null,
 };
 
+// File recognition for debugger profiles that do not yet ship a syntax query.
+const debugger_languages: []const Entry = &.{
+    .{ .definition = .{ .name = "Go", .grammar = .go, .suffixes = &.{"go"} } },
+    .{ .definition = .{
+        .name = "JavaScript", .grammar = .javascript, .suffixes = &.{ "js", "mjs", "cjs" },
+    } },
+};
+
 /// Borrows metadata from the config arena and owns the native queries.
 pub const Registry = struct {
     entries: []const Entry = &.{},
 
     /// Package definitions must live as long as the returned registry.
     pub fn collect(arena: Allocator, gpa: Allocator, packs: []const extensions.Package) Error!Registry {
-        var count: usize = 0;
+        var count = debugger_languages.len;
         for (packs) |pack| count += pack.languages.len;
-        if (count == 0) return .{};
 
         const entries = try arena.alloc(Entry, count);
         var used: usize = 0;
@@ -37,7 +44,12 @@ pub const Registry = struct {
             };
             used += 1;
         };
-        return .{ .entries = entries };
+        for (debugger_languages) |entry| {
+            if (names.contains(entry.definition.name)) continue;
+            entries[used] = entry;
+            used += 1;
+        }
+        return .{ .entries = entries[0..used] };
     }
 
     /// Closes queries before the owning config releases its arena.

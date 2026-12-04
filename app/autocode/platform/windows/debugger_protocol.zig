@@ -1,4 +1,4 @@
-//! The built-in LLDB profile speaks DAP, never accepting adapter commands or reverse requests.
+//! DAP framing and single-session state. The Node profile handles its root handshake separately.
 const std = @import("std");
 const proc = @import("zigui_proc");
 const Trace = @import("debugger_log.zig").Trace;
@@ -20,7 +20,7 @@ pub fn send(gpa: std.mem.Allocator, out: *std.Io.Writer, seq: u32, command: []co
     if (log) |trace| trace.sent(io, command, seq, body.len);
 }
 
-pub fn initialize(gpa: std.mem.Allocator, out: *std.Io.Writer, io: std.Io, log: ?*Trace, adapter_id: []const u8) !void {
+pub fn initialize(gpa: std.mem.Allocator, out: *std.Io.Writer, io: std.Io, log: ?*Trace, adapter_id: []const u8, child_sessions: bool) !void {
     try send(gpa, out, 1, "initialize", .{
         .clientID = "autocode",
         .adapterID = adapter_id,
@@ -28,9 +28,20 @@ pub fn initialize(gpa: std.mem.Allocator, out: *std.Io.Writer, io: std.Io, log: 
         .columnsStartAt1 = true,
         .pathFormat = "path",
         .supportsRunInTerminalRequest = false,
-        .supportsStartDebuggingRequest = false,
+        .supportsStartDebuggingRequest = child_sessions,
         .@"$__lldb_sourceInitFile" = false,
     }, io, log);
+}
+
+/// Acknowledge the one validated js-debug child request on the root connection.
+pub fn acceptChild(gpa: std.mem.Allocator, out: *std.Io.Writer, request: u32) !void {
+    const body = try std.json.Stringify.valueAlloc(gpa, .{
+        .type = "response", .seq = first_resume, .request_seq = request,
+        .command = "startDebugging", .success = true,
+    }, .{});
+    defer gpa.free(body);
+    try proc.writeStdio(out, body);
+    try out.flush();
 }
 
 pub const Mode = enum { launch, attach };
@@ -180,7 +191,7 @@ pub const PendingThreads = struct {
         if (!message.response.ok or !std.mem.eql(u8, message.response.command, "threads")) return error.PauseFailed;
         const list = field(message.response.body, "threads");
         if (list != .array) return error.PauseFailed;
-        for (list.array.items) |item| if (positive(field(item, "id"))) |id| return id;
+        for (list.array.items) |item| if (threadId(field(item, "id"))) |id| return id;
         return error.PauseFailed;
     }
 };
@@ -200,6 +211,11 @@ fn is(value: Value, expected: []const u8) bool {
 pub fn positive(value: Value) ?u32 {
     if (value != .integer or value.integer <= 0 or value.integer > std.math.maxInt(i32)) return null;
     return @intCast(value.integer);
+}
+
+fn threadId(value: Value) ?u32 {
+    if (value == .integer and value.integer == 0) return 0;
+    return positive(value);
 }
 
 fn yes(value: Value) bool {
@@ -223,7 +239,7 @@ pub fn decode(value: Value) !Message {
         if (is(name, "stopped")) {
             const body = field(value, "body");
             return .{ .stopped = .{
-                .thread = positive(field(body, "threadId")) orelse return error.InvalidDapMessage,
+                .thread = threadId(field(body, "threadId")) orelse return error.InvalidDapMessage,
                 .breakpoint = is(field(body, "reason"), "breakpoint"),
             } };
         }
@@ -420,4 +436,20 @@ test "debugger step request omits unsupported granularity and never adds it to c
         try t.expectEqualStrings(case.expected, text(field(args, "granularity")));
         if (case.expected.len == 0) try t.expect(!args.object.contains("granularity"));
     }
+}
+
+test "debugger step supports Node thread zero without accepting zero request IDs" {
+    const t = std.testing;
+    const event = try std.json.parseFromSlice(Value, t.allocator,
+        \\{"type":"event","event":"stopped","body":{"threadId":0,"reason":"breakpoint"}}
+    , .{});
+    defer event.deinit();
+    const message = try decode(event.value);
+    try t.expectEqual(@as(u32, 0), message.stopped.thread);
+    try t.expect(message.stopped.breakpoint);
+    const reply = try std.json.parseFromSlice(Value, t.allocator,
+        \\{"type":"response","request_seq":0,"command":"continue","success":true}
+    , .{});
+    defer reply.deinit();
+    try t.expectError(error.InvalidDapMessage, decode(reply.value));
 }

@@ -15,6 +15,7 @@ const paths = @import("debugger_paths.zig");
 const catalog = @import("debugger_catalog.zig");
 const processes = @import("debugger_processes.zig");
 const adapter_policy = @import("debugger_adapter_policy.zig");
+const failureForSession = @import("debugger_status.zig").failureForSession;
 
 pub const Host = struct {
     slots: [View.max_sessions]?*Slot = @splat(null),
@@ -138,10 +139,11 @@ pub const Host = struct {
         view.launcher.notice = null;
         defer app.window.waker().wake();
         switch (request) {
-            .pick_target, .pick_runtime, .pick_cwd => {
-                paths.pick(app, switch (request) { .pick_target => .target, .pick_runtime => .runtime, else => .cwd }) catch |err| {
-                    view.launcher.notice = failureForSession(err);
-                };
+            .pick_target, .pick_runtime, .pick_cwd, .pick_node_adapter => {
+                paths.pick(app, switch (request) {
+                    .pick_target => .target, .pick_runtime => .runtime, .pick_node_adapter => .node_adapter,
+                    else => .cwd,
+                }) catch |err| { view.launcher.notice = failureForSession(err); };
                 return;
             },
             .edit_scenarios, .edit_tasks => {
@@ -339,7 +341,7 @@ pub const Host = struct {
         if (input == .attach and !adapter.supports(.attach)) return error.AttachUnsupported;
         const entered = if (view.target) |*field| std.mem.trim(u8, field.text(), " \t") else "";
         const target = if (previous) |s| s.prep.target else switch (input) {
-            .manual => if (adapter == .python and entered.len == 0) source else entered,
+            .manual => if ((adapter == .python or adapter == .node) and entered.len == 0) source else entered,
             .scenario => |scenario| scenario.program,
             else => "",
         };
@@ -381,10 +383,14 @@ pub const Host = struct {
                     else => false,
                 },
                 .granularity = app.config.editor.choice(E.debugger.SteppingGranularity, .debugger_stepping_granularity, null),
-                .tcp_timeout = if (adapter == .llvm and (if (previous) |s| s.prep.tcp_timeout != null else view.tcp)) @intFromFloat(app.config.editor.number(.debugger_timeout, null)) else null,
+                .tcp_timeout = if (adapter == .delve or adapter == .node or
+                    (adapter == .llvm and (if (previous) |s| s.prep.tcp_timeout != null else view.tcp)))
+                    @intFromFloat(app.config.editor.number(.debugger_timeout, null)) else null,
+                .inspector_port = if (input == .attach and adapter == .node) try view.inspectorPort() else null,
             },
             .title = undefined,
-            .kind = if (previous) |s| s.kind else if (input == .manual and adapter.native()) view.build else .none,
+            .kind = if (previous) |s| s.kind else if (input == .manual and
+                (adapter == .llvm or adapter == .codelldb)) view.build else .none,
             .configured = configured,
         };
         errdefer slot.prep.arena.deinit();
@@ -393,6 +399,8 @@ pub const Host = struct {
         slot.prep.source = try a.dupe(u8, source);
         slot.prep.target = try a.dupe(u8, target);
         slot.prep.executable = try a.dupe(u8, executable);
+        if (adapter == .node) slot.prep.adapter_script = try a.dupe(u8, if (previous) |s|
+            s.prep.adapter_script else view.nodeAdapterScript());
         slot.prep.cwd = try a.dupe(u8, cwd);
         const args = if (previous) |s| s.prep.args else if (input == .scenario) input.scenario.args else &.{};
         slot.prep.args = try cloneArgs(a, args);
@@ -452,28 +460,6 @@ fn currentSource(app: *const Workbench, slot: *const Slot) bool {
     const index = app.editor.find(slot.prep.source) orelse return true;
     const buffer = &app.editor.buffers.items[index];
     return !buffer.dirty and buffer.revision == buffer.value.revision;
-}
-
-pub fn failureForSession(err: anyerror) View.Status {
-    return switch (err) {
-        error.Restricted, error.RestrictedPath => .restricted,
-        error.AdapterDisabled => .disabled,
-        error.AdapterNotFound => .adapter_missing,
-        error.InvalidInput, error.InvalidExecutable => .invalid,
-        error.FileNotFound => .missing,
-        error.ExecutableChanged, error.WorkspaceChanged, error.DebugTargetChanged => .changed,
-        error.DialogFailed => .picker_failed,
-        error.InvalidTargetSelection => .invalid_target_selection,
-        error.InvalidToolSelection => .invalid_tool_selection,
-        error.InvalidDirectorySelection => .invalid_directory_selection,
-        error.AttachUnsupported, error.IncompatibleAdapter => .incompatible,
-        error.AttachFailed => .attach_failed,
-        error.AttachDetachFailed => .detach_failed,
-        error.UnverifiedBreakpoint => .unverified,
-        error.TcpTimeout => .tcp_timed_out,
-        error.TcpUnavailable, error.TcpWrongProcess => .incompatible,
-        else => .failed,
-    };
 }
 
 extern "kernel32" fn GetTickCount64() callconv(.winapi) u64;

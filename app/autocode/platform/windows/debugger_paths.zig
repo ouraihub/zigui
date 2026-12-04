@@ -7,12 +7,14 @@ const uri = @import("../../lsp/uri.zig");
 const paths = @import("embedded_build_files.zig");
 const files = @import("autocode_project").editor_file;
 
-pub fn pick(app: *App, field: enum { target, runtime, cwd }) !void {
+pub fn pick(app: *App, field: enum { target, runtime, cwd, node_adapter }) !void {
     const view = &app.shell.debugger;
-    const adapter = if (field == .runtime) view.runtimePickerAdapter() orelse return else blk: {
+    const tool = field == .runtime or field == .node_adapter;
+    const adapter = if (tool) view.runtimePickerAdapter() orelse return else blk: {
         if (!view.setup or !view.eligible or view.launcher.mode != .launch) return;
         break :blk view.adapter;
     };
+    if (field == .node_adapter and adapter != .node) return;
     const root = try app.allocator.dupe(u8, trust.executionRoot(app) orelse return);
     defer app.allocator.free(root);
     const inode = app.workspace_trust.inode;
@@ -20,16 +22,22 @@ pub fn pick(app: *App, field: enum { target, runtime, cwd }) !void {
     const title = switch (field) {
         .target => if (zh) "选择调试目标" else "Select debug target",
         .cwd => if (zh) "选择工作目录" else "Select working directory",
+        .node_adapter => if (zh) "选择 js-debug 入口脚本" else "Select js-debug entry script",
         .runtime => switch (adapter) {
             .python => if (zh) "选择 Python 解释器" else "Select Python interpreter",
             .dotnet => if (zh) "选择 NetCoreDbg" else "Select NetCoreDbg",
+            .delve => if (zh) "选择 Delve" else "Select Delve",
+            .node => if (zh) "选择 Node.js" else "Select Node.js",
             else => return,
         },
     };
     const folder = uri.localPath(root) orelse return error.InvalidTargetSelection;
-    const pattern: [:0]const u16 = switch (if (field == .target) adapter else .llvm) {
+    const pattern: [:0]const u16 = if (field == .node_adapter)
+        std.unicode.utf8ToUtf16LeStringLiteral("dapDebugServer.js")
+    else switch (if (field == .target) adapter else .llvm) {
         .python => std.unicode.utf8ToUtf16LeStringLiteral("*.py"),
         .dotnet => std.unicode.utf8ToUtf16LeStringLiteral("*.dll"),
+        .node => std.unicode.utf8ToUtf16LeStringLiteral("*.js;*.mjs;*.cjs"),
         else => std.unicode.utf8ToUtf16LeStringLiteral("*.exe"),
     };
     const picked = try app.window.pickPath(app.allocator, title, if (field == .cwd)
@@ -38,7 +46,7 @@ pub fn pick(app: *App, field: enum { target, runtime, cwd }) !void {
         .{ .filtered = .{ .pattern = pattern, .folder = if (field == .target) folder else null } }) orelse return;
     defer app.allocator.free(picked);
     if (app.window.closed or !view.open or !view.setup or app.workspace_trust.inode != inode) return;
-    if (field == .runtime) {
+    if (tool) {
         if (view.runtimePickerAdapter() != adapter) return;
     } else if (!view.eligible or view.adapter != adapter or view.launcher.mode != .launch) return;
     const current = trust.executionRoot(app) orelse return;
@@ -56,6 +64,12 @@ pub fn pick(app: *App, field: enum { target, runtime, cwd }) !void {
             const rel = if (at_root) "." else workspaceRelative(current, picked) orelse return error.InvalidDirectorySelection;
             if (!at_root and (!files.validRelative(rel) or !policy.permits(rel))) return error.InvalidDirectorySelection;
             if (view.cwd) |*buffer| try buffer.setText(rel);
+        },
+        .node_adapter => {
+            if (!paths.absolute(picked) or paths.within(folder, picked) or
+                !std.ascii.eqlIgnoreCase(std.Io.Dir.path.basename(picked), "dapDebugServer.js"))
+                return error.InvalidToolSelection;
+            if (view.node_adapter_script) |*buffer| try buffer.setText(picked);
         },
         .runtime => {
             if (!paths.absolute(picked) or !std.ascii.endsWithIgnoreCase(picked, ".exe") or
@@ -80,6 +94,9 @@ pub fn workspaceRelative(root: []const u8, picked: []u8) ?[]const u8 {
 }
 
 pub fn validTarget(adapter: View.Adapter, path: []const u8) bool {
+    if (adapter == .node) return files.validRelative(path) and
+        (std.ascii.endsWithIgnoreCase(path, ".js") or std.ascii.endsWithIgnoreCase(path, ".mjs") or
+            std.ascii.endsWithIgnoreCase(path, ".cjs"));
     const extension: []const u8 = switch (adapter) {
         .python => ".py",
         .dotnet => ".dll",

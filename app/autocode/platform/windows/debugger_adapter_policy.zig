@@ -8,7 +8,7 @@ pub const Choices = struct {
 
     fn add(self: *Choices, adapter: Adapter, required: ?Adapter) void {
         if (!adapter.supports(.launch) or
-            (if (required) |profile| adapter != profile else !adapter.native())) return;
+            (if (required) |profile| adapter != profile else !adapter.native() or adapter == .delve)) return;
         self.allowed.insert(adapter);
         if (self.preferred == null) self.preferred = adapter;
     }
@@ -20,6 +20,8 @@ pub fn launchChoices(config: *const Config, path: []const u8) Choices {
     const required: ?Adapter = switch (language.definition.grammar) {
         .python => .python,
         .csharp => .dotnet,
+        .go => .delve,
+        .javascript => .node,
         else => null,
     };
     var choices: Choices = .{};

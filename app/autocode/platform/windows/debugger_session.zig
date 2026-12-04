@@ -14,6 +14,7 @@ const detach_ms: u64 = 6_000; // Windows LLDB can wait up to five seconds to det
 const preparation = @import("debugger_launch.zig");
 const Preparation = preparation.Preparation;
 const Plan = preparation.Plan;
+const node = @import("debugger_node.zig");
 
 const Transport = struct {
     reader: *Io.Reader,
@@ -23,6 +24,7 @@ const Transport = struct {
     attach_pipe: ?*wire.AttachPipe = null,
     attach_job: ?w.HANDLE = null,
     adapter_may_be_attached: ?*bool = null,
+    node_target: ?*const node.Target = null,
 
     fn next(self: Transport, frames: *proc.StdioReader) ![]const u8 {
         if (self.attach_pipe) |pipe| pipe.beginFrame();
@@ -99,7 +101,7 @@ pub const Session = struct {
     }
 
     pub fn run(self: *Session) void {
-        const status = self.drive() catch |err| @import("debugger.zig").failureForSession(err);
+        const status = self.drive() catch |err| @import("debugger_status.zig").failureForSession(err);
         self.mutex.lockUncancelable(self.p.io);
         self.progress.status = if (self.stopping and self.p.attach == null) .stopped else status;
         self.progress.done = true;
@@ -135,6 +137,8 @@ pub const Session = struct {
         defer if (target_pin) |*pin| pin.close(p);
         const runtime_pin = if (self.plan.runtime_exe) |host| try launch.verified(p.gpa, p.io, host.path, host.sha256) else null;
         defer if (runtime_pin) |pin| pin.close(p.io);
+        var script_pin = try p.pinAdapterScript(self.plan);
+        defer if (script_pin) |*pin| pin.deinit(p.gpa);
         var child = try self.spawn();
         defer child.deinit();
         const attaching = p.attach != null;
@@ -172,6 +176,24 @@ pub const Session = struct {
             var connection = tcp.Connection.init(socket, &rx_buffer, &tx_buffer, isCanceled, self);
             defer connection.deinit();
             self.publish(.starting, null, operation_ms);
+            if (self.plan.adapter_profile == .node) {
+                const target = node.boot(p, &self.plan, &connection, &self.log,
+                    stopConnecting, self, operation_ms) catch |err| {
+                    if (err == error.Canceled) return .stopped;
+                    return err;
+                };
+                const child_socket = try tcp.open(p.gpa, p.io, port, child.processId(),
+                    p.tcp_timeout.?, stopConnecting, self);
+                var child_rx: [8192]u8 = undefined;
+                var child_tx: [4096]u8 = undefined;
+                var session = tcp.Connection.init(child_socket, &child_rx, &child_tx, isCanceled, self);
+                defer session.deinit();
+                self.publish(.starting, null, operation_ms);
+                return self.driveProtocol(.{
+                    .reader = &session.reader, .writer = &session.writer,
+                    .poll = pollTcp, .context = &session, .node_target = &target,
+                }, &target_pin);
+            }
             return self.driveProtocol(.{ .reader = &connection.reader, .writer = &connection.writer, .poll = pollTcp, .context = &connection, .attach_job = if (attaching) child.job else null, .adapter_may_be_attached = if (attaching) &adapter_may_be_attached else null }, &target_pin);
         }
         if (attaching) {
@@ -202,12 +224,12 @@ pub const Session = struct {
         const scratch = try p.gpa.alloc(u8, wire.max_body);
         defer p.gpa.free(scratch);
         var frames = proc.StdioReader.init(transport.reader, scratch);
-        try wire.initialize(p.gpa, transport.writer, p.io, &self.log, self.plan.adapter_profile.id());
+        try wire.initialize(p.gpa, transport.writer, p.io, &self.log, self.plan.adapter_profile.id(), false);
         const selected_process = p.attach;
         var startup: wire.Startup = .{
             .mode = if (selected_process != null) .attach else .launch,
             .has_breakpoint = p.line != 0,
-            .allow_pending_breakpoint = self.plan.adapter_profile == .dotnet,
+            .allow_pending_breakpoint = self.plan.adapter_profile == .dotnet or transport.node_target != null,
         };
         var next: u32 = wire.first_resume;
         var pending: ?wire.PendingResume = null;
@@ -296,6 +318,9 @@ pub const Session = struct {
                     output_dirty = true;
                 }
             }
+            // js-debug first initializes its collector, then initializes the bound target.
+            if (transport.node_target != null and message == .initialized and
+                startup.target_ok and startup.configuration_ok) continue;
             const step = try startup.accept(message);
             if (step == .launch or step == .attach) self.setCapabilities(startup.supports_stepping_granularity);
             switch (step) {
@@ -306,11 +331,17 @@ pub const Session = struct {
                     const canceled_launch = self.canceled or self.stopping;
                     self.mutex.unlock(p.io);
                     if (canceled_launch) continue;
-                    try preparation.sendLaunch(&self.plan, p.gpa, transport.writer, p.io, &self.log);
+                    if (transport.node_target) |target| try target.start(.launch, p, transport.writer, &self.log) else
+                        try preparation.sendLaunch(&self.plan, p.gpa, transport.writer, p.io, &self.log);
                 },
                 .attach => {
                     try selected_process.?.recheck(p.gpa, p.io, p.root, p.inode);
                     if (stopConnecting(self)) continue;
+                    if (transport.node_target) |target| {
+                        attach_sent = true;
+                        try target.start(.attach, p, transport.writer, &self.log);
+                        continue;
+                    }
                     // Windows may kill the debuggee when its debugger dies.
                     // Disable forced job cleanup before the adapter can attach.
                     if (!SetInformationJobObject(transport.attach_job.?, 9, &zero_job_limits, @sizeOf(JobLimits)).toBool())

@@ -57,6 +57,39 @@ pub fn tabs(state: *State, c: *ui.Context, l: Locale) void {
     }
 }
 
+/// Draws the launcher dialog; the host processes the resulting intent after the frame.
+pub fn dialog(view: *View, c: *ui.Context, l: Locale, notice: ?[]const u8, status: []const u8) void {
+    const mode = view.launcher.mode;
+    const size: ui.Size = .{ .w = 550, .h = if (mode == .launch or mode == .attach) 480 else 270 };
+    const form = ui.commandDialog(c, "debugger-setup-dialog", &view.setup, size) orelse return;
+    defer form.end();
+    form.setName(tr(l, "Debug launcher", "调试启动器"));
+    tabs(&view.launcher, c, l);
+    if (view.launcher.mode == .launch) {
+        const fields = ui.div(c).wFull().h(0).grow(1).gap(c.theme.controls.inset).scrollY();
+        drawFields(view, c, l, notice orelse if (!view.eligible) status else null);
+        fields.end();
+        ui.divider(c);
+        const footer = ui.div(c).row().wFull().scrollX();
+        defer footer.end();
+        const edit = tr(l, "Edit in debug.json", "在 debug.json 中编辑");
+        if (ui.button(c, edit, .{ .key = "edit", .disabled = !view.launcher.allowed }).clicked)
+            view.request = .edit_scenarios;
+        ui.spacer(c);
+        const start = tr(l, "Start", "启动调试");
+        if (ui.button(c, start, .{ .key = "prepare", .disabled = !view.eligible }).clicked) {
+            view.lower = .console;
+            view.expanded = false;
+            view.request = .prepare;
+            form.dismiss();
+        }
+    } else {
+        if (notice) |message| ui.text(c, message, .{ .wrap = true, .color = c.theme.muted });
+        draw(view, c, l);
+    }
+    if (view.setup and c.focus == 0) c.setFocus(c.preferredFocusWithin(form.panel.id()) orelse 0);
+}
+
 pub fn draw(view: *View, c: *ui.Context, l: Locale) void {
     const s = &view.launcher;
     if (s.query == null) {
@@ -78,6 +111,7 @@ pub fn draw(view: *View, c: *ui.Context, l: Locale) void {
     if (s.mode == .attach) if (s.attach_adapter) |adapter| {
         if (view.runtimeField(adapter)) |slot| {
             if (drawRuntime(c, l, adapter, slot, !s.allowed)) view.request = .pick_runtime;
+            if (adapter == .node) drawNodeFields(view, c, l, true);
             if (view.attachSource() != null) drawBreakpoint(view, c, l);
         }
     };
@@ -209,6 +243,7 @@ pub fn drawFields(self: *View, c: *ui.Context, l: Locale, status: ?[]const u8) v
         }
         if (self.runtimeField(self.adapter)) |slot| {
             if (drawRuntime(c, l, self.adapter, slot, !self.eligible)) self.request = .pick_runtime;
+            if (self.adapter == .node) drawNodeFields(self, c, l, false);
         }
         if (self.target == null) {
             self.target = .init(c.gpa);
@@ -218,6 +253,7 @@ pub fn drawFields(self: *View, c: *ui.Context, l: Locale, status: ?[]const u8) v
         const target = tr(l, "Target path relative to workspace", "目标的工作区相对路径");
         if (browseField(c, l, "target", target, switch (self.adapter) {
             .python => self.source orelse "main.py",
+            .node => self.source orelse "main.js",
             .dotnet => "bin/Debug/net8.0/app.dll",
             else => "app.exe",
         }, tr(l, "Browse for debug target", "浏览调试目标"), &self.target.?, !self.eligible)) self.request = .pick_target;
@@ -229,7 +265,7 @@ pub fn drawFields(self: *View, c: *ui.Context, l: Locale, status: ?[]const u8) v
         if (browseField(c, l, "cwd", tr(l, "Working directory", "工作目录"), tr(l, "Workspace root", "工作区根目录"), tr(l, "Browse for working directory", "浏览工作目录"), &self.cwd.?, !self.eligible)) self.request = .pick_cwd;
         _ = ui.checkbox(c, tr(l, "Stop on entry", "在入口暂停"), &self.stop_on_entry);
         drawBreakpoint(self, c, l);
-        if (!self.adapter.native()) return;
+        if (self.adapter != .llvm and self.adapter != .codelldb) return;
         const build_label = switch (self.build) {
             .none => tr(l, "Prelaunch build: None", "启动前构建：无"),
             .zig => "zig build",
@@ -263,10 +299,52 @@ fn drawRuntime(c: *ui.Context, l: Locale, adapter: View.Adapter, slot: *?ui.Edit
         slot.*.?.max_bytes = 4096;
         slot.*.?.reject_nul = true;
     }
-    const label = if (adapter == .python) tr(l, "Python interpreter path (optional)", "Python 解释器路径（可选）") else tr(l, "NetCoreDbg executable path (optional)", "NetCoreDbg 可执行文件路径（可选）");
-    const hint = if (adapter == .python) tr(l, "python.exe on PATH (requires debugpy)", "PATH 中的 python.exe（需安装 debugpy）") else "netcoredbg.exe (PATH)";
-    const browse = if (adapter == .python) tr(l, "Browse for Python interpreter", "浏览 Python 解释器") else tr(l, "Browse for NetCoreDbg", "浏览 NetCoreDbg");
+    const label = switch (adapter) {
+        .python => tr(l, "Python interpreter path (optional)", "Python 解释器路径（可选）"),
+        .dotnet => tr(l, "NetCoreDbg executable path (optional)", "NetCoreDbg 可执行文件路径（可选）"),
+        .delve => tr(l, "Delve executable path (optional)", "Delve 可执行文件路径（可选）"),
+        .node => tr(l, "Node.js executable path (optional)", "Node.js 可执行文件路径（可选）"),
+        else => unreachable,
+    };
+    const hint = switch (adapter) {
+        .python => tr(l, "python.exe on PATH (requires debugpy)", "PATH 中的 python.exe（需安装 debugpy）"),
+        .dotnet => "netcoredbg.exe (PATH)",
+        .delve => "dlv.exe (PATH)",
+        .node => "node.exe (PATH)",
+        else => unreachable,
+    };
+    const browse = switch (adapter) {
+        .python => tr(l, "Browse for Python interpreter", "浏览 Python 解释器"),
+        .dotnet => tr(l, "Browse for NetCoreDbg", "浏览 NetCoreDbg"),
+        .delve => tr(l, "Browse for Delve", "浏览 Delve"),
+        .node => tr(l, "Browse for Node.js", "浏览 Node.js"),
+        else => unreachable,
+    };
     return browseField(c, l, @tagName(adapter), label, hint, browse, &slot.*.?, disabled);
+}
+
+fn drawNodeFields(view: *View, c: *ui.Context, l: Locale, attach: bool) void {
+    if (view.node_adapter_script == null) {
+        view.node_adapter_script = .init(c.gpa);
+        view.node_adapter_script.?.max_bytes = 4096;
+        view.node_adapter_script.?.reject_nul = true;
+    }
+    if (browseField(c, l, "node-adapter", tr(l, "js-debug entry script", "js-debug 入口脚本"),
+        "dapDebugServer.js", tr(l, "Browse for js-debug", "浏览 js-debug"),
+        &view.node_adapter_script.?, if (attach) !view.launcher.allowed else !view.eligible))
+        view.request = .pick_node_adapter;
+    if (!attach) return;
+    if (view.inspector_port == null) {
+        view.inspector_port = .init(c.gpa);
+        view.inspector_port.?.max_bytes = 5;
+    }
+    const row = ui.div(c).row().wFull().itemsCenter().gap(8);
+    defer row.end();
+    const label = tr(l, "Local Inspector port", "本机 Inspector 端口");
+    ui.text(c, label, .{});
+    const field = ui.div(c).w(80);
+    defer field.end();
+    _ = ui.textField(c, label, &view.inspector_port.?, .{ .key = "inspector-port", .placeholder = "9229" });
 }
 
 fn browseField(c: *ui.Context, l: Locale, key: []const u8, label: []const u8, hint: []const u8, browse: []const u8, value: *ui.EditBuffer, disabled: bool) bool {

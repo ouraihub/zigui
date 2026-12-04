@@ -6,7 +6,9 @@ const spans = @import("spans.zig");
 const Budget = @import("budget.zig").Budget;
 const Allocator = std.mem.Allocator;
 
-pub const Grammar = enum { ini, zig, c, cpp, csharp, python, typescript, tsx, css, svelte, astro };
+pub const Grammar = enum {
+    ini, zig, c, cpp, csharp, python, typescript, tsx, css, svelte, astro, go, javascript,
+};
 pub const search = @import("search.zig");
 pub const Span = spans.Span;
 pub const Error = predicates.CompileError || predicates.MatchError || error{
@@ -51,6 +53,7 @@ pub const Query = struct {
             .css => c.tree_sitter_css() orelse return error.IncompatibleGrammar,
             .svelte => c.tree_sitter_svelte() orelse return error.IncompatibleGrammar,
             .astro => c.tree_sitter_astro() orelse return error.IncompatibleGrammar,
+            .go, .javascript => return error.IncompatibleGrammar,
         };
         var kind: c.TSQueryError = c.TSQueryErrorNone;
         var offset: u32 = 0;
