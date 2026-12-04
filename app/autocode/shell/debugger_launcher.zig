@@ -75,6 +75,12 @@ pub fn draw(view: *View, c: *ui.Context, l: Locale) void {
         c.setFocus(field.id);
     }
     if (field.changed) s.cursor = 0;
+    if (s.mode == .attach) if (s.attach_adapter) |adapter| {
+        if (view.runtimeField(adapter)) |slot| {
+            if (drawRuntime(c, l, adapter, slot, !s.allowed)) view.request = .pick_runtime;
+            if (view.attachSource() != null) drawBreakpoint(view, c, l);
+        }
+    };
     const can_submit = s.allowed and (s.mode != .attach or if (s.attach_adapter) |adapter|
         adapter.supports(.attach)
     else
@@ -185,7 +191,7 @@ fn adapterSelect(c: *ui.Context, label: []const u8, comptime request: View.Adapt
         .key = @tagName(request),
         .placeholder = label,
         .width = if (request == .attach) 148 else 200,
-        .menu_width = if (request == .attach) 160 else null,
+        .menu_width = if (request == .attach) 200 else null,
         .compact = request == .attach,
         .disabled = disabled,
     });
@@ -201,21 +207,15 @@ pub fn drawFields(self: *View, c: *ui.Context, l: Locale, status: ?[]const u8) v
             self.setAdapter(adapter);
             self.launcher.notice = null;
         }
-        if (!self.adapter.native()) {
-            if (drawRuntime(c, l, self.adapter, if (self.adapter == .python) &self.python_executable else &self.netcoredbg_executable, !self.eligible)) self.request = .pick_runtime;
+        if (self.runtimeField(self.adapter)) |slot| {
+            if (drawRuntime(c, l, self.adapter, slot, !self.eligible)) self.request = .pick_runtime;
         }
         if (self.target == null) {
             self.target = .init(c.gpa);
             self.target.?.max_bytes = 4096;
             self.target.?.reject_nul = true;
         }
-        if (self.line == null) {
-            self.line = .init(c.gpa);
-            self.line.?.max_bytes = 10;
-            self.line.?.reject_nul = true;
-        }
         const target = tr(l, "Target path relative to workspace", "目标的工作区相对路径");
-        const line = tr(l, "Breakpoint line (optional)", "断点行号（可选）");
         if (browseField(c, l, "target", target, switch (self.adapter) {
             .python => self.source orelse "main.py",
             .dotnet => "bin/Debug/net8.0/app.dll",
@@ -228,8 +228,7 @@ pub fn drawFields(self: *View, c: *ui.Context, l: Locale, status: ?[]const u8) v
         }
         if (browseField(c, l, "cwd", tr(l, "Working directory", "工作目录"), tr(l, "Workspace root", "工作区根目录"), tr(l, "Browse for working directory", "浏览工作目录"), &self.cwd.?, !self.eligible)) self.request = .pick_cwd;
         _ = ui.checkbox(c, tr(l, "Stop on entry", "在入口暂停"), &self.stop_on_entry);
-        ui.text(c, line, .{ .wrap = true });
-        _ = ui.textField(c, line, &self.line.?, .{ .key = "line" });
+        drawBreakpoint(self, c, l);
         if (!self.adapter.native()) return;
         const build_label = switch (self.build) {
             .none => tr(l, "Prelaunch build: None", "启动前构建：无"),
@@ -246,6 +245,17 @@ pub fn drawFields(self: *View, c: *ui.Context, l: Locale, status: ?[]const u8) v
             if (ui.button(c, transport, .{ .key = "debugger-transport", .disabled = !self.eligible, .truncate = true }).clicked) self.tcp = !self.tcp;
         }
     }
+
+fn drawBreakpoint(view: *View, c: *ui.Context, l: Locale) void {
+    if (view.line == null) {
+        view.line = .init(c.gpa);
+        view.line.?.max_bytes = 10;
+        view.line.?.reject_nul = true;
+    }
+    const label = tr(l, "Breakpoint line (optional)", "断点行号（可选）");
+    ui.text(c, label, .{ .wrap = true });
+    _ = ui.textField(c, label, &view.line.?, .{ .key = "line" });
+}
 
 fn drawRuntime(c: *ui.Context, l: Locale, adapter: View.Adapter, slot: *?ui.EditBuffer, disabled: bool) bool {
     if (slot.* == null) {

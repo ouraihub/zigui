@@ -108,13 +108,17 @@ pub const Preparation = struct {
             const canonical = try paths.canonical(a, pin.handle());
             if (!w.eqlIgnoreCaseWtf8(canonical, target_path)) return error.DebugTargetChanged;
             const image = paths.asFile(pin.handle());
-            if (!processes.nativeImage(image, self.io)) return error.AttachUnsupported;
+            if (self.adapter.native() and !processes.nativeImage(image, self.io))
+                return error.AttachUnsupported;
             break :blk launch.Candidate{ .path = canonical, .sha256 = try launch.fingerprint(self.io, image) };
         } else if (self.adapter.native())
             try launch.resolve(a, self.io, runtime.env, runtime.config, runtime.exe, target_path)
         else
             try self.inspectTarget(a, target_path);
-        const runtime_exe = if (self.adapter == .dotnet) try launch.resolve(a, self.io, runtime.env, runtime.config, runtime.exe, "dotnet") else null;
+        const runtime_exe = if (self.adapter == .dotnet and attach == null)
+            try launch.resolve(a, self.io, runtime.env, runtime.config, runtime.exe, "dotnet")
+        else
+            null;
         if (runtime_exe) |host| if (uri.within(self.root, host.path)) return error.InvalidInput;
         if ((attach == null and !uri.within(self.root, target.path)) or !w.eqlIgnoreCaseWtf8(target.path, target_path) or
             uri.within(self.root, adapter.path) or !std.unicode.utf8ValidateSlice(adapter.path) or
@@ -232,14 +236,19 @@ pub fn sendLaunch(plan: *const Plan, a: std.mem.Allocator, writer: *Io.Writer, i
 }
 
 pub fn sendAttach(plan: *const Plan, pid: u32, a: std.mem.Allocator, writer: *Io.Writer, io: Io, log: *Trace) !void {
-    const program = uri.localPath(plan.target.path) orelse return error.InvalidInput;
-    try wire.send(a, writer, 2, "attach", .{
-        .pid = pid,
-        .program = program,
-        .waitFor = false,
-        .stopOnEntry = false,
-        .initCommands = .{"settings set target.load-script-from-symbol-file false"},
-    }, io, log);
+    switch (plan.adapter_profile) {
+        .llvm, .codelldb => try wire.send(a, writer, 2, "attach", .{
+            .pid = pid,
+            .program = uri.localPath(plan.target.path) orelse return error.InvalidInput,
+            .waitFor = false,
+            .stopOnEntry = false,
+            .initCommands = .{"settings set target.load-script-from-symbol-file false"},
+        }, io, log),
+        .python => try wire.send(a, writer, 2, "attach", .{
+            .processId = pid, .subProcess = false, .justMyCode = true,
+        }, io, log),
+        .dotnet => try wire.send(a, writer, 2, "attach", .{ .processId = pid }, io, log),
+    }
 }
 
 fn pinWorkspacePath(a: std.mem.Allocator, path: []const u8, root: Dir, directory: bool) !paths.Pin {

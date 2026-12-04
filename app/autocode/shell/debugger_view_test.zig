@@ -93,11 +93,13 @@ test "debugger panel requires an adapter before attaching and hides private argu
     try t.expect(scene.state.request == null);
     try tester.click("Select Debugger");
     try tester.expectText("LLDB DAP");
-    try t.expect(!tester.has("Python (debugpy)"));
-    try t.expect(!tester.has("C# (NetCoreDbg)"));
-    try tester.click("CodeLLDB");
+    try tester.expectText("CodeLLDB");
+    try tester.expectText("Python (debugpy)");
+    try tester.click("C# (NetCoreDbg)");
+    tester.frame(view);
+    try tester.expectText("NetCoreDbg executable path (optional)");
     try t.expect(scene.state.request == null);
-    try t.expect(scene.state.launcher.attach_adapter == .codelldb);
+    try t.expect(scene.state.launcher.attach_adapter == .dotnet);
     scene.state.hide_payloads = true;
     tester.frame(view);
     try tester.expectText("bin/fixture.exe");

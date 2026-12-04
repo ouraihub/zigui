@@ -9,11 +9,13 @@ const files = @import("autocode_project").editor_file;
 
 pub fn pick(app: *App, field: enum { target, runtime, cwd }) !void {
     const view = &app.shell.debugger;
-    if (!view.setup or !view.eligible) return;
+    const adapter = if (field == .runtime) view.runtimePickerAdapter() orelse return else blk: {
+        if (!view.setup or !view.eligible or view.launcher.mode != .launch) return;
+        break :blk view.adapter;
+    };
     const root = try app.allocator.dupe(u8, trust.executionRoot(app) orelse return);
     defer app.allocator.free(root);
     const inode = app.workspace_trust.inode;
-    const adapter = view.adapter;
     const zh = app.shell.locale == .zh_cn;
     const title = switch (field) {
         .target => if (zh) "选择调试目标" else "Select debug target",
@@ -35,8 +37,10 @@ pub fn pick(app: *App, field: enum { target, runtime, cwd }) !void {
     else
         .{ .filtered = .{ .pattern = pattern, .folder = if (field == .target) folder else null } }) orelse return;
     defer app.allocator.free(picked);
-    if (app.window.closed or !view.open or !view.setup or !view.eligible or view.adapter != adapter or
-        app.workspace_trust.inode != inode) return;
+    if (app.window.closed or !view.open or !view.setup or app.workspace_trust.inode != inode) return;
+    if (field == .runtime) {
+        if (view.runtimePickerAdapter() != adapter) return;
+    } else if (!view.eligible or view.adapter != adapter or view.launcher.mode != .launch) return;
     const current = trust.executionRoot(app) orelse return;
     if (!std.mem.eql(u8, current, root)) return;
     const policy: @import("debugger_picker.zig").Policy = .{ .app = app };
@@ -56,7 +60,7 @@ pub fn pick(app: *App, field: enum { target, runtime, cwd }) !void {
         .runtime => {
             if (!paths.absolute(picked) or !std.ascii.endsWithIgnoreCase(picked, ".exe") or
                 paths.within(folder, picked)) return error.InvalidToolSelection;
-            const slot = if (adapter == .python) &view.python_executable else &view.netcoredbg_executable;
+            const slot = view.runtimeField(adapter) orelse return;
             if (slot.*) |*buffer| try buffer.setText(picked);
         },
     }

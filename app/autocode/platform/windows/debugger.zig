@@ -328,6 +328,7 @@ pub const Host = struct {
         const source = if (previous) |s| s.prep.source else switch (input) {
             .manual => sourcePath(app) orelse return error.InvalidInput,
             .scenario => |scenario| scenario.source orelse if (scenario.adapter == .python) scenario.program else "",
+            .attach => view.attachSource() orelse "",
             else => "",
         };
         const adapter = if (previous) |s| s.prep.adapter else switch (input) {
@@ -354,14 +355,10 @@ pub const Host = struct {
             (task != null and !policy.permits(task.?.cwd orelse ""))) return error.Restricted;
         if (source.len != 0 and !adapter_policy.allows(app.config, source, adapter))
             return error.AdapterDisabled;
-        const executable = if (previous) |s| s.prep.executable else switch (adapter) {
-            .python => if (view.python_executable) |*field| std.mem.trim(u8, field.text(), " \t") else "",
-            .dotnet => if (view.netcoredbg_executable) |*field| std.mem.trim(u8, field.text(), " \t") else "",
-            else => "",
-        };
+        const executable = if (previous) |s| s.prep.executable else view.runtimeExecutable(adapter);
         const line = if (previous) |s| s.prep.line else blk: {
             if (input == .scenario) break :blk input.scenario.breakpoint orelse 0;
-            if (input != .manual) break :blk 0;
+            if (input != .manual and (input != .attach or source.len == 0)) break :blk 0;
             const text = if (view.line) |*field| field.text() else "";
             if (text.len == 0) break :blk 0;
             for (text) |ch| if (!std.ascii.isDigit(ch)) return error.InvalidInput;

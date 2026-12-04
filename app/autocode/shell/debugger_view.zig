@@ -154,6 +154,37 @@ pub const State = struct {
         self.eligible = allowed.contains(self.adapter);
     }
 
+    /// Returns the shared runtime field for launch or attach with a managed adapter.
+    pub fn runtimeField(self: *State, adapter: Adapter) ?*?ui.EditBuffer {
+        return switch (adapter) {
+            .python => &self.python_executable,
+            .dotnet => &self.netcoredbg_executable,
+            else => null,
+        };
+    }
+
+    /// The currently configured runtime, or empty to resolve the adapter on PATH.
+    pub fn runtimeExecutable(self: *State, adapter: Adapter) []const u8 {
+        const slot = self.runtimeField(adapter) orelse return "";
+        return if (slot.*) |*field| @import("std").mem.trim(u8, field.text(), " \t") else "";
+    }
+
+    /// Source eligible for the optional breakpoint in the selected managed attach profile.
+    pub fn attachSource(self: *const State) ?[]const u8 {
+        const adapter = self.launcher.attach_adapter orelse return null;
+        return if (!adapter.native() and self.launch_adapters.contains(adapter)) self.source else null;
+    }
+
+    /// Resolve the runtime picker against the active dialog tab.
+    pub fn runtimePickerAdapter(self: *const State) ?Adapter {
+        if (!self.setup) return null;
+        return switch (self.launcher.mode) {
+            .attach => if (self.launcher.allowed) self.launcher.attach_adapter else null,
+            .launch => if (self.eligible) self.adapter else null,
+            else => null,
+        };
+    }
+
     pub fn deinit(self: *State) void {
         if (self.target) |*buffer| buffer.deinit();
         if (self.line) |*buffer| buffer.deinit();

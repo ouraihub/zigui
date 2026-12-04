@@ -69,6 +69,8 @@ const registry = std.EnumArray(Adapter, Profile).init(.{
     .codelldb = .{
         .label = "CodeLLDB", .command = "codelldb", .native = true, .attach = true,
     },
-    .python = .{ .label = "Python (debugpy)", .command = "python", .id = "debugpy" },
-    .dotnet = .{ .label = "C# (NetCoreDbg)", .command = "netcoredbg", .id = "coreclr" },
+    .python = .{ .label = "Python (debugpy)", .command = "python", .id = "debugpy", .attach = true },
+    .dotnet = .{
+        .label = "C# (NetCoreDbg)", .command = "netcoredbg", .id = "coreclr", .attach = true,
+    },
 });
