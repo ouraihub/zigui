@@ -71,7 +71,7 @@ pub const Preparation = struct {
         defer dir.close(self.io);
         const root = uri.localPath(self.root) orelse return error.InvalidInput;
         const attach = self.attach;
-        if (attach != null and !self.adapter.native()) return error.AttachUnsupported;
+        if (attach != null and !self.adapter.supports(.attach)) return error.AttachUnsupported;
         const custom_cwd = self.cwd.len != 0 and !std.mem.eql(u8, self.cwd, ".");
         if (attach != null and (custom_cwd or self.args.len != 0)) return error.InvalidInput;
         var args_size: usize = 0;

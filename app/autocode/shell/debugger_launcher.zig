@@ -75,7 +75,10 @@ pub fn draw(view: *View, c: *ui.Context, l: Locale) void {
         c.setFocus(field.id);
     }
     if (field.changed) s.cursor = 0;
-    const can_submit = s.allowed and (s.mode != .attach or s.attach_adapter != null);
+    const can_submit = s.allowed and (s.mode != .attach or if (s.attach_adapter) |adapter|
+        adapter.supports(.attach)
+    else
+        false);
     const text = std.mem.trim(u8, s.query.?.text(), " \t");
     const matches = c.alloc().alloc(usize, s.rows.len) catch @panic("launcher results");
     var len: usize = 0;
@@ -150,18 +153,10 @@ pub fn draw(view: *View, c: *ui.Context, l: Locale) void {
     if (len > 0 and can_submit and c.size.w >= 460 and s.mode != .attach) ui.text(c, "Enter", .{ .color = c.theme.muted });
     if (s.mode == .attach) {
         const label_text = tr(l, "Select Debugger", "选择调试器");
-        const adapters = [_]View.Adapter{ .llvm, .codelldb };
-        const selected: ?usize = if (s.attach_adapter) |adapter| (if (adapter == .codelldb) 1 else 0) else null;
-        const selection = ui.select(c, label_text, &.{ adapters[0].label(), adapters[1].label() }, selected, .{
-            .key = "attach-debugger",
-            .placeholder = label_text,
-            .width = 148,
-            .menu_width = 160,
-            .compact = true,
-            .disabled = !s.allowed,
-        });
-        if (selection.picked) |index| s.attach_adapter = adapters[index];
-        if (focus_adapter or (enter and s.allowed and len > 0 and !can_submit)) c.setFocus(selection.id);
+        const selection = adapterSelect(c, label_text, .attach, s.attach_adapter, !s.allowed);
+        if (selection.picked) |adapter| s.attach_adapter = adapter;
+        if (focus_adapter or (enter and s.allowed and len > 0 and !can_submit))
+            c.setFocus(selection.id);
     }
     if (s.choice != null and view.request == null) view.request = .launcher_choice;
 }
@@ -170,11 +165,43 @@ fn contains(text: []const u8, query: []const u8) bool {
     return std.ascii.findIgnoreCase(text, query) != null;
 }
 
+fn adapterSelect(c: *ui.Context, label: []const u8, comptime request: View.Adapter.Request, current: ?View.Adapter, disabled: bool) struct { id: ui.Id, picked: ?View.Adapter } {
+    const adapters = comptime blk: {
+        var filtered: []const View.Adapter = &.{};
+        for (View.Adapter.registered) |adapter| {
+            if (adapter.supports(request)) filtered = filtered ++ &[_]View.Adapter{adapter};
+        }
+        break :blk filtered;
+    };
+    const names = comptime blk: {
+        var labels: [adapters.len][]const u8 = undefined;
+        for (adapters, 0..) |adapter, i| labels[i] = adapter.label();
+        break :blk labels;
+    };
+    const selected = for (adapters, 0..) |adapter, i| {
+        if (current == adapter) break i;
+    } else null;
+    const selection = ui.select(c, label, &names, selected, .{
+        .key = @tagName(request),
+        .placeholder = label,
+        .width = if (request == .attach) 148 else 200,
+        .menu_width = if (request == .attach) 160 else null,
+        .compact = request == .attach,
+        .disabled = disabled,
+    });
+    return .{ .id = selection.id, .picked = if (selection.picked) |i| adapters[i] else null };
+}
+
 pub fn drawFields(self: *View, c: *ui.Context, l: Locale, status: ?[]const u8) void {
         if (status) |message| ui.text(c, message, .{ .wrap = true });
         if (self.breakpoint_store_failed) ui.text(c, tr(l, "Could not read or save the breakpoint.", "无法读取或保存断点。"), .{ .wrap = true, .color = c.theme.muted });
+        const label = tr(l, "Choose debug adapter", "选择调试适配器");
+        const selection = adapterSelect(c, label, .launch, self.adapter, !self.launcher.allowed);
+        if (selection.picked) |adapter| {
+            self.setAdapter(adapter);
+            self.launcher.notice = null;
+        }
         if (!self.adapter.native()) {
-            ui.text(c, self.adapter.label(), .{ .color = c.theme.muted });
             if (drawRuntime(c, l, self.adapter, if (self.adapter == .python) &self.python_executable else &self.netcoredbg_executable, !self.eligible)) self.request = .pick_runtime;
         }
         if (self.target == null) {
@@ -204,7 +231,6 @@ pub fn drawFields(self: *View, c: *ui.Context, l: Locale, status: ?[]const u8) v
         ui.text(c, line, .{ .wrap = true });
         _ = ui.textField(c, line, &self.line.?, .{ .key = "line" });
         if (!self.adapter.native()) return;
-        if (ui.button(c, self.adapter.label(), .{ .key = "debugger-adapter", .accessible_name = tr(l, "Choose debug adapter", "选择调试适配器") }).clicked) self.adapter = if (self.adapter == .llvm) .codelldb else .llvm;
         const build_label = switch (self.build) {
             .none => tr(l, "Prelaunch build: None", "启动前构建：无"),
             .zig => "zig build",

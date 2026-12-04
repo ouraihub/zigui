@@ -20,6 +20,8 @@ pub const State = struct {
     deadline: ?u64 = null,
     tcp: bool = false,
     adapter: Adapter = .llvm,
+    launch_adapters: Adapter.Set = .empty,
+    preferred_adapter: ?Adapter = null,
     build: Build = .none,
     build_output: ?*const Inspection.Snapshot = null,
     build_in_terminal: bool = false,
@@ -132,6 +134,25 @@ pub const State = struct {
             };
         }
     };
+
+    /// Switch profiles without reusing a target for a different executable format.
+    pub fn setAdapter(self: *State, adapter: Adapter) void {
+        if (self.adapter == adapter) return;
+        if (!(self.adapter.native() and adapter.native())) {
+            if (self.target) |*target| target.setText("") catch {};
+        }
+        self.adapter = adapter;
+        self.eligible = self.launch_adapters.contains(adapter);
+    }
+
+    /// Use the language's default when the compatible profiles or preference change.
+    pub fn setLaunchChoices(self: *State, allowed: Adapter.Set, preferred: ?Adapter) void {
+        const changed = !self.launch_adapters.eql(allowed) or self.preferred_adapter != preferred;
+        self.launch_adapters = allowed;
+        self.preferred_adapter = preferred;
+        if (changed) if (preferred) |adapter| self.setAdapter(adapter);
+        self.eligible = allowed.contains(self.adapter);
+    }
 
     pub fn deinit(self: *State) void {
         if (self.target) |*buffer| buffer.deinit();

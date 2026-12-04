@@ -92,6 +92,9 @@ test "debugger panel requires an adapter before attaching and hides private argu
     try tester.click("fixture.exe 42");
     try t.expect(scene.state.request == null);
     try tester.click("Select Debugger");
+    try tester.expectText("LLDB DAP");
+    try t.expect(!tester.has("Python (debugpy)"));
+    try t.expect(!tester.has("C# (NetCoreDbg)"));
     try tester.click("CodeLLDB");
     try t.expect(scene.state.request == null);
     try t.expect(scene.state.launcher.attach_adapter == .codelldb);
@@ -116,4 +119,28 @@ test "debugger panel reaches processes after the first 128 rows" {
     tester.key(.up, .{});
     try tester.click("fixture.exe 1129");
     try t.expectEqual(@as(?usize, 129), scene.state.launcher.choice);
+}
+
+test "debugger panel launch lists registered profiles without enabling an incompatible launch" {
+    var scene: Harness = .{};
+    defer scene.state.deinit();
+    scene.state.setup = true;
+    scene.state.launcher.mode = .launch;
+    scene.state.launcher.allowed = true;
+    scene.state.setLaunchChoices(State.Adapter.Set.initMany(&.{ .llvm, .codelldb }), .codelldb);
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 900, .h = 650 } });
+    defer tester.deinit();
+    tester.frame(ui.View.init(&scene, Harness.draw));
+    try t.expectEqual(State.Adapter.codelldb, scene.state.adapter);
+    try tester.click("Choose debug adapter");
+    try tester.expectText("LLDB DAP");
+    try tester.expectText("C# (NetCoreDbg)");
+    try tester.click("Python (debugpy)");
+    try tester.expectText("Python interpreter path (optional)");
+    try tester.click("Start");
+    try t.expect(scene.state.request == null and scene.state.setup);
+    scene.state.setLaunchChoices(State.Adapter.Set.initOne(.python), .python);
+    tester.frame(ui.View.init(&scene, Harness.draw));
+    try tester.click("Start");
+    try t.expect(scene.state.request == .prepare);
 }

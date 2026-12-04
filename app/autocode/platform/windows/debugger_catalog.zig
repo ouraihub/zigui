@@ -145,7 +145,8 @@ fn parseItem(comptime T: type, a: Allocator, value: Value) !T {
     item.label = try a.dupe(u8, try text(object.get("label"), false));
     if (T == Scenario) {
         if (!eq(try text(object.get("request"), false), "launch")) return error.UnsupportedRequest;
-        item.adapter = try adapterByName(try text(object.get("adapter"), false));
+        item.adapter = Adapter.byName(try text(object.get("adapter"), false)) orelse
+            return error.UnsupportedAdapter;
         item.program = try relative(a, try text(object.get("program"), false), false);
         item.source = try optionalPath(a, object.get("source"), false);
         item.breakpoint = null;
@@ -215,17 +216,6 @@ fn relative(a: Allocator, raw: []const u8, allow_root: bool) ![]const u8 {
     std.mem.replaceScalar(u8, normalized, '\\', '/');
     if (!files.validRelative(normalized)) return error.InvalidPath;
     return normalized;
-}
-
-fn adapterByName(name: []const u8) !Adapter {
-    for ([_]Adapter{ .llvm, .codelldb, .python, .dotnet }) |adapter| {
-        if (std.ascii.eqlIgnoreCase(name, @tagName(adapter)) or
-            std.ascii.eqlIgnoreCase(name, adapter.id()) or
-            std.ascii.eqlIgnoreCase(name, adapter.label()) or
-            std.ascii.eqlIgnoreCase(name, adapter.command()) or
-            (adapter == .llvm and std.ascii.eqlIgnoreCase(name, "lldb"))) return adapter;
-    }
-    return error.UnsupportedAdapter;
 }
 
 test "catalog decodes a flat launch and structured task from JSONC" {

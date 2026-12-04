@@ -14,6 +14,7 @@ const picker = @import("debugger_picker.zig");
 const paths = @import("debugger_paths.zig");
 const catalog = @import("debugger_catalog.zig");
 const processes = @import("debugger_processes.zig");
+const adapter_policy = @import("debugger_adapter_policy.zig");
 
 pub const Host = struct {
     slots: [View.max_sessions]?*Slot = @splat(null),
@@ -28,16 +29,11 @@ pub const Host = struct {
         const root = trust.executionRoot(app);
         view.launcher.allowed = root != null and app.language.runtime != null;
         const source = if (root != null) sourcePath(app) else null;
-        const runtime_adapter = if (source) |path| runtimeAdapter(app, path) else null;
-        if (runtime_adapter) |adapter| {
-            if (view.adapter != adapter) if (view.target) |*field| field.setText("") catch {};
-            view.adapter = adapter;
-        } else if (!view.adapter.native()) {
-            if (view.target) |*field| field.setText("") catch {};
-            view.adapter = .llvm;
-        }
-        const eligible = app.language.runtime != null and if (source) |path| adapterAllowed(app, path, view.adapter) else false;
-        view.eligible = eligible;
+        const choices = if (view.launcher.allowed and source != null)
+            adapter_policy.launchChoices(app.config, source.?)
+        else
+            adapter_policy.Choices{};
+        view.setLaunchChoices(choices.allowed, choices.preferred);
         view.source = source;
         view.deadline = null;
         view.build_output = null;
@@ -71,12 +67,12 @@ pub const Host = struct {
         view.selected = self.active;
         view.can_create = !pending and self.available() != null;
         view.can_rerun = !pending and if (slot) |s| s.session == null and s.prep.attach == null and currentSource(app, s) else false;
-        if (view.open and !pending) self.restoreLine(app, if (eligible) source else null);
+        if (view.open and !pending) self.restoreLine(app, if (choices.preferred != null) source else null);
         if (slot) |s| {
             view.status = s.status;
             view.inspection = s.inspection;
             view.build_output = if (s.status == .building or s.build_state.inspection.console_count != 0) &s.build_state.inspection else null;
-        } else view.status = if (root == null or app.language.runtime == null) .restricted else if (source == null) .no_source else if (!eligible) .disabled else .idle;
+        } else view.status = if (!view.launcher.allowed) .restricted else if (source == null) .no_source else if (!view.eligible) .disabled else .idle;
         if (self.notice) |status| view.status = status;
     }
 
@@ -339,6 +335,7 @@ pub const Host = struct {
             .attach => view.launcher.attach_adapter orelse return error.AttachUnsupported,
             else => view.adapter,
         };
+        if (input == .attach and !adapter.supports(.attach)) return error.AttachUnsupported;
         const entered = if (view.target) |*field| std.mem.trim(u8, field.text(), " \t") else "";
         const target = if (previous) |s| s.prep.target else switch (input) {
             .manual => if (adapter == .python and entered.len == 0) source else entered,
@@ -355,7 +352,8 @@ pub const Host = struct {
         };
         if (!policy.permits(source) or !policy.permits(target) or !policy.permits(cwd) or
             (task != null and !policy.permits(task.?.cwd orelse ""))) return error.Restricted;
-        if (source.len != 0 and !adapterAllowed(app, source, adapter)) return error.AdapterDisabled;
+        if (source.len != 0 and !adapter_policy.allows(app.config, source, adapter))
+            return error.AdapterDisabled;
         const executable = if (previous) |s| s.prep.executable else switch (adapter) {
             .python => if (view.python_executable) |*field| std.mem.trim(u8, field.text(), " \t") else "",
             .dotnet => if (view.netcoredbg_executable) |*field| std.mem.trim(u8, field.text(), " \t") else "",
@@ -445,7 +443,8 @@ fn valid(app: *const Workbench, slot: *const Slot) bool {
     const root = trust.executionRoot(app) orelse return false;
     const policy: picker.Policy = .{ .app = app };
     return app.language.runtime != null and app.workspace_trust.inode == p.inode and std.mem.eql(u8, root, p.root) and
-        (p.source.len == 0 or adapterAllowed(app, p.source, p.adapter)) and policy.permits(p.source) and policy.permits(p.target) and
+        (p.source.len == 0 or adapter_policy.allows(app.config, p.source, p.adapter)) and
+        policy.permits(p.source) and policy.permits(p.target) and
         policy.permits(p.cwd) and (slot.standalone == null or policy.permits(slot.standalone.?.cwd orelse ""));
 }
 
@@ -456,26 +455,6 @@ fn currentSource(app: *const Workbench, slot: *const Slot) bool {
     const index = app.editor.find(slot.prep.source) orelse return true;
     const buffer = &app.editor.buffers.items[index];
     return !buffer.dirty and buffer.revision == buffer.value.revision;
-}
-
-fn runtimeAdapter(app: *const Workbench, path: []const u8) ?View.Adapter {
-    const language = app.config.matchLanguage(path) orelse return null;
-    return switch (language.definition.grammar) {
-        .python => .python,
-        .csharp => .dotnet,
-        else => null,
-    };
-}
-
-fn adapterAllowed(app: *const Workbench, path: []const u8, adapter: View.Adapter) bool {
-    const language = app.config.matchLanguage(path) orelse return false;
-    if (runtimeAdapter(app, path)) |required| {
-        if (adapter != required) return false;
-    } else if (!adapter.native()) return false;
-    const value = app.config.editor.get(.debuggers, language.definition.name) orelse return true;
-    for (value.names) |name| if (std.ascii.eqlIgnoreCase(name, adapter.command()) or
-        std.ascii.eqlIgnoreCase(name, adapter.id()) or std.ascii.eqlIgnoreCase(name, adapter.label())) return true;
-    return false;
 }
 
 pub fn failureForSession(err: anyerror) View.Status {
