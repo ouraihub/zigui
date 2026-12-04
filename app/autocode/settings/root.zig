@@ -79,6 +79,7 @@ pub const Config = struct {
     icon_theme_setting: IconThemeSetting = .{},
     languages: language_registry.Registry = .{},
     language_servers: server_registry.Registry = .{},
+    keil_tasks: bool = false,
     lsp_settings: server_settings.Settings = .{},
     terminal: Terminal = .{},
     general: General = .{},
@@ -296,6 +297,7 @@ pub const Config = struct {
         try extension_themes.apply(&self.theme_model, arena, gpa, packs);
         self.languages = try language_registry.Registry.collect(arena, gpa, packs);
         self.language_servers = try server_registry.Registry.collect(arena, gpa, packs, strict);
+        for (packs) |pack| self.keil_tasks = self.keil_tasks or pack.manifest.keil_tasks;
         if (strict) {
             self.icon_themes = try extension_icons.collect(arena, packs);
             try extension_icons.validateEntries(gpa, self.icon_themes);

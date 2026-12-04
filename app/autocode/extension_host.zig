@@ -6,52 +6,7 @@ const page_mod = @import("autocode_shell").extensions_page;
 const Locale = @import("autocode_i18n").Locale;
 const registry = extensions.registry;
 const Allocator = std.mem.Allocator;
-
-const Bundled = struct { row: page_mod.Row, digest: [32]u8 };
-const bundled = [_]Bundled{
-    .{ .row = .{
-        .id = "catppuccin",
-        .name = "Catppuccin",
-        .version = "0.2.27",
-        .description = "Latte, Frappé, Macchiato and Mocha for Autocode.",
-        .authors = "Catppuccin <releases@catppuccin.com>",
-        .enabled = false,
-        .installed = false,
-        .bundled = true,
-    }, .digest = digest("8775f20a3adc1f118d2538fc1288e8959f7fe3c348bef99e3735ab8fd635c2f5") },
-    .{ .row = .{
-        .id = "zig",
-        .name = "Zig",
-        .version = "0.4.2",
-        .description = "Zig and ZON syntax highlighting, with optional local ZLS.",
-        .authors = "Allan Calix <contact@acx.dev>",
-        .enabled = false,
-        .installed = false,
-        .bundled = true,
-        .themes = false,
-        .languages = true,
-        .language_servers = true,
-    }, .digest = digest("3abb5d95cbb929dfac06ba86570f20158d1a53806f60492023baf37b7f2846bb") },
-    // Catppuccin/zed-icons v1.24.0, commit fe864c992c5da1e417e5897b741b7de9b90830e0.
-    .{ .row = .{
-        .id = "catppuccin-icons",
-        .name = "Catppuccin Icons",
-        .version = "1.24.0",
-        .description = "File and folder icons in eight Catppuccin variants.",
-        .authors = "Catppuccin <releases@catppuccin.com>",
-        .enabled = false,
-        .installed = false,
-        .bundled = true,
-        .themes = false,
-        .icon_themes = true,
-    }, .digest = digest("90fc31bd2ebc9731f96d4a106cfa542feeb2746e9ccf56609443c665be1609b3") },
-};
-
-fn digest(comptime hex: []const u8) [32]u8 {
-    var bytes: [32]u8 = undefined;
-    _ = std.fmt.hexToBytes(&bytes, hex) catch unreachable;
-    return bytes;
-}
+const bundled = @import("extension_catalog.zig").bundled;
 
 pub const Host = struct {
     gpa: Allocator,
@@ -185,14 +140,16 @@ pub const Host = struct {
             row.icon_themes = pack.icon_theme_count != 0;
             row.languages = pack.languages.len != 0;
             row.language_servers = pack.manifest.language_servers.len != 0;
+            row.embedded_tasks = pack.manifest.keil_tasks;
             row.description = pack.manifest.description orelse "";
-            row.authors = std.mem.join(arena, ", ", pack.manifest.authors) catch "";
+            row.authors = authorNames(arena, pack.manifest.authors) catch "";
         } else {
             for (entry.provides) |kind| {
                 row.themes = row.themes or std.mem.eql(u8, kind, "themes");
                 row.icon_themes = row.icon_themes or std.mem.eql(u8, kind, "icon_themes");
                 row.languages = row.languages or std.mem.eql(u8, kind, "languages");
                 row.language_servers = row.language_servers or std.mem.eql(u8, kind, "language_servers");
+                row.embedded_tasks = row.embedded_tasks or std.mem.eql(u8, kind, "embedded_tasks");
             }
         }
         return row;
@@ -203,6 +160,17 @@ pub const Host = struct {
             locale.text(prefix);
     }
 };
+
+fn authorNames(arena: Allocator, authors: []const []const u8) Allocator.Error![]const u8 {
+    var names: std.ArrayList(u8) = .empty;
+    for (authors) |author| {
+        const name = std.mem.trim(u8, author[0 .. std.mem.indexOfScalar(u8, author, '<') orelse author.len], " \t");
+        if (name.len == 0 or std.mem.indexOfScalar(u8, name, '@') != null) continue;
+        if (names.items.len != 0) try names.appendSlice(arena, ", ");
+        try names.appendSlice(arena, name);
+    }
+    return names.items;
+}
 
 fn byName(_: void, a: page_mod.Row, b: page_mod.Row) bool {
     return std.ascii.lessThanIgnoreCase(a.name, b.name);
@@ -221,7 +189,7 @@ test "page requests install themes, report failures, and update inventory" {
         \\version = "1.0.0"
         \\schema_version = 1
         \\description = "Night colors"
-        \\authors = ["A", "B"]
+        \\authors = ["A <a@example.test>", "B"]
         \\
     });
     try source.dir.writeFile(t.io, .{ .sub_path = "LICENSE", .data = "MIT\n" });
@@ -302,6 +270,57 @@ fn expectZig(config: *const settings.Config, enabled: bool) !void {
         }
     }
     try t.expect(config.languages.match("zig.txt") == null);
+}
+
+test "bundled PlatformIO highlights only platformio.ini" {
+    const t = std.testing;
+    var config = t.tmpDir(.{});
+    defer config.cleanup();
+    var host: Host = .init(t.allocator, t.io, config.dir);
+    defer host.deinit();
+    for (bundled, &host.bundled_paths) |item, *path| {
+        if (std.mem.eql(u8, item.row.id, "platformio")) path.* = "examples/extensions/platformio";
+    }
+    var page: page_mod.Page = .{};
+    defer page.deinit();
+    host.refresh(&page, .en);
+    try t.expect(page.rows.len == 1 and page.rows[0].languages and !page.rows[0].installed);
+    var installed = host.handle(&page, .en, .{ .install = "platformio" }, null) orelse return error.PlatformIoInstallFailed;
+    defer installed.config.deinit();
+    const entry = installed.config.matchLanguage("firmware/PLATFORMIO.INI") orelse return error.MissingPlatformIo;
+    try t.expectEqualStrings("PlatformIO", entry.definition.name);
+    try t.expect(installed.config.languages.match("project.ini") == null);
+    const query = entry.query orelse return error.MissingPlatformIoQuery;
+    const text = "# 示例\r\n[platformio]\r\n[env:uno]\r\nplatform = atmelavr\r\n" ++
+        "monitor_speed = 115200\r\nlib_deps = https://example.test/lib\r\n" ++
+        "lib_archive = yes\r\nbuild_flags = ${common.flags}\r\n";
+    const spans = try query.highlight(t.allocator, t.io, text);
+    defer t.allocator.free(spans);
+    const expected: []const struct { text: []const u8, scope: []const u8 } = &.{
+        .{ .text = "示例", .scope = "comment" },
+        .{ .text = "platformio", .scope = "type" },
+        .{ .text = "env:uno", .scope = "label" },
+        .{ .text = "platform =", .scope = "keyword" },
+        .{ .text = "atmelavr", .scope = "string" },
+        .{ .text = "monitor_speed", .scope = "property" },
+        .{ .text = "115200", .scope = "number" },
+        .{ .text = "https://example.test/lib", .scope = "string.escape" },
+        .{ .text = "yes", .scope = "boolean" },
+        .{ .text = "${common.flags}", .scope = "constant" },
+    };
+    for (expected) |token| {
+        const offset = std.mem.indexOf(u8, text, token.text).?;
+        const actual = for (spans) |span| {
+            if (span.start <= offset and offset < span.end) break span.scope;
+        } else return error.MissingHighlight;
+        try t.expectEqualStrings(token.scope, actual);
+    }
+    var disabled = host.handle(&page, .en, .{ .disable = "platformio" }, null) orelse return error.PlatformIoDisableFailed;
+    defer disabled.config.deinit();
+    try t.expect(disabled.config.matchLanguage("platformio.ini") == null);
+    var removed = host.handle(&page, .en, .{ .uninstall = "platformio" }, null) orelse return error.PlatformIoUninstallFailed;
+    defer removed.config.deinit();
+    try t.expect(removed.config.languages.match("platformio.ini") == null);
 }
 
 test "query assets control highlight scopes without host changes and a bad update preserves the live version" {
@@ -411,4 +430,26 @@ test "bundled Catppuccin Icons installs as icons and supplies distinct Zig and R
     defer disabled.config.deinit();
     try t.expect(disabled.config.iconThemeNamed("Catppuccin Mocha") == null);
     try t.expect(page.rows[0].icon_themes and !page.rows[0].enabled);
+}
+
+test "bundled Keil manifest enables only its native task adapter" {
+    const t = std.testing;
+    const id = "keil-task-in-autocode";
+    var cfg = t.tmpDir(.{});
+    defer cfg.cleanup();
+    var host: Host = .init(t.allocator, t.io, cfg.dir);
+    defer host.deinit();
+    for (bundled, &host.bundled_paths) |item, *path| {
+        if (std.mem.eql(u8, item.row.id, id)) path.* = "examples/extensions/" ++ id;
+    }
+    var page: page_mod.Page = .{};
+    defer page.deinit();
+    host.refresh(&page, .en);
+    var installed = host.handle(&page, .en, .{ .install = id }, null) orelse return error.KeilCatalogInstallFailed;
+    defer installed.config.deinit();
+    try t.expect(installed.config.keil_tasks and installed.theme == null);
+    try t.expect(page.rows[0].embedded_tasks and !page.rows[0].language_servers);
+    var disabled = host.handle(&page, .en, .{ .disable = id }, null) orelse return error.KeilDisableFailed;
+    defer disabled.config.deinit();
+    try t.expect(!disabled.config.keil_tasks and page.rows[0].embedded_tasks);
 }

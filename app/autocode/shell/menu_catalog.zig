@@ -40,6 +40,7 @@ pub const Command = enum {
     zoom_out,
     reset_zoom,
     reset_all_zoom,
+    embedded_tasks,
 
     /// Stable action names used by persisted global/workspace keymaps.
     pub fn keymapAction(command: Command) []const u8 {
@@ -81,6 +82,7 @@ pub const Command = enum {
             .zoom_out => "autocode::DecreaseBufferFontSize",
             .reset_zoom => "autocode::ResetBufferFontSize",
             .reset_all_zoom => "autocode::ResetAllZoom",
+            .embedded_tasks => "autocode::EmbeddedTasks",
         };
     }
 
@@ -145,6 +147,7 @@ pub const Command = enum {
             .zoom_out => .zoom_out,
             .reset_zoom => .reset_zoom,
             .reset_all_zoom => .reset_all_zoom,
+            .embedded_tasks => .embedded_tasks,
         };
     }
 };
@@ -319,6 +322,7 @@ pub const Group = enum(u8) {
             },
             .run_tasks => &.{
                 unavailable("运行任务", "Spawn Task", ""),
+                run(.embedded_tasks, ""),
                 unavailable("启动调试器", "Start Debugger", "F4"),
                 rule,
                 unavailable("编辑 tasks.json…", "Edit tasks.json…", ""),

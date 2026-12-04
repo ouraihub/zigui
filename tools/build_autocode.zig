@@ -286,6 +286,7 @@ pub fn addWorkbench(
             .{ .name = "autocode_i18n", .module = locale },
         },
     }) }));
+    b.step("test-autocode-extensions", "Test extension installation and language queries").dependOn(&host_test.step);
     test_workbench.dependOn(&host_test.step);
     all.dependOn(&host_test.step);
     const lsp_tests = b.createModule(.{
@@ -338,6 +339,7 @@ pub fn addWorkbench(
     exe.root_module.linkSystemLibrary("iphlpapi", .{});
     exe.root_module.linkSystemLibrary("ole32", .{});
     exe.root_module.linkSystemLibrary("shlwapi", .{});
+    exe.root_module.linkSystemLibrary("advapi32", .{});
     const icon_dir = "app/autocode/platform/windows/";
     exe.root_module.addWin32ResourceFile(.{
         .file = b.path(icon_dir ++ "autocode.rc"),
@@ -346,6 +348,10 @@ pub fn addWorkbench(
     const location_test = b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module }));
     test_workbench.dependOn(&location_test.step);
     b.step("test-autocode-integration", "Run desktop composition and adapter tests").dependOn(&location_test.step);
+    const embedded_tests = b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{ "embedded tasks", "embedded build" } }));
+    const embedded_step = b.step("test-autocode-embedded", "Check local embedded build tasks");
+    embedded_step.dependOn(&embedded_tests.step);
+    embedded_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shell, .filters = &.{"embedded review"} })).step);
     provider_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{ "provider avatar", "Git avatar PNG", "Git avatar JPEG", "invalid inline endpoint", "saved key shortcuts", "route editor saves" } })).step);
     terminal_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{ "restricted project browses", "terminal only accepts" } })).step);
     keymap_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{ "keymap settings hands off", "preferences file preserves", "workspace drafts survive" } })).step);
@@ -367,6 +373,13 @@ pub fn addWorkbench(
         .install_subdir = "catalog/zig",
         .include_extensions = &.{ ".toml", ".scm", "LICENSE" },
     });
+    b.installDirectory(.{
+        .source_dir = b.path("examples/extensions/platformio"),
+        .install_dir = .prefix,
+        .install_subdir = "catalog/platformio",
+        .include_extensions = &.{ ".toml", ".scm", "LICENSE" },
+    });
+    b.installFile("examples/extensions/keil-task-in-autocode/extension.toml", "catalog/keil-task-in-autocode/extension.toml");
     b.installDirectory(.{
         .source_dir = b.path("examples/extensions/catppuccin-icons"),
         .install_dir = .prefix,

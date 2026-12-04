@@ -6,7 +6,7 @@ const spans = @import("spans.zig");
 const Budget = @import("budget.zig").Budget;
 const Allocator = std.mem.Allocator;
 
-pub const Grammar = enum { zig };
+pub const Grammar = enum { ini, zig };
 pub const search = @import("search.zig");
 pub const Span = spans.Span;
 pub const Error = predicates.CompileError || predicates.MatchError || error{
@@ -40,6 +40,7 @@ pub const Query = struct {
     pub fn compile(gpa: Allocator, grammar: Grammar, source: []const u8) Error!Query {
         try checkQuerySource(source);
         const language = switch (grammar) {
+            .ini => c.tree_sitter_ini() orelse return error.IncompatibleGrammar,
             .zig => c.tree_sitter_zig() orelse return error.IncompatibleGrammar,
         };
         var kind: c.TSQueryError = c.TSQueryErrorNone;

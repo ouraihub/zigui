@@ -1,0 +1,3 @@
+name = "PlatformIO"
+grammar = "ini"
+path_suffixes = ["platformio.ini"]

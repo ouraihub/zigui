@@ -27,6 +27,8 @@ pub const Manifest = struct {
     languages: []const []const u8 = &.{},
     /// Declarative LSP launch candidates; parsing does not resolve or execute a command.
     language_servers: []const language_servers.Definition = &.{},
+    /// Opts into the native Keil build adapter; carries no executable or arguments.
+    keil_tasks: bool = false,
 };
 
 const Key = enum {
@@ -41,6 +43,7 @@ const Key = enum {
     icon_themes,
     languages,
     language_servers,
+    embedded_toolchain,
 };
 
 /// Rust Autocode fields whose consumers do not exist yet, or that would run code.
@@ -86,10 +89,18 @@ pub fn parse(arena: Allocator, bytes: []const u8) Error!Manifest {
             .icon_themes => result.icon_themes = try strings(arena, value, limits.max_icon_theme_files, 256),
             .languages => result.languages = try strings(arena, value, 32, 256),
             .language_servers => {}, // Parsed after the package ID has been validated.
+            .embedded_toolchain => {
+                const kind = try string(value, 32);
+                if (!std.mem.eql(u8, kind, "keil")) return error.UnsupportedPackage;
+                result.keil_tasks = true;
+            },
         }
     }
     if (!schema or !validId(result.id) or result.name.len == 0 or result.version.len == 0)
         return error.InvalidManifest;
+    if (result.keil_tasks and (!std.mem.eql(u8, result.id, "keil-task-in-autocode") or
+        result.themes != null or result.icon_themes != null or result.languages.len != 0 or
+        root.object.contains("language_servers"))) return error.UnsupportedPackage;
     if (root.object.get("language_servers")) |servers|
         result.language_servers = try language_servers.parse(arena, servers, result.id);
     return result;

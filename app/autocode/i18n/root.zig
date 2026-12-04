@@ -246,6 +246,7 @@ pub const Message = enum {
     zoom_out,
     reset_zoom,
     reset_all_zoom,
+    embedded_tasks,
 };
 
 const catalog = [@typeInfo(Message).@"enum".field_names.len][2][]const u8{
@@ -485,4 +486,5 @@ const catalog = [@typeInfo(Message).@"enum".field_names.len][2][]const u8{
     .{ "缩小", "Zoom Out" },
     .{ "重置缩放", "Reset Zoom" },
     .{ "重置所有缩放", "Reset All Zoom" },
+    .{ "嵌入式任务", "Embedded Tasks" },
 };

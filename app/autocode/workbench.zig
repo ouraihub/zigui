@@ -44,6 +44,7 @@ pub const Workbench = struct {
     workspace_trust: trust.State = .{},
     editor: editor.State = .{},
     debugger: @import("platform/windows/debugger.zig").Host = .{},
+    embedded_tasks: @import("embedded_tasks_host.zig").Host = .{},
     git_remote: @import("git_remote_host.zig").State = .{},
     window_routing: ?*@import("platform/windows/window_routing.zig").Listener = null,
     close_approved: bool = false,
@@ -114,6 +115,7 @@ pub const Workbench = struct {
         self.debugger.stop(self);
         self.git_remote.deinit(self);
         locations.close(self);
+        self.embedded_tasks.deinit(self);
         self.git_history_request.avatars.deinit(self.allocator);
         trust.deinit(self);
         editor.release(self);
@@ -167,6 +169,7 @@ pub const Workbench = struct {
         editor.beforeFrame(self);
         self.draft_syntax.update(self);
         self.debugger.beforeFrame(self);
+        self.embedded_tasks.beforeFrame(self);
         @import("general_updates.zig").refresh(self);
         coding_partners.poll(self);
         if (self.shell.conversation) |chat| {
@@ -348,6 +351,7 @@ pub const Workbench = struct {
         @import("workspace_code_actions.zig").apply(self);
         editor.afterFrame(self);
         self.debugger.afterFrame(self);
+        self.embedded_tasks.afterFrame(self);
         if (locations.handle(self)) return;
         if (self.shell.agent_chat_enabled) if (self.shell.conversation) |chat| {
             if (chat.pendingSubmission() != null and self.workspace_path != null) _ = trust.validateExecutionRoot(self);
@@ -641,6 +645,8 @@ pub const Workbench = struct {
         }
         const linked = self.shell.workspace.linked_preview;
         old.* = next;
+        if (!next.keil_tasks and self.shell.embedded_tasks.tool == .keil)
+            self.embedded_tasks.stop(self);
         if (!next.editor.flag(.restore_on_file_reopen, null)) self.file_views.clear(self.allocator);
         if (next.editor.flag(.git_disable_git, null)) {
             self.shell.git_branch = null;

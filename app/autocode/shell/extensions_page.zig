@@ -21,6 +21,7 @@ pub const Row = struct {
     language_servers: bool = false,
     themes: bool = true,
     icon_themes: bool = false,
+    embedded_tasks: bool = false,
     /// Error name when the installed copy no longer loads.
     failure: ?[]const u8 = null,
 };
@@ -165,6 +166,7 @@ pub const Page = struct {
             if (row.languages) ui.badge(c, locale.text(.ext_languages), .neutral);
             if (row.themes) ui.badge(c, locale.text(.ext_themes), .neutral);
             if (row.icon_themes) ui.badge(c, locale.text(.ext_icon_themes), .neutral);
+            if (row.embedded_tasks) ui.badge(c, locale.text(.embedded_tasks), .neutral);
             if (row.dev) ui.badge(c, locale.text(.ext_dev), .neutral);
             if (row.bundled) ui.badge(c, locale.text(.ext_bundled), .neutral);
             if (row.failure != null) {

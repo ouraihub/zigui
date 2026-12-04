@@ -91,6 +91,7 @@ pub fn entryFor(
     if (pack.icon_theme_count != 0) try kinds.append(arena, "icon_themes");
     if (pack.languages.len != 0) try kinds.append(arena, "languages");
     if (pack.manifest.language_servers.len != 0) try kinds.append(arena, "language_servers");
+    if (pack.manifest.keil_tasks) try kinds.append(arena, "embedded_tasks");
     return .{
         .id = pack.manifest.id,
         .name = pack.manifest.name,

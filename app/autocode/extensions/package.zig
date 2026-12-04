@@ -27,11 +27,11 @@ pub const Package = struct {
     digest: [Sha256.digest_length]u8,
 
     pub fn themes(p: Package) []const File {
-        return p.files[2..][0..p.theme_count];
+        return if (p.theme_count == 0) &.{} else p.files[2..][0..p.theme_count];
     }
 
     pub fn iconThemes(p: Package) []const File {
-        return p.files[2 + p.theme_count ..][0..p.icon_theme_count];
+        return if (p.icon_theme_count == 0) &.{} else p.files[2 + p.theme_count ..][0..p.icon_theme_count];
     }
 
     /// The bytes of a package-relative resource, or null.
@@ -79,6 +79,11 @@ pub fn read(arena: Allocator, io: Io, dir: Io.Dir) Error!Package {
     }
     var files: std.ArrayList(File) = .empty;
     try files.append(arena, .{ .path = "extension.toml", .bytes = manifest_bytes });
+    // This host-owned adapter ships only a manifest, with no contributed assets.
+    if (manifest.keil_tasks) {
+        if (exists(io, dir, "themes") or exists(io, dir, "icon_themes")) return error.UnsupportedPackage;
+        return .{ .manifest = manifest, .files = files.items, .digest = digest(files.items) };
+    }
     for ([_][]const u8{ "LICENSE", "LICENSE.md" }) |name| {
         const bytes = readFile(arena, io, dir, name, limits.max_license_bytes) catch |err|
             switch (err) {

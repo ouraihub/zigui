@@ -21,6 +21,7 @@ pub fn createModule(
         \\#define PCRE2_CODE_UNIT_WIDTH 8
         \\#include "pcre2.h"
         \\#include <tree_sitter/api.h>
+        \\const TSLanguage *tree_sitter_ini(void);
         \\const TSLanguage *tree_sitter_zig(void);
     );
     const c: Translator = .init(b.dependency("translate_c", .{}), .{
@@ -41,12 +42,18 @@ pub fn createModule(
     });
     native.root_module.addIncludePath(ts_include);
     native.root_module.addIncludePath(b.path("third_party/tree-sitter/lib/src"));
+    native.root_module.addIncludePath(b.path("third_party/tree-sitter-zig/src"));
     native.root_module.addCSourceFile(.{
         .file = b.path("third_party/tree-sitter/lib/src/lib.c"),
         .flags = &.{"-std=gnu11"},
     });
     native.root_module.addCSourceFile(.{
         .file = b.path("third_party/tree-sitter-zig/src/parser.c"),
+        .flags = &.{"-std=c11"},
+    });
+    // Its generated parser header is byte-identical to the copy in tree-sitter-zig.
+    native.root_module.addCSourceFile(.{
+        .file = b.path("third_party/tree-sitter-ini/src/parser.c"),
         .flags = &.{"-std=c11"},
     });
     native.root_module.addIncludePath(pcre_src);

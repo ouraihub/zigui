@@ -218,6 +218,7 @@ fn stop(app: *Workbench) void {
     app.shell.outline.unpin();
     app.definition_target = null;
     app.debugger.stop(app);
+    app.embedded_tasks.stop(app);
     app.git_remote.stop(app);
     app.git_history_request.reset(app);
     @import("terminal_host.zig").stopProject(app);
