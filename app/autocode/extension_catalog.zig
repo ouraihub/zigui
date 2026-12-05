@@ -80,13 +80,13 @@ pub const bundled = [_]Bundled{
         .id = "keil-task-in-autocode",
         .name = "Keil Task for Autocode",
         .version = "0.1.0",
-        .description = "Build and rebuild local Keil µVision projects from Embedded Tasks. Requires an existing Keil installation.",
+        .description = "Build, rebuild and flash local Keil µVision projects. Requires an existing Keil installation.",
         .enabled = false,
         .installed = false,
         .bundled = true,
         .themes = false,
         .embedded_tasks = true,
-    }, .digest = digest("8ee3e8a57cb0ed50292d3b72f44c085c5bddb9084fb12a7820d9a7ed86eb471a") },
+    }, .digest = digest("307b35687afbeb87e73bad06f6706f7954e6f8cca7aa144497ec92ef0b434784") },
 };
 
 fn digest(comptime hex: []const u8) [32]u8 {

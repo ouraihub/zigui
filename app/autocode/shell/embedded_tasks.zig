@@ -4,11 +4,13 @@ const ui = @import("zigui_ui");
 const Locale = @import("autocode_i18n").Locale;
 
 pub const Tool = enum { platformio, keil };
+pub const Operation = enum { build, rebuild, flash };
 pub const Phase = enum { checking, approval, running, succeeded, warnings, failed, canceled };
-pub const Request = enum { pick_tool, pick_project, review, rebuild, approve, cancel };
+pub const Request = enum { pick_tool, pick_project, review, rebuild, flash, approve, cancel };
 
 /// Strings are borrowed from the host for the frame.
 pub const Snapshot = struct {
+    operation: Operation = .build,
     phase: Phase = .checking,
     details: []const u8 = "",
     output: []const u8 = "",
@@ -56,6 +58,7 @@ pub const State = struct {
         ui.text(c, title, .{ .weight = .semibold });
 
         const phase = if (self.snapshot) |snap| snap.phase else null;
+        const flashing = if (self.snapshot) |snap| snap.operation == .flash else false;
         const active = phase == .checking or phase == .approval or phase == .running;
         const gap = c.theme.controls.gap;
         {
@@ -63,7 +66,7 @@ pub const State = struct {
             const body = ui.div(c).wFull().h(0).grow(1).scrollY().gap(gap);
             defer body.end();
             if (self.snapshot) |snap| {
-                ui.text(c, phaseLabel(l, snap.phase), .{ .weight = .semibold, .wrap = true });
+                ui.text(c, phaseLabel(l, snap.phase, flashing), .{ .weight = .semibold, .wrap = true });
                 if (snap.exit_code) |code|
                     ui.textf(c, .{ .wrap = true }, "{s}: {d}", .{ tr(l, "Exit code", "退出代码"), code });
                 if (snap.failure.len != 0) ui.text(c, snap.failure, .{ .wrap = true });
@@ -74,12 +77,16 @@ pub const State = struct {
                 note(c, tr(l, "Install and enable Keil Task for Autocode to build Keil projects. A local µVision installation is also required.", "请安装并启用 Keil Task for Autocode，并在本机安装 µVision，才能构建 Keil 工程。"));
             if (!active) self.drawForm(c, l);
             if (phase == .approval) {
-                note(c, tr(l, "Check the command before approving. Build scripts run with your permissions, without a sandbox.", "批准前请核对命令。构建脚本将以你的权限运行，不受沙箱限制。"));
+                note(c, if (flashing)
+                    tr(l, "Check the project, target and connected probe. Keil will write the target's firmware to the board. Build first if the firmware is out of date.", "请核对工程、目标和已连接的探针。Keil 会将该目标的固件写入板卡；若固件不是最新版，请先构建。")
+                else
+                    tr(l, "Check the command before approving. Build scripts run with your permissions, without a sandbox.", "批准前请核对命令。构建脚本将以你的权限运行，不受沙箱限制。"));
             }
             if (active) note(c, tr(l, "Closing this dialog does not stop a running task. Reopen it to see the log or cancel.", "关闭对话框不会停止正在运行的任务。重新打开即可查看日志或取消任务。"));
+            if (flashing and phase == .running) note(c, tr(l, "Do not disconnect the board or probe. Interrupting may leave the firmware incomplete.", "请勿断开板卡或探针。中断可能导致固件写入不完整。"));
             if (self.snapshot) |snap| {
                 if (active and snap.details.len != 0) ui.text(c, snap.details, .{ .mono = true, .wrap = true });
-                if (snap.output.len != 0) self.drawLog(c, l, snap.output);
+                if (snap.output.len != 0) self.drawLog(c, l, snap.output, flashing);
             }
         }
 
@@ -87,8 +94,10 @@ pub const State = struct {
         const actions = ui.div(c).row().wFull().shrink(0).scrollX().gap(gap);
         defer actions.end();
         if (active) {
-            if (ui.button(c, tr(l, "Cancel Task", "取消任务"), .{ .key = "cancel" }).clicked) self.request = .cancel;
-            if (phase == .approval and ui.button(c, tr(l, "Approve and Build", "批准并构建"), .{
+            const cancel = if (flashing and phase == .running) tr(l, "Interrupt Flash", "中断烧录") else tr(l, "Cancel Task", "取消任务");
+            if (ui.button(c, cancel, .{ .key = "cancel" }).clicked) self.request = .cancel;
+            const approve = if (flashing) tr(l, "Confirm Flash", "确认烧录") else tr(l, "Approve and Build", "批准并构建");
+            if (phase == .approval and ui.button(c, approve, .{
                 .key = "approve",
                 .variant = .primary,
                 .disabled = !eligible or self.snapshot.?.details.len == 0,
@@ -105,6 +114,13 @@ pub const State = struct {
                 .key = "rebuild",
                 .disabled = !ready,
             }).clicked) self.request = .rebuild;
+            if (self.tool == .keil and self.keil_enabled) {
+                const review = ui.button(c, tr(l, "Review Flash", "审核烧录"), .{
+                    .key = "flash",
+                    .disabled = !ready or !filled(&self.target),
+                });
+                if (review.clicked) self.request = .flash;
+            }
         }
         if (ui.button(c, tr(l, "Close", "关闭"), .{ .key = "close", .variant = .ghost }).clicked) {
             dialog.dismiss();
@@ -138,6 +154,7 @@ pub const State = struct {
         if (pathField(c, l, "executable", tr(l, "Build tool executable", "构建工具可执行文件"), tool_hint, tr(l, "Browse for executable", "浏览可执行文件"), executable, !self.allowed)) self.request = .pick_tool;
         if (pathField(c, l, "project", project_label, project_hint, tr(l, "Browse for project file", "浏览项目文件"), project, !self.allowed)) self.request = .pick_project;
         const label = if (keil) tr(l, "Build target (optional)", "构建目标（可选）") else tr(l, "Environment name (optional)", "环境名称（可选）");
+        if (keil) note(c, tr(l, "Flash requires an explicit target name.", "烧录必须填写目标名称。"));
         ui.text(c, label, .{});
         _ = ui.textField(c, label, target, .{
             .key = "target",
@@ -146,11 +163,11 @@ pub const State = struct {
         note(c, tr(l, "Builds use files on disk, not unsaved editor drafts. Save all workspace edits before reviewing a build.", "构建读取磁盘上的文件，不使用编辑器中未保存的草稿。审核构建前，请先保存工作区中的所有修改。"));
     }
 
-    fn drawLog(self: *State, c: *ui.Context, l: Locale, output: []const u8) void {
+    fn drawLog(self: *State, c: *ui.Context, l: Locale, output: []const u8, flashing: bool) void {
         {
             const header = ui.div(c).row().wFull().itemsCenter().gap(c.theme.controls.gap);
             defer header.end();
-            ui.text(c, tr(l, "Build log", "构建日志"), .{ .weight = .semibold });
+            ui.text(c, if (flashing) tr(l, "Flash log", "烧录日志") else tr(l, "Build log", "构建日志"), .{ .weight = .semibold });
             const clipboard = c.clipboard;
             if (ui.button(c, tr(l, "Copy Log", "复制日志"), .{ .key = "copy-log", .disabled = clipboard == null }).clicked)
                 self.copy_failed = !clipboard.?.write(output);
@@ -187,7 +204,15 @@ fn pathField(c: *ui.Context, l: Locale, key: []const u8, label: []const u8, hint
     return ui.button(c, tr(l, "Browse…", "浏览…"), .{ .key = "browse", .accessible_name = browse, .disabled = disabled }).clicked;
 }
 
-fn phaseLabel(l: Locale, phase: Phase) []const u8 {
+fn phaseLabel(l: Locale, phase: Phase, flashing: bool) []const u8 {
+    if (flashing) return switch (phase) {
+        .checking => tr(l, "Preparing flash…", "正在准备烧录…"),
+        .approval => tr(l, "Flash awaiting confirmation", "烧录等待确认"),
+        .running => tr(l, "Flashing…", "正在烧录…"),
+        .succeeded => tr(l, "Flash succeeded", "烧录成功"),
+        .warnings, .failed => tr(l, "Flash failed; check the log", "烧录失败，请查看日志"),
+        .canceled => tr(l, "Flash canceled", "烧录已取消"),
+    };
     return switch (phase) {
         .checking => tr(l, "Preparing build review…", "正在准备构建审核…"),
         .approval => tr(l, "Build awaiting approval", "构建等待批准"),
@@ -265,4 +290,35 @@ test "embedded review is explicit and closing preserves a running task and its f
     try std.testing.expect((try tester.node("Review Build")).semantic.button.disabled);
     try tester.click("PlatformIO");
     try std.testing.expectEqualStrings("", state.project.?.text());
+}
+
+test "embedded review requires an explicit Keil target and a separate flash confirmation" {
+    const t = std.testing;
+    const Harness = struct {
+        state: State = .{ .open = true, .allowed = true, .keil_enabled = true, .tool = .keil },
+        fn draw(self: *@This(), c: *ui.Context) void {
+            self.state.draw(c, .en);
+        }
+    };
+    var harness: Harness = .{};
+    defer harness.state.deinit();
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 720, .h = 700 } });
+    defer tester.deinit();
+    const view = ui.View.init(&harness, Harness.draw);
+    const state = &harness.state;
+    tester.frame(view);
+    try state.executable.?.setText("C:\\Keil\\UV4.exe");
+    try state.project.?.setText("demo.uvprojx");
+    tester.frame(view);
+    try t.expect((try tester.node("Review Flash")).semantic.button.disabled);
+    try state.target.?.setText("Board A");
+    tester.frame(view);
+    try tester.click("Review Flash");
+    try t.expectEqual(Request.flash, state.request.?);
+    state.request = null;
+    state.snapshot = .{ .operation = .flash, .phase = .approval, .details = "demo.uvprojx / Board A" };
+    tester.frame(view);
+    try t.expect(!tester.has("Approve and Build") and state.request == null);
+    try tester.click("Confirm Flash");
+    try t.expectEqual(Request.approve, state.request.?);
 }

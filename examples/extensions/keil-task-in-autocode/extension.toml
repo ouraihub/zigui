@@ -2,5 +2,5 @@ id = "keil-task-in-autocode"
 name = "Keil Task for Autocode"
 version = "0.1.0"
 schema_version = 1
-description = "Build and rebuild local Keil µVision projects from Embedded Tasks. Requires an existing Keil installation."
+description = "Build, rebuild and flash local Keil µVision projects. Requires an existing Keil installation."
 embedded_toolchain = "keil"

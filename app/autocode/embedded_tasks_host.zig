@@ -48,6 +48,7 @@ pub const Host = struct {
                 error.RestrictedWorkspace => message(l, "Open and trust a local project first.", "请先打开并信任本地项目。"),
                 error.KeilDisabled => message(l, "Install and enable Keil Task for Autocode first.", "请先安装并启用 Keil Task for Autocode。"),
                 error.InvalidProject => message(l, "Choose a supported project file inside this workspace.", "请选择当前工作区内受支持的工程文件。"),
+                error.FlashTargetRequired => message(l, "Enter a Keil target name before flashing.", "请先填写 Keil 烧录目标名称。"),
                 error.UnsavedDrafts => message(l, "Save your workspace edits before building.", "请先保存工作区中的修改，再执行构建。"),
                 error.DialogFailed => message(l, "Could not open the file picker. You can enter the path instead.", "无法打开文件选择器，请手动输入路径。"),
                 else => @errorName(err),
@@ -112,7 +113,11 @@ pub const Host = struct {
             .executable = trimmed(executable),
             .project = path,
             .target = trimmed(target),
-            .rebuild = action == .rebuild and view.tool == .keil,
+            .operation = switch (action) {
+                .rebuild => .rebuild,
+                .flash => .flash,
+                else => .build,
+            },
             .waker = app.window.waker(),
         });
     }
@@ -146,8 +151,12 @@ fn relativeProject(a: std.mem.Allocator, root: []const u8, value: []const u8, to
     const input = if (value.len == 0 and tool == .platformio) "platformio.ini" else value;
     const path = try a.dupe(u8, input);
     const base = try a.dupe(u8, root_path);
-    for (path) |*ch| if (ch.* == '\\') { ch.* = '/'; };
-    for (base) |*ch| if (ch.* == '\\') { ch.* = '/'; };
+    for (path) |*ch| if (ch.* == '\\') {
+        ch.* = '/';
+    };
+    for (base) |*ch| if (ch.* == '\\') {
+        ch.* = '/';
+    };
     const rel = if (path.len > base.len and path[base.len] == '/' and std.os.windows.eqlIgnoreCaseWtf8(path[0..base.len], base)) path[base.len + 1 ..] else path;
     if (!files.validRelative(rel)) return error.InvalidProject;
     const valid = switch (tool) {

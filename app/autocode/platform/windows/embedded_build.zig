@@ -27,7 +27,7 @@ pub const Options = struct {
     executable: []const u8,
     project: []const u8,
     target: []const u8,
-    rebuild: bool,
+    operation: View.Operation,
     waker: ?Waker = null,
 };
 
@@ -44,9 +44,11 @@ pub const Run = struct {
     done: std.atomic.Value(bool) = .init(false),
 
     pub fn start(options: Options) !*Run {
+        try validateOperation(options.tool, options.operation, options.target);
         const self = try options.gpa.create(Run);
         errdefer options.gpa.destroy(self);
         self.* = .{ .opts = options, .arena = .init(options.gpa), .env = Map.init(options.gpa) };
+        self.state.operation = options.operation;
         errdefer self.arena.deinit();
         errdefer self.env.deinit();
         const a = self.arena.allocator();
@@ -107,7 +109,7 @@ pub const Run = struct {
         self.mutex.lockUncancelable(self.opts.io);
         if (result) |code| {
             self.state.exit_code = code;
-            self.state.phase = exitPhase(self.opts.tool, code);
+            self.state.phase = exitPhase(self.opts.tool, self.opts.operation, code);
         } else |err| {
             self.state.phase = .failed;
             self.state.failure = @errorName(err);
@@ -150,7 +152,7 @@ pub const Run = struct {
         };
         var temp: ?paths.Temp = if (o.tool == .keil) try paths.Temp.init(a, o.io, root) else null;
         defer if (temp) |*dir| dir.deinit(a, o.io);
-        const args = command(o.tool, o.rebuild, exe, project, o.target, if (temp) |t| t.log else "");
+        const args = command(o.tool, o.operation, exe, project, o.target, if (temp) |t| t.log else "");
         const argv = args.slice();
         var review: std.Io.Writer.Allocating = .init(a);
         try review.writer.print("Tool: {s}\nTool SHA-256: {s}\nProject: {s}\nProject SHA-256: {s}\nWorking directory: {s}\nArguments:", .{
@@ -227,7 +229,7 @@ pub const Run = struct {
         const result: anyerror!u32 = while (true) {
             if (self.canceled.load(.acquire)) break error.Canceled;
             const now = GetTickCount64();
-            if (now >= deadline) break error.BuildTimedOut;
+            if (now >= deadline) break if (self.opts.operation == .flash) error.FlashTimedOut else error.BuildTimedOut;
             const stdout_ready = out.poll(child.stdoutFile());
             const stderr_ready = err.poll(child.stderrFile());
             const drained = stdout_ready or stderr_ready;
@@ -279,6 +281,11 @@ fn validateProject(tool: View.Tool, project: []const u8) !void {
         .keil => std.ascii.endsWithIgnoreCase(last, ".uvprojx") or std.ascii.endsWithIgnoreCase(last, ".uvproj"),
     };
     if (!ok) return error.InvalidProject;
+}
+
+fn validateOperation(tool: View.Tool, operation: View.Operation, target: []const u8) !void {
+    if (tool != .keil and operation != .build) return error.UnsupportedOperation;
+    if (operation == .flash and std.mem.trim(u8, target, " \t").len == 0) return error.FlashTargetRequired;
 }
 
 fn validateTarget(target: []const u8) !void {
@@ -346,7 +353,7 @@ const Args = struct {
         self.len += items.len;
     }
 };
-fn command(tool: View.Tool, rebuild: bool, exe: []const u8, project: []const u8, target: []const u8, log: []const u8) Args {
+fn command(tool: View.Tool, operation: View.Operation, exe: []const u8, project: []const u8, target: []const u8, log: []const u8) Args {
     var args: Args = .{};
     switch (tool) {
         .platformio => {
@@ -354,7 +361,12 @@ fn command(tool: View.Tool, rebuild: bool, exe: []const u8, project: []const u8,
             if (target.len != 0) args.append(&.{ "--environment", target });
         },
         .keil => {
-            args.append(&.{ exe, if (rebuild) "-r" else "-b", project, "-j0" });
+            const flag = switch (operation) {
+                .build => "-b",
+                .rebuild => "-r",
+                .flash => "-f",
+            };
+            args.append(&.{ exe, flag, project, "-j0" });
             if (target.len != 0) args.append(&.{ "-t", target });
             args.append(&.{ "-o", log });
         },
@@ -362,8 +374,8 @@ fn command(tool: View.Tool, rebuild: bool, exe: []const u8, project: []const u8,
     return args;
 }
 
-fn exitPhase(tool: View.Tool, code: u32) View.Phase {
-    return if (code == 0) .succeeded else if (tool == .keil and code == 1) .warnings else .failed;
+fn exitPhase(tool: View.Tool, operation: View.Operation, code: u32) View.Phase {
+    return if (code == 0) .succeeded else if (tool == .keil and operation != .flash and code == 1) .warnings else .failed;
 }
 
 const Tail = struct {
@@ -454,20 +466,25 @@ test "embedded build fixes PlatformIO target and Keil switches" {
     const proj = "C:\\workspace\\board a\\demo.uvprojx";
     const log = "C:\\Temp\\unique\\build.log";
     for ([_]struct { args: Args, want: []const []const u8 }{
-        .{ .args = command(.platformio, false, exe, ini, "release", ""), .want = &.{ exe, "run", "--target", "buildprog", "--disable-auto-clean", "--project-conf", ini, "--environment", "release" } },
-        .{ .args = command(.keil, true, exe, proj, "Board A", log), .want = &.{ exe, "-r", proj, "-j0", "-t", "Board A", "-o", log } },
-        .{ .args = command(.keil, false, exe, proj, "", log), .want = &.{ exe, "-b", proj, "-j0", "-o", log } },
+        .{ .args = command(.platformio, .build, exe, ini, "release", ""), .want = &.{ exe, "run", "--target", "buildprog", "--disable-auto-clean", "--project-conf", ini, "--environment", "release" } },
+        .{ .args = command(.keil, .rebuild, exe, proj, "Board A", log), .want = &.{ exe, "-r", proj, "-j0", "-t", "Board A", "-o", log } },
+        .{ .args = command(.keil, .build, exe, proj, "", log), .want = &.{ exe, "-b", proj, "-j0", "-o", log } },
+        .{ .args = command(.keil, .flash, exe, proj, "Board A", log), .want = &.{ exe, "-f", proj, "-j0", "-t", "Board A", "-o", log } },
     }) |case| {
         try t.expectEqual(case.want.len, case.args.len);
         for (case.want, case.args.slice()) |want, actual| try t.expectEqualStrings(want, actual);
     }
     try t.expectError(error.InvalidTarget, validateTarget("-f"));
+    try t.expectError(error.FlashTargetRequired, validateOperation(.keil, .flash, " "));
+    try t.expectError(error.UnsupportedOperation, validateOperation(.platformio, .flash, "uno"));
 }
 
 test "embedded build distinguishes Keil warnings from exit failures" {
-    try std.testing.expectEqual(View.Phase.warnings, exitPhase(.keil, 1));
-    try std.testing.expectEqual(View.Phase.failed, exitPhase(.keil, 2));
-    try std.testing.expectEqual(View.Phase.failed, exitPhase(.platformio, 1));
+    try std.testing.expectEqual(View.Phase.warnings, exitPhase(.keil, .build, 1));
+    try std.testing.expectEqual(View.Phase.failed, exitPhase(.keil, .build, 2));
+    try std.testing.expectEqual(View.Phase.failed, exitPhase(.platformio, .build, 1));
+    try std.testing.expectEqual(View.Phase.succeeded, exitPhase(.keil, .flash, 0));
+    try std.testing.expectEqual(View.Phase.failed, exitPhase(.keil, .flash, 1));
 }
 
 test "embedded build decodes a Windows log tail after a partial UTF-16 code unit" {
