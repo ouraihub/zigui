@@ -407,6 +407,7 @@ pub const Config = struct {
             self.general.trust_all_worktrees = baseline.trust_all_worktrees;
             self.general.private_files = baseline.private_files;
             self.general.redact_private_values = baseline.redact_private_values;
+            self.general.log_level = baseline.log_level;
             self.lsp_settings = base_lsp;
             self.terminal.shell = base_terminal.shell;
             self.terminal.env = base_terminal.env;

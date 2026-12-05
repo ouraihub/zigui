@@ -13,6 +13,8 @@ pub const Controller = struct {
     worker: ?*Turn = null,
     catalog_worker: ?*Turn = null,
     reducer_failed: bool = false,
+    logger: base.Logger = .disabled,
+    trace_clock: ?base.log.MonotonicClock = null,
 
     pub fn receive(self: *Controller, chat: *Chat, prefs: *const @import("autocode_settings_contract").editor.Settings, audible: bool) void {
         if (self.catalog_worker) |catalog| chat.native_models = catalog.catalog();
@@ -20,6 +22,8 @@ pub const Controller = struct {
         const run = chat.running.?;
         var queue: [Turn.capacity]events.Event = undefined;
         const batch = worker.take(&queue);
+        const guard = batch.trace.associatePanic();
+        defer guard.restore();
         for (queue[0..batch.len]) |event| {
             defer Turn.release(chat.allocator, event);
             if (run.stopping or self.reducer_failed) continue;
@@ -29,6 +33,7 @@ pub const Controller = struct {
             }
             chat.apply(run, event) catch {
                 self.reducer_failed = true;
+                worker.reductionFailed();
                 worker.stop();
                 chat.running.?.stopping = true;
                 continue;
@@ -41,7 +46,7 @@ pub const Controller = struct {
             }
         }
         if (batch.result) |result| {
-            const outcome = if (self.reducer_failed) .failed else result.outcome;
+            const outcome = if (self.reducer_failed) .failed else if (run.stopping and result.outcome == .completed) .canceled else result.outcome;
             chat.finish(run, outcome, result.missing);
             if (audible) switch (outcome) {
                 .completed => prefs_host.sound(prefs, .done),
@@ -49,6 +54,7 @@ pub const Controller = struct {
                 .canceled => {},
             };
             if (result.selection_failed and !self.reducer_failed) chat.modelRejected(run.session);
+            worker.finish(outcome);
             self.deinit();
         }
     }
@@ -92,6 +98,8 @@ pub const Controller = struct {
                 const worker = self.worker orelse return false;
                 const run = chat.running.?;
                 if (chat.active != run.session or run.turn != reply.turn or run.stopping) return false;
+                const guard = worker.trace().associatePanic();
+                defer guard.restore();
                 if (worker.reply(reply.id, reply.decision)) chat.markReply(run, reply);
             },
             .send, .retry => |index| {
@@ -116,9 +124,21 @@ pub const Controller = struct {
                     waker.wake();
                     return false;
                 }
+                var span: ?base.log.Span = if (self.trace_clock) |clock| blk: {
+                    var seed: [8]u8 = undefined;
+                    io.randomSecure(&seed) catch io.random(&seed);
+                    var random = std.Random.DefaultPrng.init(@bitCast(seed));
+                    const trace = base.TraceId.generate(random.random());
+                    break :blk base.log.Span.start(self.logger, clock, trace);
+                } else null;
+                const guard = (if (span) |value| value.trace else base.TraceId.none).associatePanic();
+                defer guard.restore();
+                if (span) |*value| value.event(.debug, "app.agent.turn.started", .{ .backend = request.backend });
                 // A retry prompt is owned by the transcript; a fresh prompt by the draft.
                 // Begin copies before clearing the draft, then borrow from the transcript.
-                const run = chat.begin(index, request.prompt, retry) catch {
+                const run = chat.begin(index, request.prompt, retry) catch |err| {
+                    const code: base.Code = if (err == error.OutOfMemory) .out_of_memory else .invalid_input;
+                    if (span) |*value| value.finish("app.agent.turn.finished", .{ .failure = code }, .{ .backend = request.backend });
                     chat.submissionFailed(index);
                     waker.wake();
                     return false;
@@ -136,11 +156,19 @@ pub const Controller = struct {
                     self.config,
                     request.model,
                     request.effort,
-                ) catch {
+                    span,
+                ) catch |err| {
+                    const code: base.Code = switch (err) {
+                        error.InvalidPrompt => .invalid_input,
+                        error.OutOfMemory => .out_of_memory,
+                        else => .unavailable,
+                    };
+                    if (span) |*value| value.finish("app.agent.turn.finished", .{ .failure = code }, .{ .backend = request.backend });
                     chat.finish(run, .failed, false);
                     waker.wake();
                     return false;
                 };
+                span = null; // The worker now owns the only finishable span.
                 waker.wake();
                 return true;
             },
@@ -151,6 +179,8 @@ pub const Controller = struct {
 
     pub fn stop(self: *Controller, chat: *Chat) void {
         const worker = self.worker orelse return;
+        const guard = worker.trace().associatePanic();
+        defer guard.restore();
         chat.running.?.stopping = true;
         worker.stop();
     }
@@ -160,16 +190,20 @@ pub const Controller = struct {
         chat.intent = null;
         chat.model_refresh = false;
         chat.native_models = .idle;
-        if (self.worker) |worker| worker.stop();
+        self.stop(chat);
         self.closeCatalog();
-        if (self.worker == null) return;
+        const worker = self.worker orelse return;
         const run = chat.running.?;
-        self.deinit();
+        const guard = worker.trace().associatePanic();
+        defer guard.restore();
+        worker.dispose(.canceled);
+        self.worker = null;
+        self.reducer_failed = false;
         chat.finish(run, .canceled, false);
     }
 
     pub fn deinit(self: *Controller) void {
-        if (self.worker) |worker| worker.deinit();
+        if (self.worker) |worker| worker.dispose(if (self.reducer_failed) .failed else null);
         self.worker = null;
         self.reducer_failed = false;
     }

@@ -17,6 +17,9 @@ const locations = @import("workspace_locations.zig");
 const routing = @import("platform/windows/window_routing.zig");
 const editor_session = @import("workspace_editor_session.zig");
 const conversation_history = @import("conversation_history.zig");
+const panic_log = @import("platform/windows/panic_log.zig");
+
+pub const panic = panic_log.Panic;
 
 const ProviderHost = @import("model_services_adapter.zig").Host;
 const ModelServices = @import("autocode_model_services").Service;
@@ -37,6 +40,8 @@ test {
     _ = @import("keymap_host_test.zig");
     _ = @import("git_avatar_host.zig");
     _ = conversation_history;
+    _ = @import("log_viewer_memory.zig");
+    _ = @import("workbench.zig");
 }
 
 pub fn main(init: std.process.Init) !void {
@@ -50,15 +55,23 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const exe_dir = try runtime_dirs.openExeDir(io);
     defer exe_dir.close(io);
-    const logs = try runtime_dirs.openChild(io, exe_dir, "logs");
-    defer logs.close(io);
-    var sink = try base.FileSink.open(io, logs, "autocode.log", base.FileSink.default_max_bytes);
-    defer sink.deinit();
-    const log = base.Logger.init(sink.sink(), base.log.ioClock(&io), .info);
+    const logs = runtime_dirs.openChild(io, exe_dir, "logs") catch null;
+    defer if (logs) |dir| dir.close(io);
+    if (logs) |dir| panic_log.install(io, dir, init.gpa);
     const config_dir = try runtime_dirs.openConfig(io, exe_dir, options.config_dir);
     defer config_dir.close(io);
     var config = try settings.Config.load(init.gpa, io, config_dir);
     defer config.deinit();
+    var log_memory = settings_window.LogMemorySink.init(init.gpa, io);
+    defer log_memory.deinit();
+    var sink: base.DatedFileSink = undefined;
+    const level_choice = logLevel(init.environ_map.get("AUTOCODE_LOG"), config.general.log_level);
+    const log: base.Logger = if (level_choice.level) |level| blk: {
+        if (logs) |dir| sink = .open(io, dir, "autocode", base.DatedFileSink.default_keep, base.FileSink.default_max_bytes);
+        break :blk .init(log_memory.sink(if (logs != null) sink.sink() else null), base.log.ioClock(&io), level);
+    } else .disabled;
+    if (level_choice.invalid) log.warn("app.logging.invalid_level", .{ .code = base.Code.invalid_input });
+    log.debug("app.logging.debug_enabled", .{});
     const target = if (smoke) null else locations.startupTarget(init.gpa, io, options) catch null;
     defer if (target) |value| value.deinit(init.gpa);
     if (target) |value| {
@@ -117,6 +130,7 @@ pub fn main(init: std.process.Init) !void {
         },
         .engine_manager = &engines,
     };
+    settings_window.installLogViewer(&app, logs, &log_memory);
     app.shell.showConversationWorkspace(&chat, &terminal);
     var model_services = ModelServices.init(init.gpa, io, config_dir);
     defer model_services.deinit();
@@ -202,6 +216,7 @@ pub fn main(init: std.process.Init) !void {
     var listener: routing.Listener = .{};
     defer listener.deinit();
     defer app.deinit();
+    defer window.destroy();
     defer if (!smoke) history.save(&chat) catch {
         chat.history_unavailable = true;
         log.warn("app.chat.history_save_failed", .{ .code = base.Code.storage });
@@ -229,6 +244,23 @@ pub fn main(init: std.process.Init) !void {
     log.info("app.workbench.started", .{});
     window.run();
     log.info("app.workbench.closed", .{});
+}
+
+const LogLevel = struct { level: ?base.log.Level, invalid: bool = false };
+
+fn logLevel(override: ?[]const u8, configured: settings.General.LogLevel) LogLevel {
+    const value = override orelse return .{ .level = if (configured == .debug) .debug else .info };
+    if (std.mem.eql(u8, value, "off")) return .{ .level = null };
+    return .{ .level = std.meta.stringToEnum(base.log.Level, value) orelse return .{ .level = .info, .invalid = true } };
+}
+
+test "startup log level honors preference, environment override and invalid fallback" {
+    const t = std.testing;
+    try t.expectEqual(LogLevel{ .level = .info }, logLevel(null, .info));
+    try t.expectEqual(LogLevel{ .level = .debug }, logLevel(null, .debug));
+    try t.expectEqual(LogLevel{ .level = .warn }, logLevel("warn", .debug));
+    try t.expectEqual(LogLevel{ .level = null }, logLevel("off", .debug));
+    try t.expectEqual(LogLevel{ .level = .info, .invalid = true }, logLevel("unknown", .debug));
 }
 
 fn agentHome(io: std.Io, env: *const std.process.Environ.Map) ?[]const u8 {

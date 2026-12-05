@@ -31,17 +31,21 @@ pub const State = struct {
     last_selected: ?[]u8 = null,
     focused_generation: ?usize = null,
     window_active: bool = false,
-    pending_format: ?struct { generation: usize, revision: u64, started_at: u64, token: u64, autosave: bool, external: bool } = null,
+    pending_format: ?struct { generation: usize, revision: u64, started_at: u64, token: u64, autosave: bool, external: bool, span: @import("zigui_base").log.Span } = null,
     prettier_job: ?*prettier.Job = null,
     format_token: u64 = 0,
     open_attempted: bool = false,
 
     pub fn cancelPendingFormat(self: *State) void {
-        if (self.pending_format) |pending| if (pending.external) self.prettier_job.?.cancel();
+        if (self.pending_format) |*pending| {
+            if (pending.external) self.prettier_job.?.cancel();
+            pending.span.finish("app.editor.save_finished", .{ .failure = .canceled }, .{ .autosave = pending.autosave });
+        }
         self.pending_format = null;
     }
 
     pub fn deinit(self: *State, gpa: Allocator) void {
+        self.cancelPendingFormat();
         if (self.prettier_job) |job| {
             job.cancel();
             job.deinit();

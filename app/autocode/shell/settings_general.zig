@@ -36,6 +36,10 @@ pub fn draw(self: *Page, c: *ui.Context, locale: Locale, page: ui.Div, entry: na
         grid.toggle(.use_system_prompts, .{ .en = "Use System Prompts", .zh = "使用系统对话框" }, .{ .en = "Use native dialogs for project confirmations.", .zh = "使用系统原生对话框确认项目操作。" });
         grid.toggle(.redact_private_values, .{ .en = "Redact Private Values", .zh = "隐藏私密值" }, .{ .en = "Hide private file contents in previews and search results when enabled.", .zh = "开启后，预览和搜索结果不显示私密文件的内容。" });
         grid.json("private_files", .{ .en = "Private Files", .zh = "私密文件" }, .{ .en = "Glob patterns used to identify private files.", .zh = "用于识别私密文件的路径 Glob 模式。" });
+        grid.select(.log_level, .{ .en = "Log Level", .zh = "日志级别" }, .{ .en = "Applies on next launch. Debug adds diagnostic records.", .zh = "下次启动生效。Debug 会增加诊断记录。" }, &.{
+            .{ .en = "Info", .zh = "信息" },
+            .{ .en = "Debug", .zh = "调试" },
+        });
         grid.select(.cli_default_open_behavior, .{ .en = "CLI Default Open Behavior", .zh = "命令行默认打开方式" }, .{ .en = "Where autocode <path> opens a path when no window flag is supplied.", .zh = "未指定窗口参数时，autocode <path> 打开路径的位置。" }, &open_choices);
         grid.toggle(.reveal_if_open, .{ .en = "Reveal If Open", .zh = "已打开时直接显示" }, .{ .en = "Reuse the open document without reloading it.", .zh = "直接显示已打开的文档，不重新加载。" });
         grid.select(.default_open_behavior, .{ .en = "Default Open Behavior", .zh = "默认打开方式" }, .{ .en = "Where projects opened from the interface appear.", .zh = "从界面打开项目时使用的窗口。" }, &open_choices);

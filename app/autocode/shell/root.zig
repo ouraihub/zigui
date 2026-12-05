@@ -574,6 +574,7 @@ pub const Shell = struct {
 };
 
 test {
+    _ = @import("log_viewer_test.zig");
     _ = @import("sidebar_test.zig");
     _ = @import("app_menu_test.zig");
     _ = @import("center_test.zig");

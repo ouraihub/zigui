@@ -61,3 +61,18 @@ test "invalid local settings prevent an extension uninstall from publishing" {
     try t.expect(published.projectNamedTheme("Moon") != null);
     try t.expect(active.projectNamedTheme("Moon") != null);
 }
+
+test "log level persists across relaunch without overriding other JSONC settings" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "settings.json", .data = "{\"logs\":{\"level\": /* keep */ \"info\"},\"auto_update\":false}" });
+    var saved = try Config.saveGeneral(t.allocator, t.io, tmp.dir, .{ .log_level = .debug });
+    defer saved.deinit();
+    var reloaded = try Config.load(t.allocator, t.io, tmp.dir);
+    defer reloaded.deinit();
+    try t.expectEqual(.debug, reloaded.general.log_level);
+    try t.expect(!reloaded.general.auto_update);
+    const bytes = try tmp.dir.readFileAlloc(t.io, "settings.json", t.allocator, .limited(4096));
+    defer t.allocator.free(bytes);
+    try t.expect(std.mem.find(u8, bytes, "/* keep */") != null);
+}

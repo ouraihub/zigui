@@ -83,6 +83,7 @@ pub fn build(b: *std.Build) void {
     cf.setCwd(b.path("."));
     cf.expectExitCode(1);
     cf.expectStdErrMatch("which may carry user data");
+    cf.expectStdErrMatch("log field 'wrapped'");
     cf.has_side_effects = true;
     compile_fail.dependOn(&cf.step);
     test_step.dependOn(&cf.step);
@@ -153,7 +154,10 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = optimize,
         }));
-        const install_demo = b.addInstallArtifact(demo, .{ .dest_sub_path = "zigui-demo.exe" });
+        const install_demo = b.addInstallArtifact(demo, .{
+            .dest_sub_path = "demos/zigui-demo.exe",
+            .pdb_dir = .disabled,
+        });
         b.getInstallStep().dependOn(&install_demo.step);
     }
     const ui_unit = b.addRunArtifact(b.addTest(.{ .root_module = ui }));

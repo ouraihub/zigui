@@ -208,6 +208,16 @@ fn checkSettingsWindow(app: *Workbench) !void {
     if (app.shell.preferences.section != .partners) return error.CodingPartnersMissing;
     try clickWindow(child, app.shell.locale.text(.model_services));
     if (app.shell.preferences.section != .services) return error.ModelServicesMissing;
+    const page = &app.shell.preferences;
+    page.show(.developer);
+    page.topic_index = 1;
+    child.frame();
+    child.frame();
+    const search = if (app.shell.locale == .en) "Search logs" else "搜索日志";
+    for (child.ctx.nodes.items) |node| {
+        if (node.interactive and std.mem.eql(u8, node.name orelse "", search)) break;
+    } else return error.LogViewerMissing;
+    if (page.logs.snapshot == null) return error.LogViewerSnapshotMissing;
     try clickWindow(child, "Close");
     child.pump();
     if (!child.closed or app.shell.preferences.open or window.closed) return error.SettingsWindowCloseFailed;

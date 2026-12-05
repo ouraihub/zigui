@@ -201,23 +201,7 @@ pub const Workbench = struct {
             self.git_branch = branch;
             @import("title_worktree_host.zig").updateTitle(self);
         }
-        if (update.tree) |tree| {
-            if (tree) |snapshot| {
-                const reveal = !self.shell.workspace.canRevealSelection();
-                if (self.snapshot) |*old| old.deinit();
-                self.snapshot = snapshot;
-                update.tree = null;
-                self.shell.workspace.setEntries(self.snapshot.?.items());
-                self.shell.workspace.status = .ready;
-                if (reveal) _ = self.shell.workspace.autoRevealSelection(self.allocator);
-            } else |err| switch (err) {
-                error.Canceled => {}, // Shutdown has no user-visible result.
-                else => {
-                    self.shell.workspace.status = .failed;
-                    self.log.err("app.workspace.scan_failed", .{ .code = base.Code.storage });
-                },
-            }
-        }
+        file_scan.receiveTree(self, &update.tree);
         const space = &self.shell.workspace;
         defer if (update.git) |markers| {
             if (space.selection != null and self.generation.isCurrent(update.git_generation)) {
@@ -358,6 +342,7 @@ pub const Workbench = struct {
             const cwd = trust.agentDirectory(self);
             self.agent.refreshCatalog(chat, if (cwd != null) self.agent_home else null, self.io, self.window.waker());
             const source = if (cwd != null) if (chat.pendingSubmission()) |request| self.agentSource(request) else null else null;
+            agent_chat_host.syncTrace(self);
             if (self.agent.handle(chat, cwd, if (self.workspace_path != null) self.workspace_trust.inode else null, self.io, self.window.waker(), source)) {
                 if (source) |selection| self.model_services.?.service.advanceKey(selection.id);
             }
@@ -455,6 +440,9 @@ pub const Workbench = struct {
             .gpa = self.allocator,
             .io = self.io,
             .waker = self.window.waker(),
+            .logger = self.log,
+            .trace_clock = base.log.ioMonotonicClock(&self.io),
+            .format_trace = if (self.editor.pending_format) |*pending| .{ .token = pending.token, .parent = pending.span.context() } else null,
             .root = trust.executionRoot(self),
             .root_inode = self.workspace_trust.inode,
             .allowed = trust.executionAllowed(self) and !private,
@@ -559,13 +547,19 @@ pub const Workbench = struct {
         var picked: ?[]u8 = null;
         defer if (picked) |path| self.allocator.free(path);
         if (request == .import) {
-            picked = self.window.pickPath(self.allocator, locale.text(.ext_import_title), .folder) catch {
-                self.log.warn("app.extensions.picker_failed", .{ .code = base.Code.unavailable });
+            const logging = @import("operation_log.zig");
+            var span = logging.start(self.log, &self.io, "app.extensions.change_started");
+            const guard = span.context().trace.associatePanic();
+            defer guard.restore();
+            picked = self.window.pickPath(self.allocator, locale.text(.ext_import_title), .folder) catch |err| {
+                span.finish("app.extensions.change_finished", logging.failure(err, .unavailable), .{ .operation = std.meta.activeTag(request) });
                 page.notice = locale.text(.ext_action_failed);
                 self.window.waker().wake();
                 return;
             };
-            if (picked == null or self.window.closed) return;
+            const outcome: base.log.Outcome = if (picked == null or self.window.closed) .{ .failure = .canceled } else self.changeExtensionImpl(request, picked);
+            span.finish("app.extensions.change_finished", outcome, .{ .operation = std.meta.activeTag(request) });
+            return;
         }
         self.changeExtension(request, picked);
     }
@@ -576,19 +570,29 @@ pub const Workbench = struct {
         request: @import("autocode_shell").extensions_page.Request,
         picked: ?[]const u8,
     ) void {
-        const host = self.extensions orelse return;
+        const logging = @import("operation_log.zig");
+        var span = logging.start(self.log, &self.io, "app.extensions.change_started");
+        const guard = span.context().trace.associatePanic();
+        defer guard.restore();
+        const outcome = self.changeExtensionImpl(request, picked);
+        span.finish("app.extensions.change_finished", outcome, .{ .operation = std.meta.activeTag(request) });
+    }
+
+    fn changeExtensionImpl(self: *Workbench, request: @import("autocode_shell").extensions_page.Request, picked: ?[]const u8) base.log.Outcome {
+        if (request == .import and picked == null) return .{ .failure = .canceled };
+        const host = self.extensions orelse return .{ .failure = .unavailable };
         const page = &self.shell.extensions;
         const locale = self.shell.locale;
         defer self.window.waker().wake();
         if (request == .revoke_lsp) {
-            self.language.revoke(&self.shell.workspace.lsp, self.allocator, self.io, request.revoke_lsp) catch {
+            self.language.revoke(&self.shell.workspace.lsp, self.allocator, self.io, request.revoke_lsp) catch |err| {
                 page.notice = locale.text(.lsp_failed);
-                return;
+                return @import("operation_log.zig").failure(err, .unavailable);
             };
             page.notice = locale.text(.lsp_revoked);
-            return;
+            return .success;
         }
-        const result = host.handle(page, locale, request, picked) orelse return;
+        const result = host.handle(page, locale, request, picked) orelse return .{ .failure = .unavailable };
         const next = result.config;
         const picker = &self.shell.theme_picker;
         const confirmed = picker.confirmedName();
@@ -614,6 +618,7 @@ pub const Workbench = struct {
             if (!theme.has_colors) self.shell.showProjectSidebar();
             if (!select.openPackage(theme.id())) page.notice = locale.text(.ext_themes_unavailable);
         }
+        return .success;
     }
 
     /// Moves the new snapshot into the live slot and rebinds every borrowed consumer.
@@ -742,4 +747,32 @@ pub const Workbench = struct {
 
 fn withoutBom(bytes: []const u8) []const u8 {
     return if (std.mem.startsWith(u8, bytes, "\xef\xbb\xbf")) bytes[3..] else bytes;
+}
+
+test "operation log records extension success, failure and cancellation without package names" {
+    const t = std.testing;
+    const io = t.io;
+    var target = t.tmpDir(.{});
+    defer target.cleanup();
+    var config = try settings.Config.load(t.allocator, io, target.dir);
+    defer config.deinit();
+    var host = ExtensionHost.init(t.allocator, io, target.dir);
+    defer host.deinit();
+    var sink = base.MemorySink.init(t.allocator, io);
+    defer sink.deinit();
+    var text = try ui.FakeText.init(t.allocator);
+    defer text.deinit();
+    var window: ui.platform.Window = undefined;
+    var app: Workbench = .{ .allocator = t.allocator, .config = &config, .config_dir = target.dir, .window = &window, .io = io, .log = .init(sink.sink(), base.log.ioClock(&io), .info), .extensions = &host };
+    try window.init(t.allocator, text.system(), ui.View.init(&app.shell, Shell.view), .{ .visible = false, .gpu = null });
+    defer window.deinit();
+    defer app.deinit();
+
+    var path: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const len = try std.Io.Dir.cwd().realPathFile(t.io, "examples/extensions/zig", &path);
+    app.changeExtension(.import, path[0..len]);
+    try t.expect(app.config.matchLanguage("sample.zig") != null);
+    app.changeExtension(.{ .install = "unlisted-private-package" }, null);
+    app.changeExtension(.import, null);
+    try @import("operation_log.zig").expectTerminals(&sink, "app.extensions.change_finished", &.{ "ok", "failed", "canceled" }, "unlisted-private-package");
 }

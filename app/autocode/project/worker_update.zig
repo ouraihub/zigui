@@ -23,8 +23,8 @@ pub const History = struct {
 
 /// Results transfer ownership to the UI in `take`.
 pub const Update = struct {
-    tree: ?project.Error!project.Snapshot = null,
-    finder: ?project.Error!project.Snapshot = null,
+    tree: ?project.ScanResult = null,
+    finder: ?project.ScanResult = null,
     preview: ?Preview = null,
     preview_linked: bool = false,
     generation: u64 = 0,
@@ -40,8 +40,8 @@ pub const Update = struct {
     watch_failed: bool = false,
 
     pub fn deinit(self: *Update, allocator: Allocator) void {
-        clearSnapshot(self.tree);
-        clearSnapshot(self.finder);
+        if (self.tree) |*scan| scan.discard(.canceled);
+        if (self.finder) |*scan| scan.discard(.canceled);
         if (self.preview) |p| switch (p) {
             .bytes, .binary => |bytes| allocator.free(bytes),
             .failure => {},
@@ -52,13 +52,6 @@ pub const Update = struct {
         self.clearHistory();
         self.clearCommitFiles();
         self.* = .{};
-    }
-
-    pub fn clearSnapshot(slot: ?project.Error!project.Snapshot) void {
-        if (slot) |result| if (result) |snapshot| {
-            var owned = snapshot;
-            owned.deinit();
-        } else |_| {};
     }
 
     pub fn clearGitPanel(self: *Update) void {

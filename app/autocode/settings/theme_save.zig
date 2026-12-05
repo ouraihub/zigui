@@ -160,6 +160,7 @@ pub fn patchGeneral(arena: Allocator, source: []const u8, change: contract.Gener
     if (root != .object) return error.InvalidSettings;
     const key = @tagName(change);
     const path: []const []const u8 = switch (change) {
+        .log_level => &.{ "logs", "level" },
         .restore_unsaved_buffers, .trust_all_worktrees => &.{ "session", key },
         else => &.{key},
     };

@@ -344,6 +344,9 @@ pub fn validateRelative(path: []const u8) Error!void {
     }
 }
 
+pub const ScanOperation = @import("scan_operation.zig").ScanOperation;
+pub const ScanResult = @import("scan_operation.zig").ScanResult;
+
 /// Background project I/O on the Windows workbench host.
 pub const Worker = if (builtin.os.tag == .windows) @import("worker.zig").Worker else void;
 

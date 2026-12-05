@@ -8,6 +8,7 @@ const protocol = @import("protocol.zig");
 const grants = @import("grants.zig");
 const uri = @import("uri.zig");
 const lsp = @import("session.zig");
+const tracing = @import("tracing.zig");
 const Allocator = std.mem.Allocator;
 const Dir = std.Io.Dir;
 const Io = std.Io;
@@ -35,8 +36,11 @@ const Preparation = struct {
     worker: std.Thread = undefined,
     done: std.atomic.Value(bool) = .init(false),
     result: anyerror!Plan = error.PreparationFailed,
+    trace: base.TraceId = .none,
 
     fn run(self: *Preparation, io: Io, waker: base.Waker, runtime: Runtime, root: []const u8, server: settings.server_registry.Resolved) void {
+        const guard = self.trace.associatePanic();
+        defer guard.restore();
         self.result = prepare(self.arena.allocator(), io, runtime, root, server);
         self.done.store(true, .release);
         waker.wake();
@@ -90,6 +94,7 @@ pub const Navigation = struct {
 pub const Controller = struct {
     runtime: ?Runtime = null,
     preparation: ?*Preparation = null,
+    startup: ?base.log.Span = null,
     plan: ?Plan = null,
     session: ?*lsp.Session = null,
     diagnostics: ?lsp.Update.Diagnostics = null,
@@ -120,6 +125,7 @@ pub const Controller = struct {
     fn stop(self: *Controller, view: *View, gpa: Allocator) void {
         if (self.session) |session| session.deinit();
         self.session = null;
+        tracing.finishStartup(&self.startup, if (self.plan != null) .approval else .prepare, .{ .failure = .canceled });
         self.plan = null;
         self.synced = null;
         self.pull_generation = null;
@@ -254,6 +260,9 @@ pub const Controller = struct {
         gpa: Allocator,
         io: Io,
         waker: base.Waker,
+        logger: base.Logger = .disabled,
+        trace_clock: ?base.log.MonotonicClock = null,
+        format_trace: ?struct { token: u64, parent: base.log.SpanContext } = null,
         allowed: bool,
         root: ?[]const u8,
         root_inode: Io.File.INode,
@@ -283,7 +292,10 @@ pub const Controller = struct {
             if (self.offered != s.definition) {
                 self.reset(view, ctx.gpa);
                 self.offered = s.definition;
-                self.begin(view, ctx, runtime, s) catch failed(view, .unavailable);
+                self.begin(view, ctx, runtime, s) catch |err| {
+                    tracing.finishStartup(&self.startup, .prepare, tracing.failure(err, .unavailable));
+                    failed(view, .unavailable);
+                };
             }
         }
         if (server == null) {
@@ -399,7 +411,11 @@ pub const Controller = struct {
                     const server = ctx.server orelse return;
                     if (self.offered != server.definition or ctx.text == null) return;
                     const plan = self.plan orelse return;
-                    grants.save(ctx.gpa, ctx.io, runtime.config, plan.key, if (intent == .approve) .allow else .deny) catch {
+                    const guard = tracing.trace(self.startup).associatePanic();
+                    defer guard.restore();
+                    tracing.startupEvent(self.startup, .approval);
+                    grants.save(ctx.gpa, ctx.io, runtime.config, plan.key, if (intent == .approve) .allow else .deny) catch |err| {
+                        tracing.finishStartup(&self.startup, .approval, tracing.failure(err, .storage));
                         self.stop(view, ctx.gpa);
                         failed(view, .failed);
                         return;
@@ -440,7 +456,11 @@ pub const Controller = struct {
             for ([_]?View.AssistRequest{ foreground, format } ++ document) |item| {
                 const request = item orelse continue;
                 if (ctx.revision != request.revision) continue;
-                session.assist(ctx.generation, request) catch {
+                const parent = if (request.kind == .format) blk: {
+                    const pending = ctx.format_trace orelse break :blk null;
+                    break :blk if (pending.token == request.token) pending.parent else null;
+                } else null;
+                session.assistWithParent(ctx.generation, request, parent) catch {
                     self.assistFailed(view, request);
                     ctx.waker.wake();
                 };
@@ -471,11 +491,17 @@ pub const Controller = struct {
     }
 
     fn begin(self: *Controller, view: *View, ctx: Context, runtime: Runtime, server: settings.server_registry.Resolved) !void {
-        const root = ctx.root orelse return error.InvalidRoot;
         if (self.preparation != null) return;
+        self.startup = (tracing.Config{ .logger = ctx.logger, .clock = ctx.trace_clock }).start(ctx.io);
+        const trace = tracing.trace(self.startup);
+        const guard = trace.associatePanic();
+        defer guard.restore();
+        tracing.startupEvent(self.startup, .prepare);
+        const root = ctx.root orelse return error.InvalidRoot;
         const p = try ctx.gpa.create(Preparation);
         errdefer ctx.gpa.destroy(p);
-        p.* = .{ .arena = .init(ctx.gpa) };
+        p.* = .{ .arena = .init(ctx.gpa), .trace = trace };
+        errdefer p.arena.deinit();
         p.worker = try std.Thread.spawn(.{}, Preparation.run, .{ p, ctx.io, ctx.waker, runtime, root, server });
         self.preparation = p;
         view.status = .preparing;
@@ -483,9 +509,19 @@ pub const Controller = struct {
 
     fn finish(self: *Controller, view: *View, ctx: Context, runtime: Runtime, p: *Preparation, server: ?settings.server_registry.Resolved) !void {
         const matching = server orelse return;
-        const plan = try p.result;
+        const guard = tracing.trace(self.startup).associatePanic();
+        defer guard.restore();
+        const plan = p.result catch |err| {
+            tracing.finishStartup(&self.startup, .prepare, tracing.failure(err, .unavailable));
+            return err;
+        };
         self.plan = plan;
-        switch (try grants.lookup(ctx.gpa, ctx.io, runtime.config, plan.key) orelse {
+        tracing.startupEvent(self.startup, .approval);
+        const decision = grants.lookup(ctx.gpa, ctx.io, runtime.config, plan.key) catch |err| {
+            tracing.finishStartup(&self.startup, .approval, tracing.failure(err, .storage));
+            return err;
+        };
+        switch (decision orelse {
             view.status = .approval;
             view.details = plan.details;
             return;
@@ -499,9 +535,13 @@ pub const Controller = struct {
     }
 
     fn start(self: *Controller, view: *View, ctx: Context, server: settings.server_registry.Resolved) !void {
+        tracing.startupEvent(self.startup, .launch);
         const plan = &self.plan.?;
-        if (!std.mem.eql(u8, plan.root, ctx.root orelse return error.InvalidRoot)) return error.InvalidRoot;
-        self.session = try lsp.Session.start(ctx.gpa, ctx.io, ctx.waker, .{
+        if (!std.mem.eql(u8, plan.root, ctx.root orelse "")) {
+            tracing.finishStartup(&self.startup, .launch, .{ .failure = .invalid_input });
+            return error.InvalidRoot;
+        }
+        self.session = lsp.Session.start(ctx.gpa, ctx.io, ctx.waker, .{
             .argv = plan.argv,
             .executable_digest = plan.candidate.sha256,
             .env = &plan.env,
@@ -511,7 +551,10 @@ pub const Controller = struct {
             .configuration = server.configuration,
             .initialization_options = server.initialization_options,
             .settings_key = server.definition.settings_key,
-        });
+        }, .{ .logger = ctx.logger, .clock = ctx.trace_clock }, &self.startup) catch |err| {
+            tracing.finishStartup(&self.startup, .launch, tracing.failure(err, .unavailable));
+            return err;
+        };
         view.status = .starting;
         view.details = "";
     }

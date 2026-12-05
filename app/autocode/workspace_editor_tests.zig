@@ -76,7 +76,10 @@ test "workspace drafts survive switching and crash recovery; private drafts veto
     var text = try ui.FakeText.init(gpa);
     defer text.deinit();
     var window: ui.platform.Window = undefined;
-    var app: Workbench = .{ .allocator = gpa, .config = &cfg, .config_dir = config, .window = &window, .io = io, .log = .disabled };
+    const base = @import("zigui_base");
+    var sink = base.MemorySink.init(gpa, io);
+    defer sink.deinit();
+    var app: Workbench = .{ .allocator = gpa, .config = &cfg, .config_dir = config, .window = &window, .io = io, .log = .init(sink.sink(), base.log.ioClock(&io), .info) };
     try window.init(gpa, text.system(), ui.View.init(&app.shell, @TypeOf(app.shell).view), .{ .visible = false, .gpu = null });
     defer window.deinit();
     defer app.deinit();
@@ -261,6 +264,23 @@ test "workspace drafts survive switching and crash recovery; private drafts veto
     const conflict_disk = try files.read(gpa, io, root, "first.txt");
     defer gpa.free(conflict_disk.bytes);
     try t.expectEqualStrings("external edit", conflict_disk.bytes);
+    sink.mutex.lockUncancelable(io);
+    defer sink.mutex.unlock(io);
+    var seen: [3]bool = @splat(false);
+    var traces: std.StringHashMap(void) = .init(gpa);
+    defer traces.deinit();
+    for (sink.lines.items) |line| {
+        if (std.mem.find(u8, line, "app.editor.save_finished") == null) continue;
+        try t.expect(std.mem.find(u8, line, "first.txt") == null and std.mem.find(u8, line, "memory-only draft") == null);
+        const trace_key = "\"trace\":\"";
+        const trace_start = (std.mem.find(u8, line, trace_key) orelse return error.MissingTrace) + trace_key.len;
+        const trace = line[trace_start..][0..16];
+        try t.expect(!(try traces.getOrPut(trace)).found_existing);
+        for ([_][]const u8{ "\"outcome\":\"ok\"", "\"outcome\":\"failed\"", "\"outcome\":\"canceled\"" }, &seen) |field, *found| {
+            if (std.mem.find(u8, line, field) != null) found.* = true;
+        }
+    }
+    try t.expectEqual(@as([3]bool, @splat(true)), seen);
 }
 
 test "reopening restores a selection and deletion closes only clean documents" {

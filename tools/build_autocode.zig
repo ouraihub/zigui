@@ -177,6 +177,10 @@ pub fn addWorkbench(
         all.dependOn(&tests.step);
     }
     b.step("test-autocode-shell", "Test the shell without backend implementations").dependOn(&shell_tests.step);
+    const logging_tests = b.step("test-autocode-logging", "Test Autocode logging preferences, traces, and viewer");
+    logging_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shell, .filters = &.{"log viewer"} })).step);
+    logging_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = settings, .filters = &.{"log level persists"} })).step);
+    logging_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = project, .filters = &.{"workspace worker"} })).step);
     b.step("test-autocode-manage-menu", "Check the activity rail menu and its targets").dependOn(&b.addRunArtifact(b.addTest(.{
         .root_module = shell,
         .filters = &.{ "gear menu", "theme picker restores", "keymap tab reuses", "both menus open", "application menu takes" },
@@ -301,9 +305,35 @@ pub fn addWorkbench(
         },
     });
     const lsp_test = b.addRunArtifact(b.addTest(.{ .root_module = lsp_tests }));
+    logging_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lsp_tests, .filters = &.{"LSP tracing"} })).step);
     panel_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lsp_tests, .filters = &.{"document symbols"} })).step);
     test_workbench.dependOn(&lsp_test.step);
     all.dependOn(&lsp_test.step);
+    const panic_log = b.createModule(.{
+        .root_source_file = b.path("app/autocode/platform/windows/panic_log.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "zigui_base", .module = base }},
+    });
+    const panic_peer = b.addExecutable(.{ .name = "panic-log-peer", .root_module = b.createModule(.{
+        .root_source_file = b.path("tests/proc/panic_log_peer.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{ .{ .name = "autocode_panic_log", .module = panic_log }, .{ .name = "zigui_base", .module = base } },
+    }) });
+    const panic_options = b.addOptions();
+    panic_options.addOptionPath("peer", panic_peer.getEmittedBin());
+    const panic_test = b.createModule(.{
+        .root_source_file = b.path("tests/proc/panic_log_test.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    panic_test.addOptions("panic_log_options", panic_options);
+    const run_panic_test = b.addRunArtifact(b.addTest(.{ .root_module = panic_test }));
+    b.step("test-autocode-panic-log", "Verify the Windows panic log in an isolated process").dependOn(&run_panic_test.step);
+    test_workbench.dependOn(&run_panic_test.step);
+    logging_tests.dependOn(&run_panic_test.step);
+    all.dependOn(&run_panic_test.step);
     const exe = b.addExecutable(.{ .name = "autocode", .root_module = b.createModule(.{
         .root_source_file = b.path("app/autocode/main.zig"),
         .target = target,
@@ -348,6 +378,7 @@ pub fn addWorkbench(
     const location_test = b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module }));
     test_workbench.dependOn(&location_test.step);
     b.step("test-autocode-integration", "Run desktop composition and adapter tests").dependOn(&location_test.step);
+    logging_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{ "startup log level", "log viewer", "operation log", "file selection reuses", "workspace drafts survive" } })).step);
     const embedded_tests = b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{ "embedded tasks", "embedded build" } }));
     const embedded_step = b.step("test-autocode-embedded", "Check local embedded build tasks");
     embedded_step.dependOn(&embedded_tests.step);
@@ -360,7 +391,10 @@ pub fn addWorkbench(
     debugger_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{ "Debugger settings", "debugger step", "debugger trace", "debugger breakpoints", "debugger TCP", "debugger inspection", "debug target", "reject reverse requests", "catalog ", "attach " } })).step);
     git_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{ "Git remote", "Git avatar" } })).step);
     exe.subsystem = .windows;
-    b.getInstallStep().dependOn(&b.addInstallArtifact(exe, .{ .dest_dir = .{ .override = .prefix } }).step);
+    b.getInstallStep().dependOn(&b.addInstallArtifact(exe, .{
+        .dest_dir = .{ .override = .prefix },
+        .pdb_dir = .disabled,
+    }).step);
     b.installDirectory(.{
         .source_dir = b.path("examples/extensions/catppuccin"),
         .install_dir = .prefix,
@@ -416,5 +450,8 @@ pub fn addWorkbench(
         }),
     });
     extension_cli.subsystem = .console;
-    b.getInstallStep().dependOn(&b.addInstallArtifact(extension_cli, .{ .dest_dir = .{ .override = .prefix } }).step);
+    b.getInstallStep().dependOn(&b.addInstallArtifact(extension_cli, .{
+        .dest_dir = .{ .override = .prefix },
+        .pdb_dir = .disabled,
+    }).step);
 }

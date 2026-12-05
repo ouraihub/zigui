@@ -1,0 +1,311 @@
+//! A read-only snapshot of recent Autocode JSONL. No logger is needed to read it.
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const Io = std.Io;
+
+pub const record_limit = 2000;
+pub const tail_bytes = 256 * 1024;
+const segment_limit = 4;
+const panic_name = "autocode.panic.jsonl";
+
+const Level = enum { debug, info, warn, err };
+pub const Trace = u64;
+
+pub const Row = struct {
+    raw: []const u8,
+    // The surrounding file's time is used only to place malformed lines in the list.
+    order_time: i64,
+    level: ?Level = null,
+    trace: ?Trace = null,
+
+    pub fn malformed(row: Row) bool {
+        return row.level == null;
+    }
+
+    fn parse(a: Allocator, raw: []const u8, fallback_time: i64) Allocator.Error!Row {
+        if (!std.unicode.utf8ValidateSlice(raw)) return .{ .raw = raw, .order_time = fallback_time };
+        const Wire = struct { ts: i64, level: Level, event: []const u8, trace: ?[]const u8 = null };
+        const value = std.json.parseFromSliceLeaky(Wire, a, raw, .{ .ignore_unknown_fields = true }) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return .{ .raw = raw, .order_time = fallback_time },
+        };
+        return .{ .raw = raw, .order_time = value.ts, .level = value.level, .trace = if (value.trace) |id| parseTrace(id) else null };
+    }
+
+    fn newerFirst(_: void, lhs: Row, rhs: Row) bool {
+        return lhs.order_time > rhs.order_time;
+    }
+};
+
+pub fn parseTrace(text: []const u8) ?Trace {
+    if (text.len != 16) return null;
+    for (text) |ch| if (!std.ascii.isHex(ch)) return null;
+    const id = std.fmt.parseInt(Trace, text, 16) catch return null;
+    return if (id == 0) null else id;
+}
+
+pub const Filter = struct {
+    query: []const u8 = "",
+    trace: ?Trace = null,
+    trace_invalid: bool = false,
+    issues: bool = false,
+
+    pub fn matches(f: Filter, row: Row) bool {
+        if (f.issues and row.level != .warn and row.level != .err) return false;
+        if (f.trace_invalid or (f.trace != null and row.trace != f.trace)) return false;
+        return f.query.len == 0 or std.ascii.findIgnoreCase(row.raw, f.query) != null;
+    }
+};
+
+pub const Snapshot = struct {
+    arena: std.heap.ArenaAllocator,
+    rows: std.ArrayList(Row) = .empty,
+    /// A missing optional panic file is normal; an unreadable segment is not.
+    partial: bool = false,
+
+    pub fn init(a: Allocator) Snapshot {
+        return .{ .arena = .init(a) };
+    }
+
+    pub fn deinit(self: *Snapshot) void {
+        self.arena.deinit();
+        self.* = undefined;
+    }
+
+    pub fn readDisk(self: *Snapshot, io: Io, dir: Io.Dir) Allocator.Error!void {
+        // Panic is a separate stream; a busy ordinary log must not consume its read budget.
+        var scratch = std.heap.ArenaAllocator.init(self.arena.child_allocator);
+        defer scratch.deinit();
+        const buffer = try self.arena.child_allocator.alloc(u8, tail_bytes);
+        defer self.arena.child_allocator.free(buffer);
+        try self.readSegment(io, dir, panic_name, buffer, &scratch);
+
+        const scan = dir.openDir(io, ".", .{ .iterate = true }) catch {
+            self.partial = true;
+            return;
+        };
+        defer scan.close(io);
+        var it = scan.iterate();
+        var newest: Segments = .{};
+        while (true) {
+            const entry = (it.next(io) catch {
+                self.partial = true;
+                break;
+            }) orelse break;
+            if (entry.kind == .file) newest.add(entry.name);
+        }
+        for (newest.names[0..newest.len]) |name| try self.readSegment(io, dir, name.slice(), buffer, &scratch);
+        // Each input yields at most record_limit rows. Keep only the most recent disk rows.
+        std.mem.sort(Row, self.rows.items, {}, Row.newerFirst);
+        self.rows.shrinkRetainingCapacity(@min(self.rows.items.len, record_limit));
+    }
+
+    fn readSegment(
+        self: *Snapshot,
+        io: Io,
+        dir: Io.Dir,
+        name: []const u8,
+        buffer: []u8,
+        scratch: *std.heap.ArenaAllocator,
+    ) Allocator.Error!void {
+        const tail = readTail(io, dir, name, buffer) catch |err| {
+            if (err != error.FileNotFound) self.partial = true;
+            return;
+        };
+        const a = self.arena.allocator();
+        // Starting from the newest line avoids allocating for the older end of a dense tail.
+        var input = tail.lines;
+        var after = tail.mtime;
+        var count: usize = 0;
+        while (input.len != 0 and count < record_limit) {
+            const from = if (std.mem.lastIndexOfScalar(u8, input, '\n')) |split| split + 1 else 0;
+            var line = input[from..];
+            input = input[0..from -| 1];
+            if (std.mem.endsWith(u8, line, "\r")) line = line[0 .. line.len - 1];
+            if (line.len == 0) continue;
+            _ = scratch.reset(.retain_capacity);
+            var row = try Row.parse(scratch.allocator(), line, after);
+            after = row.order_time;
+            row.raw = try a.dupe(u8, line);
+            try self.rows.append(a, row);
+            count += 1;
+        }
+    }
+
+    /// Merge a newest-first snapshot of this process's memory sink. Drop only the overlap
+    /// between sources; multiple genuinely identical records in either source are kept.
+    pub fn mergeMemory(self: *Snapshot, lines: []const []const u8) Allocator.Error!void {
+        var scratch = std.heap.ArenaAllocator.init(self.arena.child_allocator);
+        defer scratch.deinit();
+        const a = self.arena.allocator();
+        var overlap: std.StringHashMapUnmanaged(usize) = .empty;
+        defer overlap.deinit(self.arena.child_allocator);
+        for (self.rows.items) |row| {
+            const slot = try overlap.getOrPut(self.arena.child_allocator, row.raw);
+            if (!slot.found_existing) slot.value_ptr.* = 0;
+            slot.value_ptr.* += 1;
+        }
+        for (lines[0..@min(lines.len, record_limit)]) |line| {
+            if (overlap.getPtr(line)) |count| if (count.* != 0) {
+                count.* -= 1;
+                continue;
+            };
+            _ = scratch.reset(.retain_capacity);
+            try self.rows.append(a, try Row.parse(scratch.allocator(), line, 0));
+        }
+        std.mem.sort(Row, self.rows.items, {}, Row.newerFirst);
+    }
+
+    /// Export the entire trace in this retained snapshot, regardless of the visible filters.
+    pub fn traceText(self: *const Snapshot, a: Allocator, id: Trace) Allocator.Error![]const u8 {
+        var output: std.ArrayList(u8) = .empty;
+        errdefer output.deinit(a);
+        var i = self.rows.items.len;
+        while (i > 0) {
+            i -= 1;
+            const row = self.rows.items[i];
+            if (row.trace != id) continue;
+            if (output.items.len != 0) try output.append(a, '\n');
+            try output.appendSlice(a, row.raw);
+        }
+        return output.toOwnedSlice(a);
+    }
+};
+
+const Tail = struct { lines: []const u8, mtime: i64 };
+
+fn readTail(io: Io, dir: Io.Dir, name: []const u8, buffer: []u8) !Tail {
+    if ((try dir.statFile(io, name, .{ .follow_symlinks = false })).kind != .file)
+        return error.NotRegularFile;
+    const file = try dir.openFile(io, name, .{ .allow_directory = false, .follow_symlinks = false });
+    defer file.close(io);
+    const stat = try file.stat(io);
+    if (stat.kind != .file) return error.NotRegularFile;
+    const start = stat.size -| buffer.len;
+    const before: u8 = if (start == 0) '\n' else blk: {
+        var prior: [1]u8 = undefined;
+        if (try file.readPositionalAll(io, &prior, start - 1) != 1) return error.FileChanged;
+        break :blk prior[0];
+    };
+    const len: usize = @intCast(stat.size - start);
+    if (try file.readPositionalAll(io, buffer[0..len], start) != len) return error.FileChanged;
+    return .{
+        .lines = wholeLines(buffer[0..len], before == '\n'),
+        .mtime = std.math.lossyCast(i64, @divFloor(stat.mtime.nanoseconds, std.time.ns_per_ms)),
+    };
+}
+
+fn wholeLines(bytes: []const u8, starts_on_line: bool) []const u8 {
+    const start = if (starts_on_line) 0 else (std.mem.indexOfScalar(u8, bytes, '\n') orelse return "") + 1;
+    const last = std.mem.lastIndexOfScalar(u8, bytes[start..], '\n') orelse return "";
+    return bytes[start..][0..last];
+}
+
+const SegmentName = struct {
+    bytes: ["autocode.0000-00-00.log.1".len]u8 = undefined,
+    len: usize,
+
+    fn slice(self: *const SegmentName) []const u8 {
+        return self.bytes[0..self.len];
+    }
+};
+
+const Segments = struct {
+    names: [segment_limit]SegmentName = undefined,
+    len: usize = 0,
+
+    fn add(self: *Segments, name: []const u8) void {
+        if (!isSegment(name)) return;
+        var i: usize = 0;
+        while (i < self.len and newerName(self.names[i].slice(), name)) : (i += 1) {}
+        if (i == self.names.len) return;
+        const n = @min(self.len + 1, self.names.len);
+        std.mem.copyBackwards(SegmentName, self.names[i + 1 .. n], self.names[i .. n - 1]);
+        self.names[i].len = name.len;
+        @memcpy(self.names[i].bytes[0..name.len], name);
+        self.len = n;
+    }
+};
+
+fn isSegment(name: []const u8) bool {
+    const prefix = "autocode.";
+    if (!std.mem.startsWith(u8, name, prefix)) return false;
+    const rest = name[prefix.len..];
+    if (rest.len != 14 and rest.len != 16) return false;
+    if (!std.mem.eql(u8, rest[10..], ".log") and !std.mem.eql(u8, rest[10..], ".log.1")) return false;
+    if (rest[4] != '-' or rest[7] != '-') return false;
+    for (rest[0..10], 0..) |ch, i| if (i != 4 and i != 7 and !std.ascii.isDigit(ch)) return false;
+    const year = std.fmt.parseInt(u16, rest[0..4], 10) catch unreachable;
+    const month = std.fmt.parseInt(u8, rest[5..7], 10) catch unreachable;
+    const day = std.fmt.parseInt(u8, rest[8..10], 10) catch unreachable;
+    return year >= 1970 and month >= 1 and month <= 12 and day >= 1 and
+        day <= std.time.epoch.getDaysInMonth(year, @fromBackingInt(@as(u4, @intCast(month))));
+}
+
+fn newerName(lhs: []const u8, rhs: []const u8) bool {
+    return switch (std.mem.order(u8, lhs[9..19], rhs[9..19])) {
+        .gt => true,
+        .lt => false,
+        .eq => lhs.len < rhs.len, // The unrotated segment is the newer part of the same date.
+    };
+}
+
+test "log viewer disk tail safely reads active, rotated and panic JSONL" {
+    const t = std.testing;
+    var temp = t.tmpDir(.{});
+    defer temp.cleanup();
+    const current = "{\"ts\":3,\"level\":\"info\",\"event\":\"app.current.read\"}";
+    const rotated = "{\"ts\":1,\"level\":\"warn\",\"event\":\"app.rotated.read\"}";
+    const panic = "{\"ts\":4,\"level\":\"err\",\"event\":\"app.panic.unhandled\"}";
+    const incomplete = "{\"ts\":5,\"level\":\"err\",\"event\":\"app.unfinished.read\"}";
+    const active = try temp.dir.createFile(t.io, "autocode.2026-10-02.log", .{});
+    defer active.close(t.io);
+    // The bounded window starts partway through an overlong first record, before a valid one.
+    try active.writePositionalAll(t.io, "partial\n" ++ current ++ "\r\n" ++ incomplete, tail_bytes);
+    try temp.dir.writeFile(t.io, .{ .sub_path = "autocode.2026-10-02.log.1", .data = rotated ++ "\ninvalid JSON\n" });
+    try temp.dir.writeFile(t.io, .{ .sub_path = panic_name, .data = panic ++ "\n" });
+    try temp.dir.writeFile(t.io, .{ .sub_path = "autocode.2026-10-99.log", .data = incomplete ++ "\n" });
+    var s: Snapshot = .init(t.allocator);
+    defer s.deinit();
+    try s.readDisk(t.io, temp.dir);
+    try t.expect(!s.partial);
+    try t.expectEqual(@as(usize, 4), s.rows.items.len);
+    try t.expectEqualStrings("invalid JSON", s.rows.items[0].raw); // Positioned by file mtime, not a parsed timestamp.
+    try t.expect(s.rows.items[0].malformed());
+    try t.expectEqualStrings(panic, s.rows.items[1].raw);
+    try t.expectEqualStrings(current, s.rows.items[2].raw);
+    try t.expectEqualStrings(rotated, s.rows.items[3].raw);
+}
+
+test "log viewer retains at most 2000 disk records and deduplicates only cross-source overlap" {
+    const t = std.testing;
+    var temp = t.tmpDir(.{});
+    defer temp.cleanup();
+    const old = "{\"ts\":1,\"level\":\"info\",\"event\":\"app.old.read\"}\n";
+    const row = "{\"ts\":2,\"level\":\"info\",\"event\":\"app.new.read\"}";
+    const line = row ++ "\n";
+    const repeated: [record_limit][line.len]u8 = @splat(line.*);
+    const file = try temp.dir.createFile(t.io, "autocode.2026-10-01.log", .{});
+    defer file.close(t.io);
+    try file.writePositionalAll(t.io, old, 0);
+    try file.writePositionalAll(t.io, std.mem.asBytes(&repeated), old.len);
+    var s: Snapshot = .init(t.allocator);
+    defer s.deinit();
+    try s.readDisk(t.io, temp.dir);
+    try t.expectEqual(@as(usize, record_limit), s.rows.items.len);
+    try t.expectEqualStrings(row, s.rows.items[record_limit - 1].raw);
+    try s.mergeMemory(&.{row});
+    try t.expectEqual(@as(usize, record_limit), s.rows.items.len);
+
+    var memory: Snapshot = .init(t.allocator);
+    defer memory.deinit();
+    try memory.mergeMemory(&.{ row, row });
+    try t.expectEqual(@as(usize, 2), memory.rows.items.len);
+}
+
+test "log viewer recognizes a tail boundary immediately after a newline" {
+    const t = std.testing;
+    try t.expectEqualStrings("first\nsecond", wholeLines("first\nsecond\ntrailing", true));
+    try t.expectEqualStrings("second", wholeLines("first\nsecond\ntrailing", false));
+    try t.expectEqualStrings("", wholeLines("partial\ntrailing", false));
+}

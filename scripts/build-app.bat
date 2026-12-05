@@ -25,7 +25,7 @@ echo [1/2] Building and smoke-testing Windows x64 ReleaseSafe...
 
 echo [2/2] Installing release files to dist...
 "%zig_path%" build %release% --prefix dist --prefix-exe-dir . install || goto fail_root
-echo Demo: "%CD%\dist\zigui-demo.exe"
+echo Demo: "%CD%\dist\demos\zigui-demo.exe"
 echo Workbench: "%CD%\dist\autocode.exe"
 echo Extensions: "%CD%\dist\autocode-extensions.exe"
 popd

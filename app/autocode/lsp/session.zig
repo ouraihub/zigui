@@ -5,6 +5,7 @@ const base = @import("zigui_base");
 const proc = @import("zigui_proc");
 const rpc = @import("protocol.zig");
 const model = @import("model.zig");
+const tracing = @import("tracing.zig");
 const inbound_io = @import("inbound.zig");
 const State = @import("autocode_language_contract").State;
 const Allocator = std.mem.Allocator;
@@ -30,10 +31,36 @@ pub const Session = struct {
         generation: u64,
         id: i64,
         target: Target,
+        span: ?base.log.Span = null,
+
+        fn event(self: Request, comptime name: []const u8) void {
+            if (self.span) |span| span.event(.debug, name, .{ .kind = self.target.kind() });
+        }
+
+        fn finish(self: *Request, outcome: base.log.Outcome) void {
+            if (self.span) |*span| span.finish("app.lsp.request.finished", outcome, .{ .kind = self.target.kind() });
+            self.span = null;
+        }
+
+        fn finishSlot(slot: *?Request, outcome: base.log.Outcome) void {
+            if (slot.*) |*req| req.finish(outcome);
+            slot.* = null;
+        }
 
         const Target = union(enum) {
             definition: struct { point: rpc.Position, references: bool = false },
             assistance: State.AssistRequest,
+
+            const Kind = enum { definition, references, hover, signature, completion, hints, lenses, colors, format, actions, highlights, linked, folds, symbols, semantic, pull };
+
+            fn kind(self: Target) Kind {
+                return switch (self) {
+                    .definition => |query| if (query.references) .references else .definition,
+                    .assistance => |request| switch (request.kind) {
+                        inline else => |tag| @field(Kind, @tagName(tag)),
+                    },
+                };
+            }
 
             fn position(self: Target) rpc.Position {
                 return switch (self) {
@@ -74,6 +101,9 @@ pub const Session = struct {
     io: Io,
     waker: base.Waker,
     launch: model.Launch,
+    trace_config: tracing.Config = .{},
+    startup: ?base.log.Span = null,
+    startup_phase: tracing.StartupPhase = .launch,
     thread: std.Thread = undefined,
     joined: ?Shutdown = null,
 
@@ -112,13 +142,22 @@ pub const Session = struct {
 
     /// Startup and all subprocess I/O run on workers. Options are borrowed only for this
     /// call. The allocator must be thread-safe; keep the I/O backend and waker alive until deinit.
-    pub fn start(gpa: Allocator, io: Io, waker: base.Waker, options: model.Options) !*Session {
+    /// On success the worker takes the startup span; on error the caller still owns it.
+    pub fn start(gpa: Allocator, io: Io, waker: base.Waker, options: model.Options, trace_config: tracing.Config, startup: *?base.log.Span) !*Session {
         if (comptime @import("builtin").os.tag != .windows) return error.UnsupportedPlatform;
         const self = try gpa.create(Session);
         errdefer gpa.destroy(self);
-        self.* = .{ .gpa = gpa, .io = io, .waker = waker, .launch = try model.Launch.init(gpa, options) };
+        self.* = .{
+            .gpa = gpa,
+            .io = io,
+            .waker = waker,
+            .launch = try model.Launch.init(gpa, options),
+            .trace_config = trace_config,
+            .startup = startup.*,
+        };
         errdefer self.launch.arena.deinit();
         self.thread = try std.Thread.spawn(.{}, worker, .{self});
+        startup.* = null;
         return self;
     }
 
@@ -136,7 +175,7 @@ pub const Session = struct {
         self.pending_select = true;
         self.invalidateDefinition();
         self.invalidateAssistance();
-        self.next_background = @splat(null);
+        for (&self.next_background) |*slot| Request.finishSlot(slot, .{ .failure = .canceled });
         self.latest_background = @splat(null);
         for (&self.update.background) |*slot| {
             if (slot.*) |*event| event.arena.deinit();
@@ -148,23 +187,39 @@ pub const Session = struct {
     }
 
     pub fn definition(self: *Session, generation: u64, position: rpc.Position) !void {
-        try self.queueRequest(generation, .{ .definition = .{ .point = position } });
+        try self.queueRequest(generation, .{ .definition = .{ .point = position } }, null);
     }
 
     pub fn references(self: *Session, generation: u64, position: rpc.Position) !void {
-        try self.queueRequest(generation, .{ .definition = .{ .point = position, .references = true } });
+        try self.queueRequest(generation, .{ .definition = .{ .point = position, .references = true } }, null);
     }
 
     /// Assistance kinds share one latest-result slot, independent of definition.
     pub fn assist(self: *Session, generation: u64, request: State.AssistRequest) !void {
-        try self.queueRequest(generation, .{ .assistance = request });
+        try self.assistWithParent(generation, request, null);
     }
 
-    fn queueRequest(self: *Session, generation: u64, target: Request.Target) !void {
+    pub fn assistWithParent(self: *Session, generation: u64, request: State.AssistRequest, parent: ?base.log.SpanContext) !void {
+        try self.queueRequest(generation, .{ .assistance = request }, parent);
+    }
+
+    fn queueRequest(self: *Session, generation: u64, target: Request.Target, parent: ?base.log.SpanContext) !void {
+        var req: Request = .{ .generation = generation, .id = undefined, .target = target, .span = if (parent) |context| self.trace_config.child(context) else self.trace_config.start(self.io) };
+        const guard = tracing.trace(req.span).associatePanic();
+        defer guard.restore();
+        req.event("app.lsp.request.submit");
+        self.enqueue(&req) catch |err| {
+            req.finish(tracing.failure(err, .unavailable));
+            return err;
+        };
+    }
+
+    fn enqueue(self: *Session, req: *Request) !void {
+        const target = req.target;
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         try self.requireRunning();
-        if (self.generation != generation) return error.StaleDocument;
+        if (self.generation != req.generation) return error.StaleDocument;
         if (target == .assistance) if (self.capabilities) |caps| {
             if (!caps.contains(target.assistance.kind)) return error.UnsupportedRequest;
         };
@@ -173,22 +228,23 @@ pub const Session = struct {
         const position = target.position();
         if (position.line > std.math.maxInt(i32) or position.character > std.math.maxInt(i32)) return error.InvalidPosition;
         if (self.next_id > std.math.maxInt(i32)) return error.RequestLimit;
-        const req: Request = .{ .generation = generation, .id = self.next_id, .target = target };
+        req.id = self.next_id;
         switch (target) {
             .definition => {
                 self.invalidateDefinition();
                 self.latest_definition = req.id;
-                self.next_definition = req;
+                self.next_definition = req.*;
             },
             .assistance => |query| if (State.backgroundIndex(query.kind)) |i| {
+                Request.finishSlot(&self.next_background[i], .{ .failure = .canceled });
                 self.latest_background[i] = req.id;
-                self.next_background[i] = req;
+                self.next_background[i] = req.*;
                 if (self.update.background[i]) |*event| event.arena.deinit();
                 self.update.background[i] = null;
             } else {
                 self.invalidateAssistance();
                 self.latest_assistance = req.id;
-                self.next_assistance = req;
+                self.next_assistance = req.*;
             },
         }
         self.next_id += 1;
@@ -197,16 +253,34 @@ pub const Session = struct {
 
     fn invalidateDefinition(self: *Session) void {
         self.latest_definition = null;
-        self.next_definition = null;
+        Request.finishSlot(&self.next_definition, .{ .failure = .canceled });
         if (self.update.definition) |*event| event.arena.deinit();
         self.update.definition = null;
     }
 
     fn invalidateAssistance(self: *Session) void {
         self.latest_assistance = null;
-        self.next_assistance = null;
+        Request.finishSlot(&self.next_assistance, .{ .failure = .canceled });
         if (self.update.assistance) |*event| event.arena.deinit();
         self.update.assistance = null;
+    }
+
+    fn finishRequestsLocked(self: *Session, outcome: base.log.Outcome) void {
+        Request.finishSlot(&self.next_definition, outcome);
+        Request.finishSlot(&self.next_assistance, outcome);
+        for (&self.next_background) |*slot| Request.finishSlot(slot, outcome);
+        self.finishOutstandingLocked(&self.outstanding, self.latest_definition, outcome);
+        self.finishOutstandingLocked(&self.outstanding_assistance, self.latest_assistance, outcome);
+        for (&self.outstanding_background, self.latest_background) |*slot, latest| self.finishOutstandingLocked(slot, latest, outcome);
+    }
+
+    fn finishOutstandingLocked(self: *Session, slot: *?Request, latest: ?i64, outcome: base.log.Outcome) void {
+        const req = slot.* orelse return;
+        Request.finishSlot(slot, if (self.isCurrent(req, latest)) outcome else .{ .failure = .canceled });
+    }
+
+    fn isCurrent(self: *Session, req: Request, latest: ?i64) bool {
+        return latest == req.id and self.generation == req.generation;
     }
 
     fn requireRunning(self: *Session) !void {
@@ -231,6 +305,8 @@ pub const Session = struct {
         if (self.joined) |result| return result;
         self.mutex.lockUncancelable(self.io);
         self.stopping = true;
+        tracing.finishStartup(&self.startup, self.startup_phase, .{ .failure = .canceled });
+        self.finishRequestsLocked(.{ .failure = .canceled });
         self.changed.broadcast(self.io);
         const deadline = timeout(self.io, shutdown_ms);
         // The owner may terminate the job while stdin is blocked or the server ignores
@@ -272,6 +348,9 @@ pub const Session = struct {
 
     fn failLocked(self: *Session, err: anyerror) bool {
         if (self.stopping or self.update.status == .failed) return false;
+        const outcome = tracing.failure(err, .unavailable);
+        tracing.finishStartup(&self.startup, self.startup_phase, outcome);
+        self.finishRequestsLocked(outcome);
         self.update.deinit();
         self.update = .{ .status = .failed, .failure = err };
         if (self.job) |child| child.terminate();
@@ -318,8 +397,17 @@ pub const Session = struct {
 
     fn run(self: *Session) !void {
         const options = self.launch.options;
+        const startup_trace = blk: {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            break :blk tracing.trace(self.startup);
+        };
         var child: proc.Child = undefined;
-        try self.spawn(&child, options);
+        {
+            const guard = startup_trace.associatePanic();
+            defer guard.restore();
+            try self.spawn(&child, options);
+        }
         defer child.deinit();
         var stdout: ?std.Thread = null;
         var stderr: ?std.Thread = null;
@@ -336,6 +424,10 @@ pub const Session = struct {
             _ = child.waitTimeout(shutdown_ms) catch null;
         }
         stderr = try std.Thread.spawn(.{}, inbound_io.drainStderr, .{ self.io, child.stderrFile() });
+        self.mutex.lockUncancelable(self.io);
+        self.startup_phase = .initialize;
+        tracing.startupEvent(self.startup, .initialize);
+        self.mutex.unlock(self.io);
         stdout = try std.Thread.spawn(.{}, readStdout, .{ self, child.stdoutFile() });
         timer = try std.Thread.spawn(.{}, watchChild, .{ self, &child });
         var buffer: [8192]u8 = undefined;
@@ -343,8 +435,18 @@ pub const Session = struct {
         const scratch = try self.gpa.alloc(u8, rpc.max_frame_bytes);
         defer self.gpa.free(scratch);
         const tx: Writer = .{ .pipe = &pipe.interface, .scratch = scratch };
-        const sync = try self.initialize(tx, options) orelse return;
-        try self.dispatch(tx, options, sync);
+        const sync = blk: {
+            const guard = startup_trace.associatePanic();
+            defer guard.restore();
+            break :blk (self.initialize(tx, options) catch |err| {
+                self.fail(err);
+                return;
+            }) orelse return;
+        };
+        self.dispatch(tx, options, sync) catch |err| {
+            self.fail(err);
+            return;
+        };
         if (self.tryShutdown(tx)) {
             child.closeStdin();
             if ((child.waitTimeout(shutdown_ms) catch null) == 0) self.shutdown_result = .graceful;
@@ -392,6 +494,7 @@ pub const Session = struct {
             const ready = !self.stopping and self.update.status != .failed;
             if (ready) {
                 self.update.status = .ready;
+                tracing.finishStartup(&self.startup, .initialize, .success);
                 self.changed.broadcast(self.io);
             }
             self.mutex.unlock(self.io);
@@ -445,26 +548,52 @@ pub const Session = struct {
                         try rpc.publishDocument(tx.pipe, tx.scratch, replace, view.uri, view.language_id, version, view.text);
                     }
                 },
-                .request => |req| {
-                    try self.cancelObsolete(tx);
-                    const doc = active orelse continue;
-                    if (doc.view.generation != req.generation) continue;
+                .request => |request| {
+                    var req = request;
+                    self.cancelObsolete(tx) catch |err| {
+                        req.finish(tracing.failure(err, .unavailable));
+                        return err;
+                    };
+                    const doc = active orelse {
+                        req.finish(.{ .failure = .canceled });
+                        continue;
+                    };
+                    if (doc.view.generation != req.generation) {
+                        req.finish(.{ .failure = .canceled });
+                        continue;
+                    }
                     try self.sendRequest(tx, doc.view.uri, req);
                 },
             }
         }
     }
 
-    fn sendRequest(self: *Session, tx: Writer, uri: []const u8, req: Request) !void {
+    fn sendRequest(self: *Session, tx: Writer, uri: []const u8, request: Request) !void {
+        var req = request;
+        const guard = tracing.trace(req.span).associatePanic();
+        defer guard.restore();
         self.mutex.lockUncancelable(self.io);
         const index = if (req.target == .assistance) State.backgroundIndex(req.target.assistance.kind) else null;
         const latest = if (index) |i| self.latest_background[i] else if (req.target == .assistance) self.latest_assistance else self.latest_definition;
         const outstanding = if (index) |i| &self.outstanding_background[i] else if (req.target == .assistance) &self.outstanding_assistance else &self.outstanding;
-        const current = !self.stopping and self.update.status != .failed and
-            latest == req.id and self.generation == req.generation;
-        if (current) outstanding.* = req;
+        if (self.stopping or !self.isCurrent(req, latest)) {
+            req.finish(.{ .failure = .canceled });
+            self.mutex.unlock(self.io);
+            return;
+        }
+        if (self.update.failure) |err| {
+            req.finish(tracing.failure(err, .unavailable));
+            self.mutex.unlock(self.io);
+            return;
+        }
+        req.event("app.lsp.request.dispatch");
+        outstanding.* = req;
         self.mutex.unlock(self.io);
-        if (!current) return;
+        // The outstanding slot owns the span, including if writing the request fails.
+        try self.writeRequest(tx, uri, req);
+    }
+
+    fn writeRequest(self: *Session, tx: Writer, uri: []const u8, req: Request) !void {
         const document = .{ .uri = uri };
         const method = req.target.method();
         if (req.target == .assistance) {
@@ -505,7 +634,7 @@ pub const Session = struct {
     fn takeObsolete(outstanding: *?Request, latest: ?i64) ?i64 {
         const req = outstanding.* orelse return null;
         if (req.id == latest) return null;
-        outstanding.* = null;
+        Request.finishSlot(outstanding, .{ .failure = .canceled });
         return req.id;
     }
 
@@ -631,6 +760,8 @@ pub const Session = struct {
         }
         const response_id = rpc.integer(id) orelse return false;
         if (response_id == rpc.initialize_id) {
+            const guard = tracing.trace(self.startup).associatePanic();
+            defer guard.restore();
             if (self.sync != null) return false;
             if (rpc_error != null) return error.InitializeRejected;
             self.sync = try rpc.syncKind(result orelse return error.InvalidInitializeResult);
@@ -650,46 +781,81 @@ pub const Session = struct {
             return false;
         }
         const payload: rpc.Value = if (rpc_error != null) .null else result orelse .null;
-        if (self.outstanding) |req| {
+        if (self.outstanding) |request| {
+            var req = request;
             if (response_id == req.id) {
                 self.outstanding = null;
-                if (self.latest_definition != req.id or self.generation != req.generation) return false;
+                const guard = tracing.trace(req.span).associatePanic();
+                defer guard.restore();
+                var outcome = self.response(&req, self.latest_definition, rpc_error, result);
+                defer req.finish(outcome);
+                if (!self.isCurrent(req, self.latest_definition)) return false;
                 const query = req.target.definition;
-                const event = try model.copyDefinition(self.gpa, req.generation, query.point, query.references, rpc_error == null and result != null, payload);
+                const event = model.copyDefinition(self.gpa, req.generation, query.point, query.references, rpc_error == null and result != null, payload) catch |err| {
+                    outcome = tracing.failure(err, .unavailable);
+                    return err;
+                };
                 if (self.update.definition) |*old| old.arena.deinit();
                 self.update.definition = event;
                 return true;
             }
         }
         for (&self.outstanding_background, self.latest_background, &self.update.background) |*slot, latest, *output| {
-            const req = slot.* orelse continue;
+            var req = slot.* orelse continue;
             if (response_id != req.id) continue;
             slot.* = null;
-            if (latest != req.id or self.generation != req.generation) return false;
+            const guard = tracing.trace(req.span).associatePanic();
+            defer guard.restore();
+            var outcome = self.response(&req, latest, rpc_error, result);
+            defer req.finish(outcome);
+            if (!self.isCurrent(req, latest)) return false;
             if (req.target.assistance.kind == .pull) {
-                const kind = rpc.string(rpc.get(payload, "kind")) orelse return false;
-                if (!std.mem.eql(u8, kind, "full")) return false;
-                const items = rpc.get(payload, "items") orelse return false;
-                if (items != .array) return false;
-                const event = try model.copyDiagnostics(self.gpa, req.generation, items.array.items);
+                if (outcome != .success) return false;
+                const kind = rpc.string(rpc.get(payload, "kind")) orelse {
+                    outcome = .{ .failure = .invalid_input };
+                    return false;
+                };
+                if (std.mem.eql(u8, kind, "unchanged")) return false;
+                const items = rpc.get(payload, "items") orelse .null;
+                if (!std.mem.eql(u8, kind, "full") or items != .array) {
+                    outcome = .{ .failure = .invalid_input };
+                    return false;
+                }
+                const event = model.copyDiagnostics(self.gpa, req.generation, items.array.items) catch |err| {
+                    outcome = tracing.failure(err, .unavailable);
+                    return err;
+                };
                 if (self.update.diagnostics) |*old| old.arena.deinit();
                 self.update.diagnostics = event;
                 return true;
             }
-            const event = try model.copyAssistance(self.gpa, req.generation, req.target.assistance, payload, &self.legend);
+            const event = model.copyAssistance(self.gpa, req.generation, req.target.assistance, payload, &self.legend) catch |err| {
+                outcome = tracing.failure(err, .unavailable);
+                return err;
+            };
             if (output.*) |*old| old.arena.deinit();
             output.* = event;
             return true;
         }
-        const req = self.outstanding_assistance orelse return false;
+        var req = self.outstanding_assistance orelse return false;
         if (response_id != req.id) return false;
         self.outstanding_assistance = null;
-        if (self.latest_assistance != req.id or self.generation != req.generation) return false;
-        var event = try model.copyAssistance(self.gpa, req.generation, req.target.assistance, payload, &self.legend);
+        const guard = tracing.trace(req.span).associatePanic();
+        defer guard.restore();
+        var outcome = self.response(&req, self.latest_assistance, rpc_error, result);
+        defer req.finish(outcome);
+        if (!self.isCurrent(req, self.latest_assistance)) return false;
+        var event = model.copyAssistance(self.gpa, req.generation, req.target.assistance, payload, &self.legend) catch |err| {
+            outcome = tracing.failure(err, .unavailable);
+            return err;
+        };
         errdefer event.arena.deinit();
         if (req.target.assistance.kind == .actions) {
             const wire = self.wire;
-            const actions = try event.arena.allocator().alloc(State.CodeAction, event.result.actions.len);
+            const actions = event.arena.allocator().alloc(State.CodeAction, event.result.actions.len) catch |err| {
+                outcome = tracing.failure(err, .unavailable);
+                return err;
+            };
             var count: usize = 0;
             for (event.result.actions) |action| {
                 const document = wire orelse break;
@@ -702,6 +868,12 @@ pub const Session = struct {
         if (self.update.assistance) |*old| old.arena.deinit();
         self.update.assistance = event;
         return true;
+    }
+
+    fn response(self: *Session, req: *const Request, latest: ?i64, rpc_error: ?rpc.Value, result: ?rpc.Value) base.log.Outcome {
+        req.event("app.lsp.request.response");
+        if (!self.isCurrent(req.*, latest)) return .{ .failure = .canceled };
+        return tracing.responseOutcome(rpc_error, result != null);
     }
 };
 
@@ -719,4 +891,124 @@ test "assistance releases unread results on replacement and deselection" {
 
 test "document pulls ignore stale generations and related documents" {
     try @import("session_test.zig").pullFreshness(Session, Session.receiveLocked);
+}
+
+test "LSP tracing gives each request one private terminal record" {
+    const t = std.testing;
+    const io = t.io;
+    var sink: base.MemorySink = .init(t.allocator, io);
+    defer sink.deinit();
+    var session: Session = .{
+        .gpa = t.allocator,
+        .io = io,
+        .waker = undefined,
+        .launch = undefined,
+        .generation = 1,
+        .trace_config = .{ .logger = .init(sink.sink(), base.log.ioClock(&io), .debug), .clock = base.log.ioMonotonicClock(&io) },
+    };
+    defer session.update.deinit();
+    const path = "file:///private-source.zig";
+    var scratch: [512]u8 = undefined;
+    var output: [2048]u8 = undefined;
+    var writer: Io.Writer = .fixed(&output);
+    const tx: Session.Writer = .{ .pipe = &writer, .scratch = &scratch };
+    var parsed: std.heap.ArenaAllocator = .init(t.allocator);
+    defer parsed.deinit();
+    const a = parsed.allocator();
+    const success = try rpc.envelope(
+        \\{"jsonrpc":"2.0","id":3,"result":{"uri":"file:///private-source.zig","range":{"start":{"line":14,"character":16},"end":{"line":14,"character":16}}}}
+    , a);
+    const canceled = try rpc.envelope(
+        \\{"jsonrpc":"2.0","id":4,"error":{"code":-32800,"message":"private-server-message"}}
+    , a);
+    const rejected = try rpc.envelope(
+        \\{"jsonrpc":"2.0","id":5,"error":{"code":-32601,"message":"private-server-message"}}
+    , a);
+    for ([_]rpc.Value{ success, canceled, rejected }) |response| {
+        try session.definition(1, .{ .line = 10, .character = 20 });
+        try session.sendRequest(tx, path, session.nextAction().request);
+        try t.expect(try session.receiveLocked(response));
+        try t.expect(!try session.receiveLocked(response));
+    }
+    // Superseded in the queue, then a failure of the session before the replacement can send.
+    try session.definition(1, .{ .line = 0, .character = 0 });
+    try session.definition(1, .{ .line = 0, .character = 0 });
+    session.startup = session.trace_config.start(io);
+    session.startup_phase = .initialize;
+    tracing.startupEvent(session.startup, .prepare);
+    tracing.startupEvent(session.startup, .initialize);
+    try t.expect(session.failLocked(error.InitializeTimeout));
+    try t.expect(!session.failLocked(error.ServerDisconnected));
+
+    const Expected = struct { outcome: []const u8, level: []const u8, code: ?[]const u8 = null, events: usize = 0 };
+    const expected = [_]Expected{
+        .{ .outcome = "ok", .level = "info", .events = 2 },
+        .{ .outcome = "canceled", .level = "info", .code = "E0001", .events = 2 },
+        .{ .outcome = "failed", .level = "err", .code = "E0010", .events = 2 },
+        .{ .outcome = "canceled", .level = "info", .code = "E0001" },
+        .{ .outcome = "timeout", .level = "err", .code = "E0002" },
+        .{ .outcome = "timeout", .level = "err", .code = "E0002", .events = 1 },
+    };
+    var traces: [expected.len][]const u8 = undefined;
+    var terminal: [expected.len]bool = @splat(false);
+    var events: [expected.len]usize = @splat(0);
+    var count: usize = 0;
+    for (sink.lines.items) |line| {
+        const log = try std.json.parseFromSliceLeaky(std.json.Value, a, line, .{});
+        const trace_id = rpc.string(rpc.get(log, "trace")).?;
+        try t.expect(!std.mem.eql(u8, trace_id, "0000000000000000"));
+        const event = rpc.string(rpc.get(log, "event")).?;
+        const start = std.mem.eql(u8, event, "app.lsp.request.submit") or
+            std.mem.eql(u8, rpc.string(rpc.get(log, "phase")) orelse "", "prepare");
+        if (start) {
+            for (traces[0..count]) |other| try t.expect(!std.mem.eql(u8, other, trace_id));
+            try t.expect(count < expected.len);
+            traces[count] = trace_id;
+            count += 1;
+        }
+        const index = for (traces[0..count], 0..) |id, i| {
+            if (std.mem.eql(u8, id, trace_id)) break i;
+        } else return error.UncorrelatedLogRecord;
+        try t.expect(!terminal[index]);
+        if (std.mem.endsWith(u8, event, ".finished")) {
+            terminal[index] = true;
+            const want = expected[index];
+            try t.expectEqualStrings(want.outcome, rpc.string(rpc.get(log, "outcome")).?);
+            try t.expectEqualStrings(want.level, rpc.string(rpc.get(log, "level")).?);
+            try t.expect(rpc.integer(rpc.get(log, "elapsed_ms")) != null);
+            if (want.code) |code| try t.expectEqualStrings(code, rpc.string(rpc.get(log, "code")).?) else try t.expect(rpc.get(log, "code") == null);
+        } else if (!start) {
+            events[index] += 1;
+        }
+        try t.expect(std.mem.indexOf(u8, line, "private-") == null);
+    }
+    try t.expectEqual(expected.len, count);
+    for (terminal, events, expected) |finished, got, want| {
+        try t.expect(finished);
+        try t.expectEqual(want.events, got);
+    }
+}
+
+test "LSP tracing inherits a save trace while owning its own terminal" {
+    const t = std.testing;
+    const io = t.io;
+    var sink = base.MemorySink.init(t.allocator, io);
+    defer sink.deinit();
+    const logger = base.Logger.init(sink.sink(), base.log.ioClock(&io), .debug);
+    const clock = base.log.ioMonotonicClock(&io);
+    const parent = base.log.Span.start(logger, clock, @fromBackingInt(0x123));
+    var session: Session = .{ .gpa = t.allocator, .io = io, .waker = undefined, .launch = undefined, .generation = 1, .trace_config = .{ .logger = logger, .clock = clock } };
+    try session.assistWithParent(1, .{ .kind = .format, .position = .{}, .revision = 1, .token = 1 }, parent.context());
+    Session.Request.finishSlot(&session.next_background[State.format_slot], .{ .failure = .canceled });
+    try t.expectEqual(@as(usize, 2), sink.lines.items.len);
+    const Wire = struct { trace: []const u8, span: []const u8, parent_span: []const u8, outcome: ?[]const u8 = null };
+    const begin = try std.json.parseFromSlice(Wire, t.allocator, sink.lines.items[0], .{ .ignore_unknown_fields = true });
+    defer begin.deinit();
+    const end = try std.json.parseFromSlice(Wire, t.allocator, sink.lines.items[1], .{ .ignore_unknown_fields = true });
+    defer end.deinit();
+    try t.expectEqualStrings("0000000000000123", end.value.trace);
+    try t.expectEqual(@backingInt(parent.context().span), try std.fmt.parseInt(u64, end.value.parent_span, 16));
+    try t.expectEqualStrings(begin.value.span, end.value.span);
+    try t.expect(!std.mem.eql(u8, end.value.span, end.value.parent_span));
+    try t.expectEqualStrings("canceled", end.value.outcome.?);
 }

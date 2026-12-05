@@ -14,6 +14,8 @@ const save_format = @import("workspace_save_format.zig");
 const workspace_format = @import("workspace_format.zig");
 const prettier = @import("workspace_prettier.zig");
 const refreshPreview = @import("workspace_editor.zig").refreshPreview;
+const logging = @import("operation_log.zig");
+const base = @import("zigui_base");
 
 fn formatLanguage(app: *const Workbench, path: []const u8) ?[]const u8 {
     const entry = app.config.matchLanguage(path) orelse return null;
@@ -39,14 +41,18 @@ pub fn beginFormatSave(app: *Workbench, buffer: *Buffer, is_autosave: bool) bool
         }
         app.editor.cancelPendingFormat();
     }
+    const span = logging.create(app.log, &app.io);
+    const guard = span.context().trace.associatePanic();
+    defer guard.restore();
     const external = if (app.editor.prettier_job == null) if (trust.executionRoot(app)) |root| blk: {
-        app.editor.prettier_job = prettier.Job.start(app.allocator, app.io, app.window.waker(), &app.config.editor, buffer.path, lang, root, buffer.value.text()) catch {
-            app.log.warn("app.workspace.prettier_unavailable", .{});
+        app.editor.prettier_job = prettier.Job.start(app.allocator, app.io, app.window.waker(), &app.config.editor, buffer.path, lang, root, buffer.value.text(), span.context().trace) catch {
+            span.event(.warn, "app.workspace.prettier_unavailable", .{ .code = base.Code.unavailable });
             break :blk false;
         };
         break :blk app.editor.prettier_job != null;
     } else false else false;
     if (!external and app.shell.workspace.lsp.status != .ready) return false;
+    span.event(.info, "app.editor.save_started", .{});
     app.editor.format_token +%= 1;
     app.shell.workspace.lsp.format_result = null;
     app.editor.pending_format = .{
@@ -56,6 +62,7 @@ pub fn beginFormatSave(app: *Workbench, buffer: *Buffer, is_autosave: bool) bool
         .token = app.editor.format_token,
         .autosave = is_autosave,
         .external = external,
+        .span = span,
     };
     if (!external) app.shell.workspace.lsp.format_request = .{
         .kind = .format,
@@ -77,7 +84,7 @@ pub fn processPendingFormat(app: *Workbench) void {
             job.deinit();
         }
     };
-    const pending = state.pending_format orelse return;
+    const pending = if (state.pending_format) |*value| value else return;
     const index = for (app.editor.buffers.items, 0..) |*buffer, i| {
         if (buffer.generation == pending.generation) break i;
     } else {
@@ -105,7 +112,13 @@ pub fn processPendingFormat(app: *Workbench) void {
     else
         false else true;
     if (!matching and !completed and !timed_out and allowed) return;
+    var owned = pending.*;
     state.pending_format = null;
+    const guard = owned.span.context().trace.associatePanic();
+    defer guard.restore();
+    var outcome: base.log.Outcome = .{ .failure = .canceled };
+    defer owned.span.finish("app.editor.save_finished", outcome, .{ .autosave = owned.autosave });
+    if (timed_out and !completed and !matching) owned.span.event(.warn, "app.editor.format_timeout", .{ .code = base.Code.timeout });
     defer app.window.waker().wake();
     if (job) |j| if (!completed) j.cancel();
     app.shell.workspace.lsp.format_result = null;
@@ -113,7 +126,8 @@ pub fn processPendingFormat(app: *Workbench) void {
     const root = app.workspace_path orelse return;
     const formatted: ?[]u8 = if (allowed and matching) if (result.?.edits) |edits|
         workspace_format.apply(app.allocator, buffer.value.text(), edits) catch {
-            if (pending.autosave) buffer.autosave_failed = true;
+            outcome = .{ .failure = .invalid_input };
+            if (owned.autosave) buffer.autosave_failed = true;
             if (recovery.samePath(buffer.path, app.selected orelse "")) app.shell.workspace.edit_note = .invalid_edit;
             return;
         }
@@ -121,16 +135,18 @@ pub fn processPendingFormat(app: *Workbench) void {
         null else null;
     defer if (formatted) |bytes| app.allocator.free(bytes);
     const external_text = if (job) |j| if (allowed and completed) j.result catch blk: {
-        app.log.warn("app.workspace.prettier_failed", .{});
+        owned.span.event(.warn, "app.workspace.prettier_failed", .{});
         break :blk null;
     } else null else null;
-    saveBuffer(app, root, buffer, pending.autosave, external_text orelse formatted) catch |err| {
-        if (pending.autosave) {
+    writeBuffer(app, root, buffer, owned.autosave, external_text orelse formatted, &owned.span) catch |err| {
+        outcome = logging.failure(err, .storage);
+        if (owned.autosave) {
             buffer.autosave_failed = true;
         }
         if (recovery.samePath(buffer.path, app.selected orelse "")) saveError(&app.shell.workspace, err);
         return;
     };
+    outcome = .success;
 }
 
 pub fn saveError(space: *Workspace, err: anyerror) void {
@@ -144,6 +160,15 @@ pub fn saveError(space: *Workspace, err: anyerror) void {
 }
 
 pub fn saveBuffer(app: *Workbench, root: []const u8, buffer: *Buffer, is_autosave: bool, formatted: ?[]const u8) !void {
+    var span = logging.start(app.log, &app.io, "app.editor.save_started");
+    const guard = span.context().trace.associatePanic();
+    defer guard.restore();
+    const result = writeBuffer(app, root, buffer, is_autosave, formatted, &span);
+    span.finish("app.editor.save_finished", if (result) |_| .success else |err| logging.failure(err, .storage), .{ .autosave = is_autosave });
+    return result;
+}
+
+fn writeBuffer(app: *Workbench, root: []const u8, buffer: *Buffer, is_autosave: bool, formatted: ?[]const u8, span: *const base.log.Span) !void {
     // A formatter result may be within the pipe limit but exceed the disk budget
     // once BOM/CRLF are applied. Preserve the user's draft in that case.
     const gpa = app.allocator;
@@ -167,7 +192,7 @@ pub fn saveBuffer(app: *Workbench, root: []const u8, buffer: *Buffer, is_autosav
         buffer.value.crlf_budget = saved.crlf;
         buffer.value.replace(.{ .start = 0, .end = end }, saved.text, .{ .start = end, .end = end }) catch {
             buffer.value.crlf_budget = budget;
-            app.log.warn("app.workspace.saved_text_not_applied", .{});
+            span.event(.warn, "app.workspace.saved_text_not_applied", .{});
         };
     }
     buffer.revision = buffer.value.revision;
@@ -217,6 +242,15 @@ pub fn autosave(app: *Workbench) void {
 
 /// Save As writes a new file without clearing or overwriting the source draft.
 pub fn saveCopy(app: *Workbench, destination: []const u8) !void {
+    var span = logging.start(app.log, &app.io, "app.editor.save_copy_started");
+    const guard = span.context().trace.associatePanic();
+    defer guard.restore();
+    const result = writeCopy(app, destination);
+    span.finish("app.editor.save_copy_finished", if (result) |_| .success else |err| logging.failure(err, .storage), .{});
+    return result;
+}
+
+fn writeCopy(app: *Workbench, destination: []const u8) !void {
     if (!trust.validateExecutionRoot(app)) return error.RestrictedWorkspace;
     const root = std.mem.trimEnd(u8, app.workspace_path orelse return error.InvalidPath, "/\\");
     const source = app.selected orelse return error.InvalidPath;

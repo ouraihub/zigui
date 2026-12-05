@@ -89,16 +89,23 @@ fn close(self: *Workbench, i: usize) void {
 }
 
 fn launch(self: *Workbench, replace: ?usize) void {
+    const logging = @import("operation_log.zig");
+    var span = logging.start(self.log, &self.io, "app.terminal.start_requested");
+    const guard = span.context().trace.associatePanic();
+    defer guard.restore();
+    var outcome: base.log.Outcome = .{ .failure = .canceled };
+    defer span.finish("app.terminal.start_finished", outcome, .{});
     // Validation can revoke trust and tear down the entire tab set.
     if (!trust.validateExecutionRoot(self)) return;
     const tabs = &self.shell.terminal_tabs;
     const i = replace orelse tabs.len;
     if (i == Tabs.capacity) return;
     if (self.terminals.processes[i]) |terminal| terminal.deinit();
-    const terminal = start(self) catch failed: {
-        self.log.err("app.terminal.start_failed", .{ .code = base.Code.unavailable });
+    const terminal = start(self) catch |err| failed: {
+        outcome = logging.failure(err, .unavailable);
         break :failed null;
     };
+    if (terminal != null) outcome = .success;
     self.terminals.processes[i] = terminal;
     const id = if (replace != null) tabs.storage[i].id else self.terminals.next_id;
     tabs.storage[i] = .{
@@ -372,4 +379,34 @@ test "terminal detects a Windows venv in the resolved directory without running 
     try t.expectEqual(@as(?[]const u8, null), try detectVenv(a, t.io, cwd, &.{ ".env", "env" }));
     try t.expectEqual(@as(?[]const u8, null), try detectVenv(a, t.io, cwd, &.{ "..\\src\\.venv", expected }));
     try t.expectEqual(@as(?[]const u8, null), try detectVenv(a, t.io, root, defaults));
+}
+
+test "operation log records terminal success, failure and cancellation without the command" {
+    const t = std.testing;
+    const ui = @import("zigui_ui");
+    const io = t.io;
+    var config = try @import("autocode_settings").Config.load(t.allocator, io, null);
+    defer config.deinit();
+    var sink = base.MemorySink.init(t.allocator, io);
+    defer sink.deinit();
+    var text = try ui.FakeText.init(t.allocator);
+    defer text.deinit();
+    var pane: Pane = .{};
+    var window: ui.platform.Window = undefined;
+    var app: Workbench = .{ .allocator = t.allocator, .config = &config, .window = &window, .io = io, .log = .init(sink.sink(), base.log.ioClock(&io), .info), .terminal_fixture = true };
+    app.shell.terminal = &pane;
+    try window.init(t.allocator, text.system(), ui.View.init(&app.shell, @TypeOf(app.shell).view), .{ .visible = false, .gpu = null });
+    defer window.deinit();
+    defer stopProject(&app);
+
+    launch(&app, null);
+    try t.expect(app.terminals.processes[0] != null);
+    app.terminal_fixture = false;
+    config.terminal.shell = .{ .program = .{ .program = "missing-autocode-terminal-fixture.exe" } };
+    launch(&app, null);
+    try t.expect(app.terminals.processes[1] == null);
+    app.workspace_path = try t.allocator.dupe(u8, "restricted-fixture");
+    defer t.allocator.free(app.workspace_path.?);
+    launch(&app, null);
+    try @import("operation_log.zig").expectTerminals(&sink, "app.terminal.start_finished", &.{ "ok", "failed", "canceled" }, "missing-autocode-terminal-fixture.exe");
 }

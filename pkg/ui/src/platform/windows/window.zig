@@ -173,9 +173,14 @@ pub const Window = struct {
         self.log.info("ui.window.created", .{ .dpi = w.GetDpiForWindow(hwnd), .frameless = opts.frameless });
     }
 
+    /// Destroys the native window while keeping its view context valid for host cleanup.
+    pub fn destroy(self: *Window) void {
+        if (!self.closed) _ = w.DestroyWindow(self.hwnd);
+    }
+
     /// Destroys the window on its creating thread.
     pub fn deinit(self: *Window) void {
-        if (!self.closed) _ = w.DestroyWindow(self.hwnd);
+        self.destroy();
         if (self.pixmap) |*p| p.deinit(self.gpa);
         self.ctx.deinit();
         self.ime.deinit(self.gpa);

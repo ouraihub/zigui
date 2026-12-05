@@ -117,11 +117,13 @@ pub const AppearanceSettings = struct {
 
 /// General user settings. Lists and names borrow the active snapshot.
 pub const General = struct {
+    pub const LogLevel = enum { info, debug };
     pub const CloseEmpty = enum { keep_window_open, platform_default, close_window };
     pub const LastWindow = enum { platform_default, quit_app };
     pub const Open = enum { existing_window, new_window };
     pub const Restore = enum { last_session, last_workspace, empty_tab, launchpad };
     pub const Change = union(enum) {
+        log_level: LogLevel,
         accessible_mode: bool,
         when_closing_with_no_tabs: CloseEmpty,
         on_last_window_closed: LastWindow,
@@ -136,6 +138,7 @@ pub const General = struct {
         restore_on_startup: Restore,
         auto_update: bool,
     };
+    log_level: LogLevel = .info,
 
     accessible_mode: bool = false,
     when_closing_with_no_tabs: CloseEmpty = .keep_window_open,

@@ -5,6 +5,7 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const E = @import("autocode_settings_contract").editor;
 const Waker = @import("zigui_base").Waker;
+const TraceId = @import("zigui_base").TraceId;
 const Child = @import("zigui_proc").Child;
 const launch = @import("lsp/launch.zig");
 const uri = @import("lsp/uri.zig");
@@ -153,6 +154,7 @@ pub const Job = struct {
     arena: std.heap.ArenaAllocator,
     io: Io,
     waker: Waker,
+    trace: TraceId,
     args: []const u8,
     digest: launch.Digest,
     input: []const u8,
@@ -162,7 +164,7 @@ pub const Job = struct {
     complete: std.atomic.Value(bool) = .init(false),
     result: anyerror![]const u8 = error.FormatFailed,
 
-    pub fn start(gpa: Allocator, io: Io, waker: Waker, prefs: *const E.Settings, path: []const u8, lang: ?[]const u8, root: []const u8, input: []const u8) !?*Job {
+    pub fn start(gpa: Allocator, io: Io, waker: Waker, prefs: *const E.Settings, path: []const u8, lang: ?[]const u8, root: []const u8, input: []const u8, trace: TraceId) !?*Job {
         if (comptime builtin.os.tag != .windows) return null;
         const spec = plan(prefs, path, lang, root) orelse return null;
         const job = try gpa.create(Job);
@@ -180,6 +182,7 @@ pub const Job = struct {
             .arena = arena,
             .io = io,
             .waker = waker,
+            .trace = trace,
             .args = args,
             .digest = spec.executable.sha256,
             .input = snapshot,
@@ -211,6 +214,8 @@ pub const Job = struct {
     }
 
     fn run(self: *Job) void {
+        const guard = self.trace.associatePanic();
+        defer guard.restore();
         self.result = self.format();
         self.complete.store(true, .release);
         self.waker.wake();
@@ -414,7 +419,7 @@ test "a changed Prettier executable is rejected before process creation" {
     const Noop = struct {
         fn wake(_: *anyopaque) void {}
     };
-    const job = (try Job.start(t.allocator, t.io, .{ .ptr = &storage, .wakeFn = Noop.wake }, &prefs, "file.js", null, "C:\\ProtectedProject", "let x=3")) orelse return error.UnexpectedDisallowedFormatter;
+    const job = (try Job.start(t.allocator, t.io, .{ .ptr = &storage, .wakeFn = Noop.wake }, &prefs, "file.js", null, "C:\\ProtectedProject", "let x=3", .none)) orelse return error.UnexpectedDisallowedFormatter;
     defer job.deinit();
     const deadline = Io.Timestamp.now(t.io, .awake).addDuration(.fromSeconds(3));
     while (!job.complete.load(.acquire)) {

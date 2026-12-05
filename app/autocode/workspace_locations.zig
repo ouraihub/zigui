@@ -201,14 +201,39 @@ extern "kernel32" fn GetFinalPathNameByHandleW(std.os.windows.HANDLE, [*]u16, u3
 
 /// Null is a canceled selection. Confirms the new root before releasing the old project.
 pub fn apply(app: *Workbench, kind: Kind, picked: ?[]const u8) void {
-    const location = picked orelse return;
-    if (!absolutePath(location)) return fail(app);
-    const target = resolve(app.allocator, app.io, kind, location) catch return fail(app);
+    const logging = @import("operation_log.zig");
+    var span = logging.start(app.log, &app.io, "app.workspace.open_started");
+    const guard = span.context().trace.associatePanic();
+    defer guard.restore();
+    const result = applyLocation(app, kind, picked, &span);
+    span.finish("app.workspace.open_finished", openOutcome(result), .{ .kind = kind });
+    _ = result catch return fail(app);
+}
+
+fn applyLocation(app: *Workbench, kind: Kind, picked: ?[]const u8, span: *const base.log.Span) !bool {
+    const location = picked orelse return false;
+    if (!absolutePath(location)) return error.InvalidLocation;
+    const target = try resolve(app.allocator, app.io, kind, location);
     defer target.deinit(app.allocator);
-    open(app, target.kind, target.path) catch fail(app);
+    return openResolved(app, target.kind, target.path, span);
 }
 
 fn open(app: *Workbench, kind: Kind, location: []const u8) !void {
+    const logging = @import("operation_log.zig");
+    var span = logging.start(app.log, &app.io, "app.workspace.open_started");
+    const guard = span.context().trace.associatePanic();
+    defer guard.restore();
+    const result = openResolved(app, kind, location, &span);
+    span.finish("app.workspace.open_finished", openOutcome(result), .{ .kind = kind });
+    _ = try result;
+}
+
+fn openOutcome(result: anyerror!bool) base.log.Outcome {
+    const opened = result catch |err| return @import("operation_log.zig").failure(err, .storage);
+    return if (opened) .success else .{ .failure = .canceled };
+}
+
+fn openResolved(app: *Workbench, kind: Kind, location: []const u8, span: *const base.log.Span) !bool {
     // Callers have checked the type and canonicalized the path before changing anything.
     const root = switch (kind) {
         .folder => location,
@@ -224,7 +249,7 @@ fn open(app: *Workbench, kind: Kind, location: []const u8) !void {
             };
             app.shell.open_failed = false;
             app.openPreview(selected, null);
-            return;
+            return true;
         }
     };
     if (kind == .folder) if (app.workspace_path) |current| {
@@ -234,10 +259,10 @@ fn open(app: *Workbench, kind: Kind, location: []const u8) !void {
             app.shell.center.zoomed = false;
             app.shell.showProjectSidebar();
             app.window.waker().wake();
-            return;
+            return true;
         }
     };
-    if (!editor.canLeave(app)) return;
+    if (!editor.canLeave(app)) return false;
     const dir = try std.Io.Dir.openDirAbsolute(app.io, root, .{ .follow_symlinks = false, .iterate = true });
     defer dir.close(app.io);
     if ((try dir.stat(app.io)).kind != .directory) return error.InvalidLocation;
@@ -245,11 +270,10 @@ fn open(app: *Workbench, kind: Kind, location: []const u8) !void {
     errdefer app.allocator.free(owned);
     const worker = try app.allocator.create(project.Worker);
     errdefer app.allocator.destroy(worker);
-    try worker.start(app.allocator, app.io, owned, app.window.waker());
+    try @import("workspace_scan_host.zig").start(app, worker, owned);
     close(app);
     app.workspace_path = owned;
     app.worker = worker;
-    @import("workspace_scan_host.zig").configure(app, worker);
     app.shell.project_name = path.basename(owned);
     app.shell.workspace.tree_root_name = app.shell.project_name;
     app.shell.absolute_root = owned;
@@ -261,12 +285,13 @@ fn open(app: *Workbench, kind: Kind, location: []const u8) !void {
     if (app.recent) |recent| {
         recent.history.record(app.allocator, app.io, recent.dir, owned) catch {
             app.shell.path_notice = .recent_save_failed;
-            app.log.warn("app.projects.recent_save_failed", .{ .code = base.Code.storage });
+            span.event(.warn, "app.projects.recent_save_failed", .{ .code = base.Code.storage });
         };
         app.shell.recent_projects = recent.history.items();
     }
     app.shell.center.zoomed = false;
     app.window.waker().wake();
+    return true;
 }
 
 fn within(root: []const u8, file: []const u8) ?[]const u8 {
@@ -339,7 +364,6 @@ pub fn close(app: *Workbench) void {
 fn fail(app: *Workbench) void {
     app.shell.open_failed = true;
     app.shell.path_notice = null;
-    app.log.warn("app.workspace.open_failed", .{ .code = base.Code.unavailable });
     app.window.waker().wake();
 }
 
@@ -374,11 +398,13 @@ test "file selection reuses a project; switching and canceling do not mix previe
     var text = try ui.FakeText.init(gpa);
     defer text.deinit();
     var window: ui.platform.Window = undefined;
+    var sink = base.MemorySink.init(gpa, io);
+    defer sink.deinit();
     var app: Workbench = .{
         .allocator = gpa,
         .config = &cfg,
         .window = &window,
-        .log = .disabled,
+        .log = .init(sink.sink(), base.log.ioClock(&io), .info),
         .io = io,
         .recent = .{ .history = &recent, .dir = tmp.dir },
         .shell = .{ .locale = .en },
@@ -448,6 +474,26 @@ test "file selection reuses a project; switching and canceling do not mix previe
     try expectPreview(&app, "second preview");
     try t.expectEqualStrings("second", app.shell.project_name.?);
     try t.expect(!app.shell.open_failed);
+    var outcomes: [3]bool = @splat(false);
+    var traces: std.AutoHashMap(u64, void) = .init(gpa);
+    defer traces.deinit();
+    {
+        sink.mutex.lockUncancelable(io);
+        defer sink.mutex.unlock(io);
+        for (sink.lines.items) |line| {
+            if (std.mem.find(u8, line, "app.workspace.open_finished") == null) continue;
+            const record = try std.json.parseFromSlice(struct { trace: []const u8, outcome: []const u8 }, gpa, line, .{ .ignore_unknown_fields = true });
+            defer record.deinit();
+            const trace = try std.fmt.parseInt(u64, record.value.trace, 16);
+            try t.expect(trace != 0 and !traces.contains(trace));
+            try traces.put(trace, {});
+            for ([_][]const u8{ "ok", "failed", "canceled" }, &outcomes) |name, *seen| {
+                if (std.mem.eql(u8, record.value.outcome, name)) seen.* = true;
+            }
+            try t.expect(std.mem.find(u8, line, "first preview") == null and std.mem.find(u8, line, "relative") == null);
+        }
+    }
+    try t.expectEqual(@as([3]bool, @splat(true)), outcomes);
     var reloaded = try History.load(gpa, io, tmp.dir);
     defer reloaded.deinit(gpa);
     try t.expectEqual(@as(usize, 2), reloaded.items().len);

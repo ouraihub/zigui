@@ -5,8 +5,12 @@ const sinks = @import("log_sinks.zig");
 
 pub const log = @import("log.zig");
 pub const Logger = log.Logger;
+pub const Span = log.Span;
+pub const SpanId = log.SpanId;
+pub const SpanContext = log.SpanContext;
 pub const MemorySink = sinks.MemorySink;
 pub const FileSink = sinks.FileSink;
+pub const DatedFileSink = sinks.DatedFileSink;
 
 pub const Code = failure.Code;
 pub const TraceId = failure.TraceId;

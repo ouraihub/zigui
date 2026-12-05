@@ -40,6 +40,8 @@ pub const Change = union(enum) {
 
 /// Retains page visibility; no config or I/O ownership.
 pub const Page = struct {
+    pub const LogViewer = @import("log_viewer.zig").State;
+
     open: bool = false,
     section: Section = .appearance,
     topic_index: ?usize = null,
@@ -68,6 +70,7 @@ pub const Page = struct {
     general_profiles: []const []const u8 = &.{},
     general_profile: ?[]const u8 = null,
     update_status: ?[]const u8 = null,
+    logs: LogViewer = .{},
     appearance_settings: settings.AppearanceSettings = .{},
     appearance_theme: settings.AppearanceSettings.ThemeSelection = .{},
     appearance_icons: settings.AppearanceSettings.ThemeSelection = .{},
@@ -94,6 +97,7 @@ pub const Page = struct {
     pub fn deinit(self: *Page) void {
         if (self.services) |*services| services.deinit();
         self.partners.deinit();
+        self.logs.deinit();
         if (self.nav_query) |*query| query.deinit();
         self.terminal_font_picker.deinit();
         self.appearance_font_picker.deinit();
@@ -152,12 +156,20 @@ pub const Page = struct {
         if (self.section == .services and entry.section != .services) {
             if (self.services) |*services| services.hide();
         }
+        if (entry.content() == .logs and (!self.open or self.section != entry.section or self.topic_index != entry.topic_index)) {
+            self.logs.refresh_requested = self.logs.source != null;
+        }
         self.open = true;
         self.section = entry.section;
         self.topic_index = entry.topic_index;
         self.focus_content = focus_content;
         self.navigation.reveal = focus_content;
         if (entry.topic_index != null) self.navigation.expanded.insert(entry.section);
+    }
+
+    pub fn isShowingLogs(self: *const Page) bool {
+        const entry: nav.Entry = .{ .section = self.section, .topic_index = self.topic_index };
+        return self.open and entry.content() == .logs;
     }
 
     /// Renders the current session values and queues at most one change per input event.
@@ -182,6 +194,8 @@ pub const Page = struct {
             self.appearance_font_picker.open = false;
             self.appearance_font_picker.deinit();
             if (self.services) |*services| services.hide();
+            self.logs.refresh_requested = false;
+            self.logs.open_requested = false;
             self.pending_section = null;
             self.all_categories = false;
             return;
@@ -266,6 +280,7 @@ pub const Page = struct {
             .panels => @import("settings_panels.zig").draw(self, c, locale, page, entry, pane_width),
             .debugger => @import("settings_debugger.zig").draw(self, c, locale, page, entry, pane_width),
             .terminal, .terminal_environment, .terminal_font, .terminal_display, .terminal_behavior, .terminal_layout, .terminal_advanced, .terminal_toolbar, .terminal_scrollbar => terminal_view.drawTerminal(self, c, locale, page, entry, pane_width),
+            .logs => self.logs.draw(c, locale, page, if (tree_size) |size| size.h else c.size.h, pane_width),
             .agent_chat => @import("settings_agent_chat.zig").draw(self, c, locale, page, entry, pane_width),
             .unavailable => drawUnavailable(c, locale, page, entry),
         };

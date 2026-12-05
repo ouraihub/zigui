@@ -2,6 +2,13 @@
 const Workbench = @import("workbench.zig").Workbench;
 const E = @import("autocode_settings_contract").editor;
 
+/// Snapshot the current logger before handling UI intents. An active turn keeps its own
+/// logger and clock; the host IO and logger sink must outlive worker teardown.
+pub fn syncTrace(app: *Workbench) void {
+    app.agent.logger = app.log;
+    app.agent.trace_clock = @import("zigui_base").log.ioMonotonicClock(&app.io);
+}
+
 pub fn project(app: *Workbench) void {
     const prefs = &app.config.editor;
     const shell = &app.shell;

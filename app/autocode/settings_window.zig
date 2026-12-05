@@ -16,6 +16,13 @@ pub fn systemAppearance() settings.Appearance {
 
 const Locale = @import("autocode_i18n").Locale;
 
+pub const LogMemorySink = @import("log_viewer_memory.zig").Sink;
+
+/// Borrows the startup logs directory and memory mirror until the workbench is deinitialized.
+pub fn installLogViewer(self: *Workbench, folder: ?std.Io.Dir, memory: *LogMemorySink) void {
+    self.shell.preferences.logs.source = .{ .io = self.io, .folder = folder, .memory = memory, .recent = LogMemorySink.recent };
+}
+
 pub fn displayLocale(config: *const settings.Config, override: ?Locale) Locale {
     return override orelse if (config.appearance.language) |lang| switch (lang) {
         .en => .en,
@@ -198,6 +205,8 @@ fn settingsDestroyed(ptr: *anyopaque) void {
     const page = &self.shell.preferences;
     partners.dismissRemoval(self);
     page.open = false;
+    page.logs.refresh_requested = false;
+    page.logs.open_requested = false;
     page.terminal_font_picker.open = false;
     page.appearance_font_picker.open = false;
     page.appearance_font_picker.deinit();
@@ -232,6 +241,7 @@ fn settingsAfterFrame(ptr: *anyopaque) void {
     const waker = window.waker();
     if (self.model_services) |host| host.afterWindowFrame(&self.shell.preferences, window, self.shell.locale);
     partners.update(self, waker);
+    updateLogViewer(self, window);
     if (self.shell.preferences.requested != null or self.shell.security.prompt.result != null) self.window.waker().wake();
 }
 
@@ -337,6 +347,25 @@ pub fn afterFrame(self: *Workbench) void {
     if (self.settings_window == null) {
         if (self.model_services) |host| host.afterWindowFrame(page, self.window, self.shell.locale);
         partners.update(self, self.window.waker());
+        updateLogViewer(self, self.window);
+    }
+}
+
+fn updateLogViewer(self: *Workbench, window: *ui.platform.Window) void {
+    const page = &self.shell.preferences;
+    const viewer = &page.logs;
+    if (!page.open or viewer.source == null) return;
+    if (viewer.open_requested) {
+        viewer.open_requested = false;
+        viewer.notice = .none;
+        if (viewer.source.?.folder) |folder| @import("platform/windows/log_viewer_folder.zig").open(self.allocator, self.io, folder) catch {
+            viewer.notice = .folder_failed;
+        };
+        window.waker().wake();
+    }
+    if (viewer.refresh_requested or (page.isShowingLogs() and viewer.snapshot == null and viewer.notice == .none)) {
+        viewer.refresh(self.allocator);
+        window.waker().wake();
     }
 }
 
@@ -349,6 +378,7 @@ pub fn saveGeneral(self: *Workbench, edit: settings.General.Change) void {
         self.log.warn("app.general.save_failed", .{ .code = base.Code.storage });
         return;
     };
+    // The configured logging level is read on the next launch.
     self.replaceConfig(next);
     page.general_save_failed = false;
 }

@@ -37,6 +37,32 @@ pub const TraceId = enum(u64) {
             if (v != 0) return @fromBackingInt(@intCast(v));
         }
     }
+
+    /// Associate only the current thread's active execution with its panic record, not its
+    /// ordinary log events or queued work. Use `defer` to restore once, on this thread, in
+    /// LIFO order before running unrelated work. `.none` temporarily masks an outer scope.
+    pub fn associatePanic(trace: TraceId) PanicAssociation {
+        const previous = panic_trace;
+        panic_trace = trace;
+        return .{ .previous = previous };
+    }
+
+    /// For panic handlers only: a lock-free, allocation-free read of the current thread.
+    pub fn currentPanic() TraceId {
+        return panic_trace;
+    }
+};
+
+threadlocal var panic_trace: TraceId = .none;
+
+/// Scope token for the thread that called `TraceId.associatePanic`.
+pub const PanicAssociation = struct {
+    previous: TraceId,
+
+    /// Restore the previous association before leaving the active operation's scope.
+    pub fn restore(association: PanicAssociation) void {
+        panic_trace = association.previous;
+    }
 };
 
 pub const Failure = struct {
@@ -58,4 +84,25 @@ test "codes print as stable five-character tags" {
 test "generated trace ids are never none" {
     var prng = std.Random.DefaultPrng.init(0);
     for (0..1000) |_| try std.testing.expect(TraceId.generate(prng.random()) != .none);
+}
+
+test "panic association is thread-local and restores nested scopes" {
+    const trace: TraceId = @fromBackingInt(0x123);
+    const outer = trace.associatePanic();
+    defer outer.restore();
+    {
+        const inner = TraceId.none.associatePanic();
+        defer inner.restore();
+        try std.testing.expectEqual(TraceId.none, TraceId.currentPanic());
+    }
+    try std.testing.expectEqual(trace, TraceId.currentPanic());
+
+    var observed: TraceId = undefined;
+    const thread = try std.Thread.spawn(.{}, struct {
+        fn run(result: *TraceId) void {
+            result.* = TraceId.currentPanic();
+        }
+    }.run, .{&observed});
+    thread.join();
+    try std.testing.expectEqual(TraceId.none, observed);
 }

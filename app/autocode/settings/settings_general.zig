@@ -18,6 +18,7 @@ pub fn apply(out: *General, arena: Allocator, root: Value) Error!void {
     inline for (fields.field_names, fields.field_types) |name, T| {
         const tag = @field(std.meta.Tag(General.Change), name);
         const value = switch (tag) {
+            .log_level => if (json.field(root, "logs")) |logs| json.field(logs, "level") else null,
             .trust_all_worktrees => json.field(session, name) orelse json.field(session, "trust_all_projects"),
             .restore_unsaved_buffers => json.field(session, name),
             else => json.field(root, name),

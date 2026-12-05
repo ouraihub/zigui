@@ -1,6 +1,7 @@
 //! Exercises the real job/pipe/controller lifecycle against a deterministic protocol peer.
 const std = @import("std");
 const testing = std.testing;
+const base = @import("zigui_base");
 const events = @import("autocode_agent_events");
 const Turn = @import("turn.zig").Turn;
 const io = testing.io;
@@ -15,27 +16,31 @@ const Wake = struct {
 };
 
 test "Pi OMP and DSH stream Markdown and round-trip a denied request over real pipes" {
-    for ([_]events.Backend{ .pi, .omp, .dsh }) |backend| try runPeer(backend, false);
+    var seen: [3]base.TraceId = undefined;
+    for ([_]events.Backend{ .pi, .omp, .dsh }, 0..) |backend, i| {
+        seen[i] = try runPeerWithSelection(backend, false, null, null, false);
+        try testing.expect(std.mem.findScalar(base.TraceId, seen[0..i], seen[i]) == null);
+    }
 }
 
 test "stopping a blocked permission expires the request and reaps the process" {
-    try runPeer(.omp, true);
+    _ = try runPeerWithSelection(.omp, true, null, null, false);
 }
 
 test "OMP applies exact native model and effort before the prompt" {
-    try runPeerWithSelection(.omp, false, .{ .id = "org/exact-model", .provider = "fixture-native" }, .high, false);
+    _ = try runPeerWithSelection(.omp, false, .{ .id = "org/exact-model", .provider = "fixture-native" }, .high, false);
 }
 
 test "OMP does not prompt when selected model readback differs" {
-    try runPeerWithSelection(.omp, false, .{ .id = "org/mismatch", .provider = "fixture-native" }, .high, true);
+    _ = try runPeerWithSelection(.omp, false, .{ .id = "org/mismatch", .provider = "fixture-native" }, .high, true);
 }
 
 test "OMP does not prompt when requested effort is clamped" {
-    try runPeerWithSelection(.omp, false, .{ .id = "org/exact-model", .provider = "fixture-native" }, .max, true);
+    _ = try runPeerWithSelection(.omp, false, .{ .id = "org/exact-model", .provider = "fixture-native" }, .max, true);
 }
 
 test "managed OMP projects the selected model, then checks its effective route" {
-    try runPeerWithSelection(.omp, false, .{ .id = "org/exact-model" }, .high, false);
+    _ = try runPeerWithSelection(.omp, false, .{ .id = "org/exact-model" }, .high, false);
 }
 
 test "OMP discovery publishes catalog and advertises only supported efforts" {
@@ -137,11 +142,7 @@ test "isolated manager process stages an install that can be located and removed
     try testing.expect((try packages.managed.locate(a, io, temp.dir, spec)) == null);
 }
 
-fn runPeer(backend: events.Backend, stop: bool) !void {
-    return runPeerWithSelection(backend, stop, null, null, false);
-}
-
-fn runPeerWithSelection(backend: events.Backend, stop: bool, model: ?events.ModelChoice, effort: ?events.Effort, mismatch: bool) !void {
+fn runPeerWithSelection(backend: events.Backend, stop: bool, model: ?events.ModelChoice, effort: ?events.Effort, mismatch: bool) !base.TraceId {
     var temp = testing.tmpDir(.{});
     defer temp.cleanup();
     const exe = try std.Io.Dir.cwd().realPathFileAlloc(io, @import("agent_test_options").peer, gpa);
@@ -169,8 +170,19 @@ fn runPeerWithSelection(backend: events.Backend, stop: bool, model: ?events.Mode
         .reasoning = true,
     } else null;
     var wake: Wake = .{};
-    const worker = try Turn.startWithSource(gpa, io, .{ .ptr = &wake, .wakeFn = Wake.wake }, &env, backend, cwd, (try temp.dir.stat(io)).inode, "中文 🚀", source, null, model, effort);
-    defer worker.deinit();
+    var logs = base.MemorySink.init(gpa, io);
+    defer logs.deinit();
+    const logger: base.Logger = .{ .sink = logs.sink(), .min_level = .debug };
+    var seed: [8]u8 = undefined;
+    io.random(&seed);
+    var random = std.Random.DefaultPrng.init(@bitCast(seed));
+    const trace = base.TraceId.generate(random.random());
+    const clock_io = io;
+    const span = base.log.Span.start(logger, base.log.ioMonotonicClock(&clock_io), trace);
+    span.event(.debug, "app.agent.turn.started", .{ .backend = backend });
+    const worker = try Turn.startWithSource(gpa, io, .{ .ptr = &wake, .wakeFn = Wake.wake }, &env, backend, cwd, (try temp.dir.stat(io)).inode, "中文 🚀", source, null, model, effort, span);
+    var disposed = false;
+    defer if (!disposed) worker.deinit();
     const deadline: std.Io.Timeout = .{ .deadline = .fromNow(io, .{ .clock = .awake, .raw = .fromSeconds(10) }) };
     var collected: std.Io.Writer.Allocating = .init(gpa);
     defer collected.deinit();
@@ -184,6 +196,7 @@ fn runPeerWithSelection(backend: events.Backend, stop: bool, model: ?events.Mode
         var queue: [Turn.capacity]events.Event = undefined;
         const batch = worker.take(&queue);
         defer for (queue[0..batch.len]) |event| Turn.release(gpa, event);
+        try testing.expectEqual(trace, batch.trace);
         for (queue[0..batch.len]) |event| switch (event) {
             .text_delta => |delta| try collected.writer.writeAll(delta),
             .thought_delta => |delta| {
@@ -213,19 +226,41 @@ fn runPeerWithSelection(backend: events.Backend, stop: bool, model: ?events.Mode
             else => {},
         };
         if (batch.result) |terminal| {
+            if (!stop) worker.finish(terminal.outcome);
+            worker.deinit(); // Cancel is finalized here; a delivered terminal must not repeat.
+            disposed = true;
+            var trace_buf: [40]u8 = undefined;
+            const trace_json = try std.fmt.bufPrint(&trace_buf, "\"trace\":\"{x:0>16}\"", .{@backingInt(trace)});
+            var terminals: usize = 0;
+            var diagnostics: usize = 0;
+            for (logs.lines.items) |line| {
+                try testing.expect(std.mem.find(u8, line, trace_json) != null);
+                for ([_][]const u8{ "中文", "Read notes", "Public activity detail", "org/mismatch", "test-key", "localhost" }) |secret| {
+                    try testing.expect(std.mem.find(u8, line, secret) == null);
+                }
+                if (std.mem.find(u8, line, "app.agent.turn.worker_failed") != null) diagnostics += 1;
+                if (std.mem.find(u8, line, "app.agent.turn.finished") == null) continue;
+                terminals += 1;
+                try testing.expect(std.mem.find(u8, line, "\"elapsed_ms\":") != null);
+                const expected = if (mismatch) "\"outcome\":\"failed\"" else if (stop) "\"outcome\":\"canceled\"" else "\"outcome\":\"ok\"";
+                try testing.expect(std.mem.find(u8, line, expected) != null);
+                if (!mismatch) try testing.expect(std.mem.find(u8, line, "\"level\":\"info\"") != null);
+            }
+            try testing.expectEqual(@as(usize, 1), terminals);
+            try testing.expectEqual(@as(usize, @intFromBool(mismatch)), diagnostics);
             try testing.expectEqual(mismatch, terminal.selection_failed);
             if (mismatch) {
                 try testing.expectEqual(events.Outcome.failed, terminal.outcome);
                 try testing.expect(permission == null);
                 try testing.expectEqual(@as(usize, 0), collected.written().len);
-                return;
+                return trace;
             }
             try testing.expect(permission != null);
             try testing.expect(saw_thought);
             try testing.expectEqual(if (stop) events.Outcome.canceled else .completed, terminal.outcome);
             try testing.expectEqualStrings(if (stop) "# Summary\n\n" else "# Summary\n\nDenied.", collected.written());
             try testing.expectEqual(!stop, tool_finished);
-            return;
+            return trace;
         }
     }
 }

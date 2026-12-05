@@ -24,6 +24,7 @@ pub const Turn = struct {
     config: ?Io.Dir = null,
     model: ?events.ModelChoice = null,
     effort: ?events.Effort = null,
+    span: ?base.log.Span,
     thread: std.Thread = undefined,
 
     mutex: Io.Mutex = .init,
@@ -47,22 +48,28 @@ pub const Turn = struct {
     const max_events = 65_536;
     const max_turn_ms = 5 * 60 * 1000;
     const max_discovery_ms = 5_000;
-    pub const Result = struct { outcome: events.Outcome, missing: bool = false, selection_failed: bool = false };
-    pub const Batch = struct { len: usize, result: ?Result };
+    pub const Result = struct {
+        outcome: events.Outcome,
+        missing: bool = false,
+        selection_failed: bool = false,
+        code: base.Code = .internal,
+    };
+    pub const Batch = struct { len: usize, result: ?Result, trace: base.TraceId };
 
     /// `env` and `waker` must outlive deinit. cwd and prompt are copied before returning.
     pub fn start(gpa: Allocator, io: Io, waker: base.Waker, env: *const Map, backend: events.Backend, cwd: []const u8, prompt: []const u8) !*Turn {
-        return startWithSource(gpa, io, waker, env, backend, cwd, null, prompt, null, null, null, null);
+        return startWithSource(gpa, io, waker, env, backend, cwd, null, prompt, null, null, null, null, null);
     }
 
-    pub fn startWithSource(gpa: Allocator, io: Io, waker: base.Waker, env: *const Map, backend: events.Backend, cwd: []const u8, cwd_inode: ?Io.File.INode, prompt: []const u8, source: ?@import("managed.zig").Selection, config: ?Io.Dir, model: ?events.ModelChoice, effort: ?events.Effort) !*Turn {
+    /// Moves `span` to the turn on success; the caller still owns it on error.
+    pub fn startWithSource(gpa: Allocator, io: Io, waker: base.Waker, env: *const Map, backend: events.Backend, cwd: []const u8, cwd_inode: ?Io.File.INode, prompt: []const u8, source: ?@import("managed.zig").Selection, config: ?Io.Dir, model: ?events.ModelChoice, effort: ?events.Effort, span: ?base.log.Span) !*Turn {
         if (prompt.len == 0 or prompt.len > max_prompt_bytes) return error.InvalidPrompt;
-        return spawn(gpa, io, waker, env, backend, cwd, cwd_inode, prompt, source, config, model, effort);
+        return spawn(gpa, io, waker, env, backend, cwd, cwd_inode, prompt, source, config, model, effort, span);
     }
 
     /// Starts a read-only OMP catalog query. `env`, `waker`, and `config` must outlive deinit.
     pub fn discover(gpa: Allocator, io: Io, waker: base.Waker, env: *const Map, cwd: []const u8, config: ?Io.Dir) !*Turn {
-        return spawn(gpa, io, waker, env, .omp, cwd, null, "", null, config, null, null);
+        return spawn(gpa, io, waker, env, .omp, cwd, null, "", null, config, null, null, null);
     }
 
     /// Ready rows and their strings are immutable and valid until deinit.
@@ -72,7 +79,7 @@ pub const Turn = struct {
         return self.catalog_state;
     }
 
-    fn spawn(gpa: Allocator, io: Io, waker: base.Waker, env: *const Map, backend: events.Backend, cwd: []const u8, cwd_inode: ?Io.File.INode, prompt: []const u8, source: ?@import("managed.zig").Selection, config: ?Io.Dir, model: ?events.ModelChoice, effort: ?events.Effort) !*Turn {
+    fn spawn(gpa: Allocator, io: Io, waker: base.Waker, env: *const Map, backend: events.Backend, cwd: []const u8, cwd_inode: ?Io.File.INode, prompt: []const u8, source: ?@import("managed.zig").Selection, config: ?Io.Dir, model: ?events.ModelChoice, effort: ?events.Effort, span: ?base.log.Span) !*Turn {
         const self = try gpa.create(Turn);
         errdefer gpa.destroy(self);
         var arena = std.heap.ArenaAllocator.init(gpa);
@@ -80,7 +87,7 @@ pub const Turn = struct {
         const a = arena.allocator();
         const root = try a.dupe(u8, cwd);
         const message = try a.dupe(u8, prompt);
-        self.* = .{ .gpa = gpa, .io = io, .waker = waker, .args = arena, .env = env, .cwd = root, .cwd_inode = cwd_inode, .prompt = message, .backend = backend };
+        self.* = .{ .gpa = gpa, .io = io, .waker = waker, .args = arena, .env = env, .cwd = root, .cwd_inode = cwd_inode, .prompt = message, .backend = backend, .span = span };
         self.config = config;
         self.effort = effort;
         if (prompt.len == 0) self.catalog_state = .loading;
@@ -103,14 +110,41 @@ pub const Turn = struct {
     }
 
     pub fn deinit(self: *Turn) void {
+        self.dispose(null);
+    }
+
+    /// Stop and join before emitting a terminal for a batch the UI will not deliver.
+    pub fn dispose(self: *Turn, override: ?events.Outcome) void {
+        const guard = self.trace().associatePanic();
+        defer guard.restore();
         self.stop();
         self.thread.join();
+        const outcome = self.result.?.outcome;
+        self.finish(override orelse if (outcome == .completed) .canceled else outcome);
         while (self.count > 0) : (self.count -= 1) {
             release(self.gpa, self.queue[self.head]);
             self.head = (self.head + 1) % capacity;
         }
         self.args.deinit();
         self.gpa.destroy(self);
+    }
+
+    pub fn trace(self: *const Turn) base.TraceId {
+        return if (self.span) |*span| span.trace else .none;
+    }
+
+    /// Call only after a terminal batch is delivered or the worker is joined.
+    pub fn finish(self: *Turn, outcome: events.Outcome) void {
+        if (self.span) |*span| span.finish("app.agent.turn.finished", switch (outcome) {
+            .completed => .success,
+            .failed => .{ .failure = if (self.result.?.outcome == .failed) self.result.?.code else .internal },
+            .canceled => .{ .failure = .canceled },
+            .timed_out => .{ .failure = .timeout },
+        }, .{ .backend = self.backend });
+    }
+
+    pub fn reductionFailed(self: *Turn) void {
+        if (self.span) |*span| span.event(.warn, "app.agent.turn.delivery_failed", .{ .code = base.Code.internal });
     }
 
     pub fn reply(self: *Turn, id: u64, decision: events.Decision) bool {
@@ -131,7 +165,7 @@ pub const Turn = struct {
         self.head = (self.head + len) % capacity;
         self.count = 0;
         self.changed.broadcast(self.io);
-        return .{ .len = len, .result = self.result };
+        return .{ .len = len, .result = self.result, .trace = self.trace() };
     }
 
     pub fn release(gpa: Allocator, event: events.Event) void {
@@ -151,6 +185,8 @@ pub const Turn = struct {
     }
 
     fn run(self: *Turn) void {
+        const guard = self.trace().associatePanic();
+        defer guard.restore();
         var result: Result = .{ .outcome = .failed };
         var rows: ?[]const events.Model = null;
         if (self.execute(&rows)) |outcome| {
@@ -158,6 +194,11 @@ pub const Turn = struct {
         } else |err| {
             result.missing = err == error.FileNotFound or err == error.RuntimeMissing;
             result.selection_failed = err == error.SelectionFailed;
+            result.code = if (result.missing) .unavailable else if (result.selection_failed) .invalid_input else if (err == error.OutOfMemory) .out_of_memory else .internal;
+            if (err == error.Stopped) result.outcome = .canceled;
+        }
+        if (result.outcome == .failed) {
+            if (self.span) |*span| span.event(.warn, "app.agent.turn.worker_failed", .{ .code = result.code });
         }
         self.mutex.lockUncancelable(self.io);
         if (self.stop_reason) |reason| result = .{ .outcome = reason };
@@ -264,6 +305,8 @@ pub const Turn = struct {
     }
 
     fn watchdog(self: *Turn) void {
+        const guard = self.trace().associatePanic();
+        defer guard.restore();
         const limit = deadline(self.io, if (self.prompt.len == 0) max_discovery_ms else max_turn_ms);
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
