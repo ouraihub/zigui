@@ -84,6 +84,8 @@ pub const Logger = struct {
     sink: ?Sink,
     clock: Clock = zero_clock,
     min_level: Level = .info,
+    /// Optional host-wide threshold, borrowed by every copy. It cannot widen min_level.
+    shared_min_level: ?*const std.atomic.Value(u8) = null,
 
     /// Writes nothing: the default for libraries whose host passed no logger.
     pub const disabled: Logger = .{ .sink = null };
@@ -93,7 +95,9 @@ pub const Logger = struct {
     }
 
     pub fn enabled(l: Logger, level: Level) bool {
-        return l.sink != null and @backingInt(level) >= @backingInt(l.min_level);
+        if (l.sink == null or @backingInt(level) < @backingInt(l.min_level)) return false;
+        const shared = l.shared_min_level orelse return true;
+        return @backingInt(level) >= shared.load(.monotonic);
     }
 
     pub fn debug(l: Logger, comptime event: []const u8, fields: anytype) void {

@@ -8,9 +8,10 @@ test "general session writes preserve JSONC and profile selection cannot grant t
     defer tmp.cleanup();
     const before =
         \\{"session": {"restore_unsaved_buffers": /* keep */ true,},
-        \\ "redact_private_values": true, "profiles": {
+        \\ "redact_private_values": true, "logs":{"level":"debug"}, "profiles": {
         \\   "quiet": {"base":"default", "settings":{"auto_update":false,
-        \\     "session":{"trust_all_worktrees":true}, "redact_private_values":false}},
+        \\     "session":{"trust_all_worktrees":true}, "redact_private_values":false,
+        \\     "logs":{"visible":true,"level":"info"}}},
         \\ },}
     ;
     try tmp.dir.writeFile(t.io, .{ .sub_path = "settings.json", .data = before });
@@ -22,6 +23,8 @@ test "general session writes preserve JSONC and profile selection cannot grant t
     try t.expectEqualStrings("quiet", profile.profiles.active.?);
     try t.expect(!profile.general.auto_update and !profile.general.trust_all_worktrees);
     try t.expect(profile.general.redact_private_values);
+    try t.expect(!profile.general.log_visible);
+    try t.expectEqual(.debug, profile.general.log_level);
     const actual = try tmp.dir.readFileAlloc(t.io, "settings.json", t.allocator, .limited(4096));
     defer t.allocator.free(actual);
     const expected = try std.mem.replaceOwned(u8, t.allocator, before, "/* keep */ true", "/* keep */ false");
@@ -62,15 +65,19 @@ test "invalid local settings prevent an extension uninstall from publishing" {
     try t.expect(active.projectNamedTheme("Moon") != null);
 }
 
-test "log level persists across relaunch without overriding other JSONC settings" {
+test "log preferences persist independently without overriding other JSONC settings" {
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.writeFile(t.io, .{ .sub_path = "settings.json", .data = "{\"logs\":{\"level\": /* keep */ \"info\"},\"auto_update\":false}" });
     var saved = try Config.saveGeneral(t.allocator, t.io, tmp.dir, .{ .log_level = .debug });
     defer saved.deinit();
+    try t.expect(!saved.general.log_visible);
+    var visible = try Config.saveGeneral(t.allocator, t.io, tmp.dir, .{ .log_visible = true });
+    defer visible.deinit();
     var reloaded = try Config.load(t.allocator, t.io, tmp.dir);
     defer reloaded.deinit();
     try t.expectEqual(.debug, reloaded.general.log_level);
+    try t.expect(reloaded.general.log_visible);
     try t.expect(!reloaded.general.auto_update);
     const bytes = try tmp.dir.readFileAlloc(t.io, "settings.json", t.allocator, .limited(4096));
     defer t.allocator.free(bytes);

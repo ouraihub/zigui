@@ -161,6 +161,7 @@ pub fn patchGeneral(arena: Allocator, source: []const u8, change: contract.Gener
     const key = @tagName(change);
     const path: []const []const u8 = switch (change) {
         .log_level => &.{ "logs", "level" },
+        .log_visible => &.{ "logs", "visible" },
         .restore_unsaved_buffers, .trust_all_worktrees => &.{ "session", key },
         else => &.{key},
     };

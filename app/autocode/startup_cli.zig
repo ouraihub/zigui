@@ -11,6 +11,7 @@ pub const CaptureView = enum {
     keymap,
     settings,
     general_settings,
+    logs_settings,
     appearance_settings,
     editor_settings,
     languages_tools_settings,
@@ -79,6 +80,7 @@ pub const Options = struct {
                 std.mem.eql(u8, args[i], "--capture-keymap") or
                 std.mem.eql(u8, args[i], "--capture-settings") or
                 std.mem.eql(u8, args[i], "--capture-general-settings") or
+                std.mem.eql(u8, args[i], "--capture-logs-settings") or
                 std.mem.eql(u8, args[i], "--capture-appearance-settings") or
                 std.mem.eql(u8, args[i], "--capture-editor-settings") or
                 std.mem.eql(u8, args[i], "--capture-languages-tools-settings") or
@@ -128,6 +130,8 @@ pub const Options = struct {
                     .settings
                 else if (std.mem.eql(u8, args[i], "--capture-general-settings"))
                     .general_settings
+                else if (std.mem.eql(u8, args[i], "--capture-logs-settings"))
+                    .logs_settings
                 else if (std.mem.eql(u8, args[i], "--capture-appearance-settings"))
                     .appearance_settings
                 else if (std.mem.eql(u8, args[i], "--capture-editor-settings"))
@@ -208,6 +212,7 @@ test "capture flags select one view and require a path" {
         .{ "--capture-keymap", .keymap },
         .{ "--capture-settings", .settings },
         .{ "--capture-general-settings", .general_settings },
+        .{ "--capture-logs-settings", .logs_settings },
         .{ "--capture-appearance-settings", .appearance_settings },
         .{ "--capture-editor-settings", .editor_settings },
         .{ "--capture-languages-tools-settings", .languages_tools_settings },

@@ -124,6 +124,7 @@ pub const General = struct {
     pub const Restore = enum { last_session, last_workspace, empty_tab, launchpad };
     pub const Change = union(enum) {
         log_level: LogLevel,
+        log_visible: bool,
         accessible_mode: bool,
         when_closing_with_no_tabs: CloseEmpty,
         on_last_window_closed: LastWindow,
@@ -139,6 +140,7 @@ pub const General = struct {
         auto_update: bool,
     };
     log_level: LogLevel = .info,
+    log_visible: bool = false,
 
     accessible_mode: bool = false,
     when_closing_with_no_tabs: CloseEmpty = .keep_window_open,

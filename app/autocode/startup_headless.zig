@@ -1,4 +1,5 @@
 //! Dispatches hidden startup scenarios and writes their rendered PNGs.
+const base = @import("zigui_base");
 const std = @import("std");
 const ui = @import("zigui_ui");
 const project = @import("autocode_project");
@@ -57,6 +58,7 @@ pub fn run(
             if (app.settings_window != null or app.shell.active_tab != .keymap) return error.KeymapEditorMissing;
             return;
         },
+        .logs_settings => return captureLogs(app, options.capture.?),
         .terminal_settings, .general_settings, .appearance_settings, .editor_settings, .languages_tools_settings, .search_files_settings, .window_layout_settings, .panels_settings, .debugger_settings, .version_control_settings, .agent_chat_settings => |page| {
             const terminal = page == .terminal_settings;
             const appearance = page == .appearance_settings;
@@ -119,6 +121,31 @@ pub fn run(
     }
     try smoke.exerciseWorkbench(app, options, original_theme);
     if (options.capture) |path| try captureFrame(app, window, path);
+}
+
+fn captureLogs(app: *Workbench, path: []const u8) !void {
+    var memory = settings_window.LogMemorySink.init(app.allocator, app.io);
+    defer memory.deinit();
+    const fixture = base.Logger.init(memory.sink(null), base.log.ioClock(&app.io), .debug);
+    fixture.info("app.workbench.started", .{});
+    fixture.debug("app.logging.debug_enabled", .{});
+    fixture.warn("app.projects.recent_load_failed", .{ .code = base.Code.storage });
+    var scan = base.log.Span.start(fixture, base.log.ioMonotonicClock(&app.io), @fromBackingInt(@intCast(0x3fafe34f12345678)));
+    scan.event(.info, "app.workspace.scan_started", .{});
+    scan.finish("app.workspace.scan_finished", .success, .{});
+    var lsp = base.log.Span.start(fixture, base.log.ioMonotonicClock(&app.io), @fromBackingInt(@intCast(0x1816536312345678)));
+    lsp.event(.info, "app.lsp.startup.started", .{});
+    lsp.finish("app.lsp.startup.finished", .{ .failure = .timeout }, .{});
+    const page = &app.shell.preferences;
+    const source = page.logs.source;
+    defer page.logs.source = source;
+    settings_window.installLogViewer(app, null, &memory);
+    page.showLogs();
+    page.logs.visible = true;
+    try settings_window.open(app, false, .{ .w = 900, .h = 743 });
+    const window = app.settings_window.?;
+    window.frame();
+    return captureFrame(app, window, path);
 }
 
 fn captureChatPicker(app: *Workbench, path: []const u8) !void {

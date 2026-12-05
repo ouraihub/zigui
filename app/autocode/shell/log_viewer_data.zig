@@ -8,34 +8,106 @@ pub const tail_bytes = 256 * 1024;
 const segment_limit = 4;
 const panic_name = "autocode.panic.jsonl";
 
-const Level = enum { debug, info, warn, err };
+pub const Level = enum { debug, info, warn, err };
 pub const Trace = u64;
+
+pub const Outcome = enum { ok, failed, canceled, timeout };
+
+/// Lifecycle classification is deliberately narrower than arbitrary event names. Start is only
+/// assigned to the explicit operation-start forms emitted by app operations; terminal outcomes
+/// provide the reliable end/error/cancel/timeout categories.
+pub const Category = enum { start, end, @"error", cancel, timeout, other };
 
 pub const Row = struct {
     raw: []const u8,
     // The surrounding file's time is used only to place malformed lines in the list.
     order_time: i64,
+    ts: ?i64 = null,
     level: ?Level = null,
+    event: []const u8 = "",
     trace: ?Trace = null,
+    operation: []const u8 = "",
+    layer: []const u8 = "",
+    outcome: ?Outcome = null,
+    elapsed_ms: ?u64 = null,
+    code: ?[]const u8 = null,
 
     pub fn malformed(row: Row) bool {
-        return row.level == null;
+        return row.level == null or row.event.len == 0;
+    }
+
+    pub fn category(row: Row) Category {
+        if (row.outcome) |outcome| return switch (outcome) {
+            .ok => .end,
+            .failed => .@"error",
+            .canceled => .cancel,
+            .timeout => .timeout,
+        };
+        const event = row.event;
+        if (std.mem.endsWith(u8, event, ".started") or std.mem.endsWith(u8, event, "_started") or
+            std.mem.endsWith(u8, event, ".submit")) return .start;
+        if (std.mem.endsWith(u8, event, ".canceled") or std.mem.endsWith(u8, event, "_canceled") or
+            std.mem.endsWith(u8, event, ".cancel") or std.mem.endsWith(u8, event, "_cancel")) return .cancel;
+        if (std.mem.endsWith(u8, event, ".timeout") or std.mem.endsWith(u8, event, "_timeout")) return .timeout;
+        if (std.mem.endsWith(u8, event, ".failed") or std.mem.endsWith(u8, event, "_failed") or
+            std.mem.endsWith(u8, event, ".error") or std.mem.endsWith(u8, event, "_error")) return .@"error";
+        return .other;
     }
 
     fn parse(a: Allocator, raw: []const u8, fallback_time: i64) Allocator.Error!Row {
         if (!std.unicode.utf8ValidateSlice(raw)) return .{ .raw = raw, .order_time = fallback_time };
-        const Wire = struct { ts: i64, level: Level, event: []const u8, trace: ?[]const u8 = null };
+        const Wire = struct {
+            ts: ?i64 = null,
+            level: ?Level = null,
+            event: ?[]const u8 = null,
+            trace: ?[]const u8 = null,
+            operation: ?[]const u8 = null,
+            outcome: ?[]const u8 = null,
+            elapsed_ms: ?u64 = null,
+            code: ?[]const u8 = null,
+        };
         const value = std.json.parseFromSliceLeaky(Wire, a, raw, .{ .ignore_unknown_fields = true }) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return .{ .raw = raw, .order_time = fallback_time },
         };
-        return .{ .raw = raw, .order_time = value.ts, .level = value.level, .trace = if (value.trace) |id| parseTrace(id) else null };
+        const event = value.event orelse "";
+        const operation = value.operation orelse "";
+        const layer = if (std.mem.indexOfScalar(u8, event, '.')) |dot| event[0..dot] else event;
+        const outcome = if (value.outcome) |text| parseOutcome(text) else null;
+        const code = if (value.code) |text| if (validCode(text)) text else null else null;
+        return .{
+            .raw = raw,
+            .order_time = value.ts orelse fallback_time,
+            .ts = value.ts,
+            .level = value.level,
+            .event = event,
+            .trace = if (value.trace) |id| parseTrace(id) else null,
+            .operation = operation,
+            .layer = layer,
+            .outcome = outcome,
+            .elapsed_ms = value.elapsed_ms,
+            .code = code,
+        };
     }
 
     fn newerFirst(_: void, lhs: Row, rhs: Row) bool {
         return lhs.order_time > rhs.order_time;
     }
 };
+
+fn parseOutcome(text: []const u8) ?Outcome {
+    if (std.mem.eql(u8, text, "ok")) return .ok;
+    if (std.mem.eql(u8, text, "failed")) return .failed;
+    if (std.mem.eql(u8, text, "canceled")) return .canceled;
+    if (std.mem.eql(u8, text, "timeout")) return .timeout;
+    return null;
+}
+
+fn validCode(text: []const u8) bool {
+    if (text.len != 5 or text[0] != 'E') return false;
+    for (text[1..]) |ch| if (!std.ascii.isDigit(ch)) return false;
+    return true;
+}
 
 pub fn parseTrace(text: []const u8) ?Trace {
     if (text.len != 16) return null;
@@ -48,14 +120,31 @@ pub const Filter = struct {
     query: []const u8 = "",
     trace: ?Trace = null,
     trace_invalid: bool = false,
+    /// Permit the free-text query to match the first eight trace characters. This is separate
+    /// from raw matching so short trace IDs are never searched accidentally.
+    trace_short: bool = false,
     issues: bool = false,
+    category: ?Category = null,
+    layer: ?[]const u8 = null,
 
     pub fn matches(f: Filter, row: Row) bool {
         if (f.issues and row.level != .warn and row.level != .err) return false;
         if (f.trace_invalid or (f.trace != null and row.trace != f.trace)) return false;
-        return f.query.len == 0 or std.ascii.findIgnoreCase(row.raw, f.query) != null;
+        if (f.category) |category| if (row.category() != category) return false;
+        if (f.layer) |layer| if (!std.ascii.eqlIgnoreCase(row.layer, layer)) return false;
+        if (f.query.len == 0) return true;
+        if (std.ascii.findIgnoreCase(row.raw, f.query) != null) return true;
+        return f.trace_short and shortTraceMatches(row.trace, f.query);
     }
 };
+
+fn shortTraceMatches(trace: ?Trace, query: []const u8) bool {
+    const id = trace orelse return false;
+    if (query.len > 8) return false;
+    var full: [16]u8 = undefined;
+    const text = std.fmt.bufPrint(&full, "{x:0>16}", .{id}) catch return false;
+    return std.ascii.eqlIgnoreCase(text[0..8], query);
+}
 
 pub const Snapshot = struct {
     arena: std.heap.ArenaAllocator,
@@ -74,11 +163,9 @@ pub const Snapshot = struct {
 
     pub fn readDisk(self: *Snapshot, io: Io, dir: Io.Dir) Allocator.Error!void {
         // Panic is a separate stream; a busy ordinary log must not consume its read budget.
-        var scratch = std.heap.ArenaAllocator.init(self.arena.child_allocator);
-        defer scratch.deinit();
         const buffer = try self.arena.child_allocator.alloc(u8, tail_bytes);
         defer self.arena.child_allocator.free(buffer);
-        try self.readSegment(io, dir, panic_name, buffer, &scratch);
+        try self.readSegment(io, dir, panic_name, buffer);
 
         const scan = dir.openDir(io, ".", .{ .iterate = true }) catch {
             self.partial = true;
@@ -94,7 +181,7 @@ pub const Snapshot = struct {
             }) orelse break;
             if (entry.kind == .file) newest.add(entry.name);
         }
-        for (newest.names[0..newest.len]) |name| try self.readSegment(io, dir, name.slice(), buffer, &scratch);
+        for (newest.names[0..newest.len]) |name| try self.readSegment(io, dir, name.slice(), buffer);
         // Each input yields at most record_limit rows. Keep only the most recent disk rows.
         std.mem.sort(Row, self.rows.items, {}, Row.newerFirst);
         self.rows.shrinkRetainingCapacity(@min(self.rows.items.len, record_limit));
@@ -106,7 +193,6 @@ pub const Snapshot = struct {
         dir: Io.Dir,
         name: []const u8,
         buffer: []u8,
-        scratch: *std.heap.ArenaAllocator,
     ) Allocator.Error!void {
         const tail = readTail(io, dir, name, buffer) catch |err| {
             if (err != error.FileNotFound) self.partial = true;
@@ -123,10 +209,8 @@ pub const Snapshot = struct {
             input = input[0..from -| 1];
             if (std.mem.endsWith(u8, line, "\r")) line = line[0 .. line.len - 1];
             if (line.len == 0) continue;
-            _ = scratch.reset(.retain_capacity);
-            var row = try Row.parse(scratch.allocator(), line, after);
+            const row = try Row.parse(a, try a.dupe(u8, line), after);
             after = row.order_time;
-            row.raw = try a.dupe(u8, line);
             try self.rows.append(a, row);
             count += 1;
         }
@@ -135,8 +219,6 @@ pub const Snapshot = struct {
     /// Merge a newest-first snapshot of this process's memory sink. Drop only the overlap
     /// between sources; multiple genuinely identical records in either source are kept.
     pub fn mergeMemory(self: *Snapshot, lines: []const []const u8) Allocator.Error!void {
-        var scratch = std.heap.ArenaAllocator.init(self.arena.child_allocator);
-        defer scratch.deinit();
         const a = self.arena.allocator();
         var overlap: std.StringHashMapUnmanaged(usize) = .empty;
         defer overlap.deinit(self.arena.child_allocator);
@@ -150,8 +232,7 @@ pub const Snapshot = struct {
                 count.* -= 1;
                 continue;
             };
-            _ = scratch.reset(.retain_capacity);
-            try self.rows.append(a, try Row.parse(scratch.allocator(), line, 0));
+            try self.rows.append(a, try Row.parse(a, line, 0));
         }
         std.mem.sort(Row, self.rows.items, {}, Row.newerFirst);
     }

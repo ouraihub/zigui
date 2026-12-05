@@ -394,7 +394,7 @@ pub const Config = struct {
             } else try self.applyRoot(arena, root, &editor_merge, false);
         }
         if (profile) |active| {
-            // Authorization and launch preferences are user-scoped, never profile-scoped.
+            // Authorization, logging and launch preferences are user-scoped, never profile-scoped.
             var baseline: General = .{};
             var base_terminal: Terminal = .{};
             var base_lsp: server_settings.Settings = .{};
@@ -408,6 +408,7 @@ pub const Config = struct {
             self.general.private_files = baseline.private_files;
             self.general.redact_private_values = baseline.redact_private_values;
             self.general.log_level = baseline.log_level;
+            self.general.log_visible = baseline.log_visible;
             self.lsp_settings = base_lsp;
             self.terminal.shell = base_terminal.shell;
             self.terminal.env = base_terminal.env;

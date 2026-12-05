@@ -66,9 +66,12 @@ pub fn main(init: std.process.Init) !void {
     defer log_memory.deinit();
     var sink: base.DatedFileSink = undefined;
     const level_choice = logLevel(init.environ_map.get("AUTOCODE_LOG"), config.general.log_level);
-    const log: base.Logger = if (level_choice.level) |level| blk: {
+    var live_level: std.atomic.Value(u8) = .init(@backingInt(level_choice.level orelse .info));
+    const log: base.Logger = if (level_choice.level != null) blk: {
         if (logs) |dir| sink = .open(io, dir, "autocode", base.DatedFileSink.default_keep, base.FileSink.default_max_bytes);
-        break :blk .init(log_memory.sink(if (logs != null) sink.sink() else null), base.log.ioClock(&io), level);
+        var logger: base.Logger = .init(log_memory.sink(if (logs != null) sink.sink() else null), base.log.ioClock(&io), .debug);
+        logger.shared_min_level = &live_level;
+        break :blk logger;
     } else .disabled;
     if (level_choice.invalid) log.warn("app.logging.invalid_level", .{ .code = base.Code.invalid_input });
     log.debug("app.logging.debug_enabled", .{});
@@ -110,6 +113,8 @@ pub fn main(init: std.process.Init) !void {
         .config = &config,
         .window = &window,
         .log = log,
+        .log_level_runtime = &live_level,
+        .log_level_pinned = level_choice.pinned,
         .io = io,
         .config_dir = config_dir,
         .locale_override = options.locale,
@@ -246,21 +251,24 @@ pub fn main(init: std.process.Init) !void {
     log.info("app.workbench.closed", .{});
 }
 
-const LogLevel = struct { level: ?base.log.Level, invalid: bool = false };
+const LogLevel = struct { level: ?base.log.Level, invalid: bool = false, pinned: bool = false };
 
 fn logLevel(override: ?[]const u8, configured: settings.General.LogLevel) LogLevel {
     const value = override orelse return .{ .level = if (configured == .debug) .debug else .info };
-    if (std.mem.eql(u8, value, "off")) return .{ .level = null };
-    return .{ .level = std.meta.stringToEnum(base.log.Level, value) orelse return .{ .level = .info, .invalid = true } };
+    if (std.mem.eql(u8, value, "off")) return .{ .level = null, .pinned = true };
+    return .{
+        .level = std.meta.stringToEnum(base.log.Level, value) orelse return .{ .level = .info, .invalid = true, .pinned = true },
+        .pinned = true,
+    };
 }
 
 test "startup log level honors preference, environment override and invalid fallback" {
     const t = std.testing;
     try t.expectEqual(LogLevel{ .level = .info }, logLevel(null, .info));
     try t.expectEqual(LogLevel{ .level = .debug }, logLevel(null, .debug));
-    try t.expectEqual(LogLevel{ .level = .warn }, logLevel("warn", .debug));
-    try t.expectEqual(LogLevel{ .level = null }, logLevel("off", .debug));
-    try t.expectEqual(LogLevel{ .level = .info, .invalid = true }, logLevel("unknown", .debug));
+    try t.expectEqual(LogLevel{ .level = .warn, .pinned = true }, logLevel("warn", .debug));
+    try t.expectEqual(LogLevel{ .level = null, .pinned = true }, logLevel("off", .debug));
+    try t.expectEqual(LogLevel{ .level = .info, .invalid = true, .pinned = true }, logLevel("unknown", .debug));
 }
 
 fn agentHome(io: std.Io, env: *const std.process.Environ.Map) ?[]const u8 {

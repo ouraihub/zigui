@@ -299,6 +299,25 @@ test "the logger writes only at or above its level" {
     , m.lines.items[0]);
 }
 
+test "logger copies share live filtering without widening a stricter local filter" {
+    var m = MemorySink.init(testing.allocator, testing.io);
+    defer m.deinit();
+    var threshold = std.atomic.Value(u8).init(@backingInt(log.Level.info));
+    var logger = log.Logger.init(m.sink(), fixedClock(), .debug);
+    logger.shared_min_level = &threshold;
+    var restricted = logger;
+    restricted.min_level = .warn;
+    const copied = logger;
+    copied.debug("test.logger.filtered_debug", .{});
+    threshold.store(@backingInt(log.Level.debug), .monotonic);
+    copied.debug("test.logger.live_debug", .{});
+    restricted.info("test.logger.filtered_info", .{});
+    threshold.store(@backingInt(log.Level.info), .monotonic);
+    copied.debug("test.logger.filtered_again", .{});
+    try testing.expectEqual(@as(usize, 1), m.lines.items.len);
+    try testing.expect(std.mem.find(u8, m.lines.items[0], "test.logger.live_debug") != null);
+}
+
 test "a disabled logger writes nothing and costs no sink" {
     const l = log.Logger.disabled;
     try testing.expect(!l.enabled(.err));

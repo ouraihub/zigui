@@ -119,6 +119,15 @@ pub fn projectGeneral(self: *Workbench) void {
     page.general_settings = self.config.general;
     page.general_profiles = self.config.profiles.names;
     page.general_profile = self.config.profiles.active;
+    const viewer = &page.logs;
+    if (viewer.visible != self.config.general.log_visible) self.log_refresh_at = null;
+    viewer.visible = self.config.general.log_visible;
+    viewer.level = self.config.general.log_level;
+    viewer.level_pinned = self.log_level_pinned;
+    if (!viewer.level_pinned) if (self.log_level_runtime) |threshold| {
+        const level: base.log.Level = if (viewer.level == .debug) .debug else .info;
+        threshold.store(@backingInt(level), .monotonic);
+    };
 }
 
 /// Rebinds terminal preferences after startup or configuration replacement.
@@ -205,6 +214,8 @@ fn settingsDestroyed(ptr: *anyopaque) void {
     const page = &self.shell.preferences;
     partners.dismissRemoval(self);
     page.open = false;
+    self.log_refresh_at = null;
+    page.logs.requested = null;
     page.logs.refresh_requested = false;
     page.logs.open_requested = false;
     page.terminal_font_picker.open = false;
@@ -351,10 +362,37 @@ pub fn afterFrame(self: *Workbench) void {
     }
 }
 
+fn logRefreshDue(active: bool, visible: bool, manual: bool, deadline: ?i96, now: i96) bool {
+    return active and visible and (manual or now >= (deadline orelse now));
+}
+
+test "log refresh respects visibility and page selection even for manual requests" {
+    const t = std.testing;
+    try t.expect(!logRefreshDue(false, true, true, null, 0));
+    try t.expect(!logRefreshDue(true, false, true, null, 0));
+    try t.expect(logRefreshDue(true, true, false, null, 0));
+    try t.expect(!logRefreshDue(true, true, false, 2, 1));
+    try t.expect(logRefreshDue(true, true, false, 2, 2));
+    try t.expect(logRefreshDue(true, true, true, 2, 1));
+}
+
 fn updateLogViewer(self: *Workbench, window: *ui.platform.Window) void {
     const page = &self.shell.preferences;
     const viewer = &page.logs;
-    if (!page.open or viewer.source == null) return;
+    const active = page.isShowingLogs();
+    if (viewer.requested) |edit| {
+        viewer.requested = null;
+        if (active) switch (edit) {
+            .log_visible, .log_level => saveGeneral(self, edit),
+            else => unreachable,
+        };
+    }
+    if (!active or viewer.source == null) {
+        self.log_refresh_at = null;
+        viewer.refresh_requested = false;
+        viewer.open_requested = false;
+        return;
+    }
     if (viewer.open_requested) {
         viewer.open_requested = false;
         viewer.notice = .none;
@@ -363,24 +401,53 @@ fn updateLogViewer(self: *Workbench, window: *ui.platform.Window) void {
         };
         window.waker().wake();
     }
-    if (viewer.refresh_requested or (page.isShowingLogs() and viewer.snapshot == null and viewer.notice == .none)) {
+    if (!viewer.visible) {
+        self.log_refresh_at = null;
+        viewer.refresh_requested = false;
+        return;
+    }
+    const now = std.Io.Timestamp.now(self.io, .awake).nanoseconds;
+    if (logRefreshDue(active, viewer.visible, viewer.refresh_requested, self.log_refresh_at, now)) {
         viewer.refresh(self.allocator);
+        self.log_refresh_at = now + 2 * std.time.ns_per_s;
         window.waker().wake();
     }
+    window.requestFrameAfter(@intCast(@divFloor(self.log_refresh_at.? - now + std.time.ns_per_ms - 1, std.time.ns_per_ms)));
 }
 
 pub fn saveGeneral(self: *Workbench, edit: settings.General.Change) void {
-    const dir = self.config_dir orelse return;
+    const logging = edit == .log_level or edit == .log_visible;
+    if (edit == .log_level and self.log_level_pinned) return;
+    const dir = self.config_dir orelse {
+        if (logging) {
+            self.shell.preferences.logs.notice = .save_failed;
+            wakeSettings(self);
+        }
+        return;
+    };
     const page = &self.shell.preferences;
     defer wakeSettings(self);
     const next = settings.Config.saveGeneral(self.allocator, self.io, dir, edit) catch {
-        page.general_save_failed = true;
-        self.log.warn("app.general.save_failed", .{ .code = base.Code.storage });
+        if (logging) {
+            page.logs.notice = .save_failed;
+        } else {
+            page.general_save_failed = true;
+            self.log.warn("app.general.save_failed", .{ .code = base.Code.storage });
+        }
         return;
     };
-    // The configured logging level is read on the next launch.
-    self.replaceConfig(next);
-    page.general_save_failed = false;
+    if (logging) {
+        // A diagnostic preference must not restart language servers or rescan the project.
+        var saved = next;
+        defer saved.deinit();
+        self.config.general.log_level = saved.general.log_level;
+        self.config.general.log_visible = saved.general.log_visible;
+        projectGeneral(self);
+        page.logs.notice = .none;
+    } else {
+        self.replaceConfig(next);
+        page.general_save_failed = false;
+    }
 }
 
 fn saveAppearance(self: *Workbench, edit: settings.AppearanceSettings.Change) void {

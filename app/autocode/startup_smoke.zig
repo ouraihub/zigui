@@ -209,11 +209,18 @@ fn checkSettingsWindow(app: *Workbench) !void {
     try clickWindow(child, app.shell.locale.text(.model_services));
     if (app.shell.preferences.section != .services) return error.ModelServicesMissing;
     const page = &app.shell.preferences;
-    page.show(.developer);
-    page.topic_index = 1;
-    child.frame();
+    page.showLogs();
+    const saved_visibility = page.logs.visible;
+    defer page.logs.visible = saved_visibility;
+    page.logs.visible = false;
     child.frame();
     const search = if (app.shell.locale == .en) "Search logs" else "搜索日志";
+    for (child.ctx.nodes.items) |node| {
+        if (node.interactive and std.mem.eql(u8, node.name orelse "", search)) return error.HiddenLogViewerVisible;
+    }
+    page.logs.visible = true;
+    child.frame();
+    child.frame();
     for (child.ctx.nodes.items) |node| {
         if (node.interactive and std.mem.eql(u8, node.name orelse "", search)) break;
     } else return error.LogViewerMissing;

@@ -286,6 +286,13 @@ pub const Window = struct {
         if (!self.closed and !self.picking_path) if (self.frame_hooks) |hooks| hooks.after(hooks.ptr);
     }
 
+    /// Adds a deadline after frame callbacks, without postponing a timer requested by the view.
+    pub fn requestFrameAfter(self: *Window, delay_ms: u32) void {
+        if (self.closed) return;
+        if (self.ctx.frame_after_ms) |earlier| if (earlier <= delay_ms) return;
+        _ = w.SetTimer(self.hwnd, frame_timer, delay_ms, null);
+    }
+
     fn act(self: *Window, a: intent.Action) void {
         switch (a) {
             .minimize => _ = w.ShowWindow(self.hwnd, w.SW_MINIMIZE),

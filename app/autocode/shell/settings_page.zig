@@ -113,6 +113,10 @@ pub const Page = struct {
         self.navigate(.{ .section = section }, true);
     }
 
+    pub fn showLogs(self: *Page) void {
+        self.navigate(.{ .section = .developer, .topic_index = 1 }, true);
+    }
+
     pub fn configureLanguage(self: *Page, name: []const u8) void {
         self.editor_language = name;
         self.navigate(.{ .section = .languages_tools, .topic_index = @backingInt(settings.editor.language_tools.Group.lsp) }, true);

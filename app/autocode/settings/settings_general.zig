@@ -14,11 +14,14 @@ pub const Profiles = struct {
 pub fn apply(out: *General, arena: Allocator, root: Value) Error!void {
     const session = json.field(root, "session") orelse Value.null;
     if (session != .null and session != .object) return error.InvalidSettings;
+    const logs = json.field(root, "logs") orelse Value.null;
+    if (logs != .null and logs != .object) return error.InvalidSettings;
     const fields = @typeInfo(General.Change).@"union";
     inline for (fields.field_names, fields.field_types) |name, T| {
         const tag = @field(std.meta.Tag(General.Change), name);
         const value = switch (tag) {
-            .log_level => if (json.field(root, "logs")) |logs| json.field(logs, "level") else null,
+            .log_level => json.field(logs, "level"),
+            .log_visible => json.field(logs, "visible"),
             .trust_all_worktrees => json.field(session, name) orelse json.field(session, "trust_all_projects"),
             .restore_unsaved_buffers => json.field(session, name),
             else => json.field(root, name),

@@ -95,7 +95,7 @@ const Category = struct {
 
 const categories = std.EnumArray(Section, Category).init(.{
     .general = .{ .title = title("General", "常规"), .content = .general, .topics = &.{
-        .{ .title = title("General Settings", "常规设置"), .content = .general_settings, .terms = title("accessible close window native path prompts private files redact open behavior reveal Log Level logs.level next launch Debug Info", "无障碍 关闭 窗口 系统路径 对话框 私密文件 默认打开方式 日志级别 下次启动") },
+        .{ .title = title("General Settings", "常规设置"), .content = .general_settings, .terms = title("accessible close window native path prompts private files redact open behavior reveal", "无障碍 关闭 窗口 系统路径 对话框 私密文件 默认打开方式") },
         .{ .title = title("Security", "安全"), .content = .general_security, .terms = title("trust projects restricted", "信任项目 受限") },
         .{ .title = title("Workspace Restoration", "工作区恢复"), .content = .general_recovery, .terms = title("restore unsaved buffers startup", "恢复未保存的缓冲区 启动时恢复") },
         .{ .title = title("Scoped Settings", "作用域设置"), .content = .general_profiles, .terms = title("settings profiles", "设置配置文件") },
@@ -143,7 +143,7 @@ const categories = std.EnumArray(Section, Category).init(.{
     .network = .{ .title = title("Network", "网络"), .topics = &.{topic("Network", "网络")} },
     .developer = .{ .title = title("Developer", "开发者"), .topics = &.{
         topic("Instrumentation", "性能检测"),
-        .{ .title = title("Logs", "日志"), .content = .logs, .terms = title("logging log viewer recent records refresh search issues trace copy open folder panic diagnostics", "日志查看器 最近记录 刷新 搜索 仅显示问题 跟踪 复制 打开文件夹 崩溃 诊断") },
+        .{ .title = title("Logs", "日志"), .content = .logs, .terms = title("logging log viewer recent records refresh search issues trace copy open folder panic diagnostics log level info debug", "日志查看器 最近记录 刷新 搜索 只看问题 跟踪 复制 打开日志目录 崩溃 诊断 日志级别 信息 调试") },
     } },
 });
 
