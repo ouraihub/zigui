@@ -30,6 +30,12 @@ Remove-Item Env:AUTOCODE_LOG_CONSOLE
 日志写到 `stderr`，时间为 UTC。有 Trace ID 时显示完整 ID；终端已启用 ANSI 颜色时给级别上色，重定向到文件时为纯文本。需要保存时，可给 `Start-Process` 加 `-RedirectStandardError .\trace.log`。
 日志级别仍由设置或 `AUTOCODE_LOG` 控制；`off` 禁用普通日志。开启镜像不会弹出控制台窗口，也不影响磁盘日志或日志页。
 
+## 启动性能诊断
+
+在 PowerShell 临时设置 `$env:AUTOCODE_STARTUP_TIMING = '1'`，用 `Start-Process .\dist\autocode.exe -Wait -RedirectStandardError .\startup.txt` 正常启动。报告首帧后写到 `stderr`，单位为微秒；不写入普通日志，不需要打开 Debug。`shown` 是窗口显示调用结束，`presented` 是第一帧内容提交（不是 DWM 上屏时间），`ready` 是进入消息循环前；三者都以进入 Autocode `main` 后为起点。`gpu_init` 包含在 `window_init` 中，不要相加。隐藏冒烟、截图和直接转发到已有窗口不输出报告。
+
+测完运行 `Remove-Item Env:AUTOCODE_STARTUP_TIMING` 恢复默认行为。比较多次启动时保持同一 EXE 和配置，分别记录首次运行和后续运行。
+
 ## 参考与来源
 
 - PlatformIO 配置高亮查询源自 [zed-platformio v0.0.2](https://github.com/weirdo-adam/zed-platformio/tree/db1883b6e28eb31ba19ef7715c1fbe73ed124bac)，INI 解析器来自 [tree-sitter-ini](https://github.com/justinmk/tree-sitter-ini/tree/e4018b5176132b4f3c5d6e61cea383f42288d0f5)。

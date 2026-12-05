@@ -53,24 +53,43 @@ pub const Host = struct {
 
     /// Rebuilds the page rows from the published inventory.
     pub fn refresh(self: *Host, page: *page_mod.Page, locale: Locale) void {
+        self.resetPage(page);
+        const dir = self.config orelse return;
+        var scratch: std.heap.ArenaAllocator = .init(self.gpa);
+        defer scratch.deinit();
+        const items = registry.snapshot(scratch.allocator(), self.io, dir) catch |err| {
+            page.notice = self.message(locale, .ext_list_failed, @errorName(err));
+            return;
+        };
+        self.projectRows(page, locale, items);
+    }
+
+    /// Use the same verified inventory as the startup configuration. No I/O.
+    pub fn projectStartup(self: *Host, page: *page_mod.Page, locale: Locale, config: *const settings.Config) void {
+        self.resetPage(page);
+        if (!page.unavailable) self.projectRows(page, locale, config.loaded_extensions);
+    }
+
+    fn resetPage(self: *Host, page: *page_mod.Page) void {
         std.mem.swap(std.heap.ArenaAllocator, &self.previous, &self.arena);
         _ = self.arena.reset(.retain_capacity);
         page.rows = &.{};
         page.notice = null;
         page.confirm = null;
         page.unavailable = self.config == null;
-        const dir = self.config orelse return;
-        const arena = self.arena.allocator();
-        const items = registry.snapshot(arena, self.io, dir) catch |err| {
+    }
+
+    fn projectRows(self: *Host, page: *page_mod.Page, locale: Locale, items: []const registry.Installed) void {
+        self.buildRows(items, page) catch |err| {
             page.notice = self.message(locale, .ext_list_failed, @errorName(err));
-            return;
         };
+    }
+
+    fn buildRows(self: *Host, items: []const registry.Installed, page: *page_mod.Page) Allocator.Error!void {
+        const arena = self.arena.allocator();
         var rows: std.ArrayList(page_mod.Row) = .empty;
-        rows.ensureTotalCapacity(arena, items.len + bundled.len) catch {
-            page.notice = self.message(locale, .ext_list_failed, "OutOfMemory");
-            return;
-        };
-        for (items) |item| rows.appendAssumeCapacity(rowFor(arena, item));
+        try rows.ensureTotalCapacity(arena, items.len + bundled.len);
+        for (items) |item| rows.appendAssumeCapacity(try rowFor(arena, item));
         for (bundled, self.bundled_paths) |item, path| {
             if (path == null) continue;
             for (items) |installed| {
@@ -124,15 +143,15 @@ pub const Host = struct {
         }
     }
 
-    fn rowFor(arena: Allocator, item: registry.Installed) page_mod.Row {
+    fn rowFor(arena: Allocator, item: registry.Installed) Allocator.Error!page_mod.Row {
         const entry = item.entry;
         var row: page_mod.Row = .{
-            .id = entry.id,
-            .name = entry.name,
-            .version = entry.version,
+            .id = try arena.dupe(u8, entry.id),
+            .name = try arena.dupe(u8, entry.name),
+            .version = try arena.dupe(u8, entry.version),
             .enabled = entry.enabled,
             .dev = entry.dev,
-            .failure = item.failure,
+            .failure = if (item.failure) |failure| try arena.dupe(u8, failure) else null,
             .themes = false,
         };
         if (item.pack) |pack| {
@@ -141,8 +160,8 @@ pub const Host = struct {
             row.languages = pack.languages.len != 0;
             row.language_servers = pack.manifest.language_servers.len != 0;
             row.embedded_tasks = pack.manifest.keil_tasks;
-            row.description = pack.manifest.description orelse "";
-            row.authors = authorNames(arena, pack.manifest.authors) catch "";
+            if (pack.manifest.description) |description| row.description = try arena.dupe(u8, description);
+            row.authors = try authorNames(arena, pack.manifest.authors);
         } else {
             for (entry.provides) |kind| {
                 row.themes = row.themes or std.mem.eql(u8, kind, "themes");
@@ -214,6 +233,32 @@ test "page requests install themes, report failures, and update inventory" {
     try t.expectEqual(@as(usize, 1), page.rows.len);
     try t.expectEqualStrings("A, B", page.rows[0].authors);
     try t.expect(page.rows[0].enabled);
+
+    // Startup uses the validated snapshot, even if the on-disk copy changes before projection.
+    // A later explicit refresh rechecks disk, and the page does not borrow the config arena.
+    const license = "extensions/installed/moon/LICENSE";
+    {
+        var startup = try settings.Config.load(t.allocator, t.io, config.dir);
+        defer startup.deinit();
+        try config.dir.writeFile(t.io, .{ .sub_path = license, .data = "MIT changed\n" });
+        host.projectStartup(&page, .en, &startup);
+    }
+    try t.expectEqual(@as(usize, 1), page.rows.len);
+    try t.expectEqualStrings("moon", page.rows[0].id);
+    try t.expectEqualStrings("Moon", page.rows[0].name);
+    try t.expectEqualStrings("1.0.0", page.rows[0].version);
+    try t.expectEqualStrings("Night colors", page.rows[0].description);
+    try t.expectEqualStrings("A, B", page.rows[0].authors);
+    try t.expect(page.rows[0].themes and page.rows[0].failure == null);
+    host.refresh(&page, .en);
+    try t.expectEqualStrings("InvalidPackage", page.rows[0].failure.?);
+    {
+        var startup = try settings.Config.load(t.allocator, t.io, config.dir);
+        defer startup.deinit();
+        host.projectStartup(&page, .en, &startup);
+    }
+    try t.expectEqualStrings("InvalidPackage", page.rows[0].failure.?);
+    try config.dir.writeFile(t.io, .{ .sub_path = license, .data = "MIT\n" });
     try t.expect(host.handle(&page, .en, .import, path) == null);
     try t.expectEqualStrings("Action failed: AlreadyInstalled", page.notice.?);
     var disabled = host.handle(&page, .en, .{ .disable = page.rows[0].id }, null) orelse

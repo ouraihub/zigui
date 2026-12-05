@@ -38,6 +38,7 @@ fn renderGpu(self: *Window) bool {
     if (w.GetClientRect(self.hwnd, &rc) == 0) return false;
     const pw: u32 = @intCast(@max(0, rc.right - rc.left));
     const ph: u32 = @intCast(@max(0, rc.bottom - rc.top));
+    if (pw == 0 or ph == 0) return false;
     const c = &self.ctx;
     const clear = c.theme.background.premul();
     var retried = false;
@@ -88,10 +89,15 @@ fn renderPixmap(self: *Window) Allocator.Error!void {
 }
 
 /// Handles WM_PAINT using the swapchain or the CPU pixmap.
-pub fn present(self: *Window) void {
+pub fn present(self: *Window) ?Window.Presentation {
     var ps: w.PAINTSTRUCT = undefined;
-    const dc = w.BeginPaint(self.hwnd, &ps) orelse return;
+    const dc = w.BeginPaint(self.hwnd, &ps) orelse return null;
     defer _ = w.EndPaint(self.hwnd, &ps);
-    if (self.gpu != null and renderGpu(self)) return;
-    if (self.pixmap) |*pm| @import("gdi_present.zig").blit(dc, pm);
+    if (self.gpu != null and renderGpu(self)) return switch (self.gpu.?.activeDriver()) {
+        .hardware => .hardware,
+        .warp => .warp,
+        .auto => unreachable, // `activeDriver` returns the selected driver, not the request.
+    };
+    if (self.pixmap) |*pm| if (@import("gdi_present.zig").blit(dc, pm)) return .gdi;
+    return null;
 }

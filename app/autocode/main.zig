@@ -19,6 +19,7 @@ const editor_session = @import("workspace_editor_session.zig");
 const conversation_history = @import("conversation_history.zig");
 const panic_log = @import("platform/windows/panic_log.zig");
 const trace_console = @import("platform/windows/trace_console.zig");
+const StartupTiming = @import("startup_timing.zig").Timing;
 
 pub const panic = panic_log.Panic;
 
@@ -43,10 +44,13 @@ test {
     _ = conversation_history;
     _ = @import("log_viewer_memory.zig");
     _ = trace_console;
+    _ = StartupTiming;
     _ = @import("workbench.zig");
 }
 
 pub fn main(init: std.process.Init) !void {
+    const io = init.io;
+    var timing = StartupTiming.start(io, init.environ_map.get("AUTOCODE_STARTUP_TIMING"));
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     // git runs this executable as GIT_ASKPASS / SSH_ASKPASS; answer and exit before any startup work.
     if (init.environ_map.get(@import("platform/windows/git_askpass.zig").env_name)) |pipe| {
@@ -54,7 +58,8 @@ pub fn main(init: std.process.Init) !void {
     }
     const options = try Options.parse(args);
     const smoke = options.smoke or options.capture != null;
-    const io = init.io;
+    if (smoke) timing = null;
+    StartupTiming.mark(&timing, .args);
     const exe_dir = try runtime_dirs.openExeDir(io);
     defer exe_dir.close(io);
     const logs = runtime_dirs.openChild(io, exe_dir, "logs") catch null;
@@ -62,8 +67,10 @@ pub fn main(init: std.process.Init) !void {
     if (logs) |dir| panic_log.install(io, dir, init.gpa);
     const config_dir = try runtime_dirs.openConfig(io, exe_dir, options.config_dir);
     defer config_dir.close(io);
+    StartupTiming.mark(&timing, .runtime_dirs);
     var config = try settings.Config.load(init.gpa, io, config_dir);
     defer config.deinit();
+    StartupTiming.mark(&timing, .config);
     var log_memory = settings_window.LogMemorySink.init(init.gpa, io);
     defer log_memory.deinit();
     var sink: base.DatedFileSink = undefined;
@@ -86,16 +93,19 @@ pub fn main(init: std.process.Init) !void {
         const behavior = options.open_behavior orelse config.general.cli_default_open_behavior;
         if (options.canRoute() and behavior == .existing_window and routing.forward(init.gpa, io, config_dir, value.path)) return;
     }
+    StartupTiming.mark(&timing, .logging);
     const History = @import("recent_projects.zig").History;
     var recent: ?History = if (smoke) null else History.load(init.gpa, io, config_dir) catch blk: {
         log.warn("app.projects.recent_load_failed", .{ .code = base.Code.storage });
         break :blk null;
     };
     defer if (recent) |*history| history.deinit(init.gpa);
+    StartupTiming.mark(&timing, .recent_projects);
     const system = settings_window.systemAppearance();
     const prefs = config.projectUi(system);
     var text = try ui.platform.DirectWriteText.init(init.gpa, .{ .log = log });
     defer text.deinit();
+    StartupTiming.mark(&timing, .directwrite);
     var history = conversation_history.History.init(init.gpa, io, config_dir);
     defer history.deinit();
     var chat = shell.Conversation.init(init.gpa);
@@ -109,10 +119,12 @@ pub fn main(init: std.process.Init) !void {
         chat.showReplayFailure();
         log.warn("app.replay.import_failed", .{});
     };
+    StartupTiming.mark(&timing, .chat_history);
     var terminal: shell.TerminalPane = .{};
     var window: ui.platform.Window = undefined;
     var engines = EngineManager.init(init.gpa, io, config_dir, init.environ_map);
     defer engines.deinit();
+    StartupTiming.mark(&timing, .agent_engines);
     var app: Workbench = .{
         .allocator = init.gpa,
         .config = &config,
@@ -158,13 +170,15 @@ pub fn main(init: std.process.Init) !void {
     app.shell.preferences.partners.engines = engines.rows;
     app.shell.preferences.partners.engine_management = true;
     providers.publish(&app.shell.preferences);
+    StartupTiming.mark(&timing, .model_services);
     var extension_host = ExtensionHost.init(init.gpa, io, config_dir);
     defer extension_host.deinit();
     extension_host.discoverCatalog(init.arena.allocator(), exe_dir) catch {
         log.warn("app.extensions.catalog_unavailable", .{ .code = base.Code.storage });
     };
     app.extensions = &extension_host;
-    extension_host.refresh(&app.shell.extensions, app.shell.locale);
+    extension_host.projectStartup(&app.shell.extensions, app.shell.locale, &config);
+    StartupTiming.mark(&timing, .extensions);
     app.shell.setKeymap(config.keymap());
     app.shell.preferences.base_keymap = config.base_keymap;
     const startup_theme = config.configuredThemeName(system);
@@ -180,6 +194,7 @@ pub fn main(init: std.process.Init) !void {
     @import("agent_chat_host.zig").project(&app);
     var svg_cache = ui.SvgCache.init(init.gpa);
     defer svg_cache.deinit();
+    StartupTiming.mark(&timing, .preferences);
     var icon_provider: file_icons.Provider = .{};
     icon_provider.defaults = file_icons.loadDefaults(init.arena.allocator(), io, exe_dir) catch blk: {
         log.warn("app.icons.defaults_unavailable", .{ .code = base.Code.storage });
@@ -195,6 +210,7 @@ pub fn main(init: std.process.Init) !void {
     app.shell.icon_picker.persist = !smoke or options.smoke_theme != null;
     app.shell.preferences.icon_themes = config.icon_catalog;
     _ = file_icons.sync(&app);
+    StartupTiming.mark(&timing, .default_icons);
     try window.init(init.gpa, text.system(), ui.View.init(&app.shell, shell.Shell.view), .{
         .title = "Autocode",
         .size = if (options.capture != null)
@@ -207,6 +223,7 @@ pub fn main(init: std.process.Init) !void {
         .gpu = if (smoke) null else .auto,
         .io = io,
         .log = log,
+        .startup_observer = if (timing) |*t| .{ .ptr = t, .notify = StartupTiming.windowEvent } else null,
         .frame_hooks = .{
             .ptr = &app,
             .before = Workbench.beforeFrame,
@@ -217,6 +234,7 @@ pub fn main(init: std.process.Init) !void {
             .files_dropped = if (smoke) null else @import("workspace_tree_host.zig").filesDropped,
         },
     });
+    StartupTiming.mark(&timing, .window_init);
     app.native_settings = !smoke;
     app.shell.preferences.native = app.native_settings;
     // Frame state borrows capture entries until both app and window are torn down.
@@ -239,6 +257,7 @@ pub fn main(init: std.process.Init) !void {
         app.window_routing = &listener;
     } else |_| log.warn("app.window.routing_unavailable", .{});
     app.updates = @import("autocode_update").Checker.init(init.gpa, io);
+    StartupTiming.mark(&timing, .routing);
     if (target) |value| {
         locations.apply(&app, value.kind, value.path);
     } else if (options.openPath() != null) {
@@ -250,8 +269,11 @@ pub fn main(init: std.process.Init) !void {
         app.shell.terminal_open = true;
         if (@import("workspace_trust.zig").executionAllowed(&app)) terminal.status = .starting;
     }
+    StartupTiming.mark(&timing, .restore_session);
     window.frame();
+    StartupTiming.mark(&timing, .first_frame);
     log.info("app.workbench.started", .{});
+    StartupTiming.mark(&timing, .message_loop);
     window.run();
     log.info("app.workbench.closed", .{});
 }

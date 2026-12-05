@@ -16,13 +16,7 @@ pub const Sink = struct {
 
     pub fn open(io: std.Io, mode: ?[]const u8, no_color: ?[]const u8, primary: base.log.Sink) ?Sink {
         if (!std.mem.eql(u8, mode orelse return null, "trace")) return null;
-        const output = stderr() orelse blk: {
-            // A GUI process may not inherit a console, even when launched from one.
-            // Never create a console or replace an inherited redirection.
-            const attach_parent_process = std.math.maxInt(u32);
-            if (!AttachConsole(attach_parent_process).toBool()) return null;
-            break :blk stderr() orelse return null;
-        };
+        const output = openStderr() orelse return null;
         const allow_color = if (no_color) |value| value.len == 0 else true;
         return init(io, primary, output, allow_color);
     }
@@ -56,6 +50,14 @@ pub const Sink = struct {
     }
 };
 
+/// Use inherited stderr first. A GUI process can borrow, but never create, a console.
+pub fn openStderr() ?windows.HANDLE {
+    if (stderr()) |handle| return handle;
+    const attach_parent_process = std.math.maxInt(u32);
+    if (!AttachConsole(attach_parent_process).toBool()) return null;
+    return stderr();
+}
+
 fn stderr() ?windows.HANDLE {
     const std_error_handle: u32 = @bitCast(@as(i32, -12));
     const handle = GetStdHandle(std_error_handle) orelse return null;
@@ -68,7 +70,7 @@ fn usesVirtualTerminal(handle: windows.HANDLE) bool {
         mode & windows.ENABLE_VIRTUAL_TERMINAL_PROCESSING != 0;
 }
 
-fn writeAll(handle: windows.HANDLE, bytes: []const u8) bool {
+pub fn writeAll(handle: windows.HANDLE, bytes: []const u8) bool {
     var remaining = bytes;
     while (remaining.len != 0) {
         var written: u32 = 0;

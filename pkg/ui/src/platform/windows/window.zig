@@ -46,6 +46,8 @@ pub const Options = struct {
     gpu: ?d3d.Driver = .auto,
     /// UI-thread callbacks run outside view construction, with host-owned context.
     frame_hooks: ?FrameHooks = null,
+    /// Opt-in UI-thread checkpoints; borrowed until the first visible content submission.
+    startup_observer: ?Window.StartupObserver = null,
 };
 
 pub const FrameHooks = struct {
@@ -66,6 +68,10 @@ const wm_wake = w.WM_APP + 1;
 const frame_timer = 1;
 
 pub const Window = struct {
+    pub const Presentation = enum { hardware, warp, gdi };
+    pub const StartupEvent = union(enum) { gpu_begin, gpu_end, shown, presented: Presentation };
+    pub const StartupObserver = struct { ptr: *anyopaque, notify: *const fn (*anyopaque, StartupEvent) void };
+
     gpa: Allocator,
     log: base.Logger,
     hwnd: w.HWND,
@@ -93,6 +99,7 @@ pub const Window = struct {
     building: bool = false,
     picking_path: bool = false,
     frame_hooks: ?FrameHooks,
+    startup_observer: ?StartupObserver = null,
     title_hash: ?u64 = null,
 
     /// Creates the window. `self` must stay at this address until `deinit` (the window
@@ -118,6 +125,7 @@ pub const Window = struct {
             .clip = .{ .gpa = gpa, .owner = null },
             .gpu_driver = opts.gpu,
             .frame_hooks = opts.frame_hooks,
+            .startup_observer = opts.startup_observer,
         };
         for (&self.cursors, 0..) |*cur, i| {
             cur.* = w.LoadCursorW(null, cursorId(@fromBackingInt(@intCast(i))));
@@ -161,7 +169,11 @@ pub const Window = struct {
         self.ctx.clipboard = self.clip.clipboard();
         self.applyDpi(w.GetDpiForWindow(hwnd));
         placement_mod.apply(hwnd, style, opts.frameless, opts.size, placement);
-        if (self.gpu_driver != null) _ = rendering.openGpu(self);
+        if (self.gpu_driver != null) {
+            self.startupEvent(.gpu_begin);
+            _ = rendering.openGpu(self);
+            self.startupEvent(.gpu_end);
+        }
         if (opts.io) |io| {
             self.ticker = @as(Ticker, undefined);
             self.ticker.?.start(io, self.waker()) catch {
@@ -169,8 +181,15 @@ pub const Window = struct {
                 self.log.warn("ui.window.ticker_failed", .{});
             };
         }
-        if (opts.visible) _ = w.ShowWindow(hwnd, w.SW_SHOW);
+        if (opts.visible) {
+            _ = w.ShowWindow(hwnd, w.SW_SHOW);
+            self.startupEvent(.shown);
+        }
         self.log.info("ui.window.created", .{ .dpi = w.GetDpiForWindow(hwnd), .frameless = opts.frameless });
+    }
+
+    fn startupEvent(self: *Window, event: StartupEvent) void {
+        if (self.startup_observer) |observer| observer.notify(observer.ptr, event);
     }
 
     /// Destroys the native window while keeping its view context valid for host cleanup.
@@ -401,7 +420,15 @@ pub const Window = struct {
                 self.frame();
                 self.log.info("ui.window.dpi_changed", .{ .dpi = w.hiword(wp) });
             },
-            w.WM_PAINT => rendering.present(self),
+            w.WM_PAINT => {
+                const renderer = rendering.present(self) orelse return 0;
+                if (self.startup_observer) |observer| {
+                    if (self.frames != 0 and w.IsWindowVisible(self.hwnd) != 0 and w.IsIconic(self.hwnd) == 0) {
+                        self.startup_observer = null;
+                        observer.notify(observer.ptr, .{ .presented = renderer });
+                    }
+                }
+            },
             w.WM_ERASEBKGND => return 1,
             w.WM_CLOSE => {
                 if (self.frame_hooks) |hooks| if (hooks.allow_close) |allow| {

@@ -379,6 +379,8 @@ pub fn addWorkbench(
     const location_test = b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module }));
     test_workbench.dependOn(&location_test.step);
     b.step("test-autocode-integration", "Run desktop composition and adapter tests").dependOn(&location_test.step);
+    const timing_tests = b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{"startup timing"} }));
+    b.step("test-autocode-startup-timing", "Test the Autocode startup timing report").dependOn(&timing_tests.step);
     logging_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{ "startup log level", "log viewer", "trace console", "operation log", "file selection reuses", "workspace drafts survive" } })).step);
     const embedded_tests = b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{ "embedded tasks", "embedded build" } }));
     const embedded_step = b.step("test-autocode-embedded", "Check local embedded build tasks");

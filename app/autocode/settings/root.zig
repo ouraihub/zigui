@@ -73,6 +73,8 @@ pub const Config = struct {
     bindings: []const Binding = &.{},
     base_keymap: BaseKeymap = .autocode,
     catalog: []const ThemeInfo = &.{},
+    /// Inventory verified by disk loaders. Rows may borrow it only while this config lives.
+    loaded_extensions: []const extensions.registry.Installed = &.{},
     /// Icon themes contributed by enabled extensions, in inventory order.
     icon_themes: []const extension_icons.Entry = &.{},
     icon_catalog: []const ThemeInfo = &.{},
@@ -280,9 +282,9 @@ pub const Config = struct {
         var scratch: std.heap.ArenaAllocator = .init(gpa);
         defer scratch.deinit();
         // Icon entries and language metadata borrow package files from the config arena.
-        const installed = try extensions.registry.snapshot(self.arena.allocator(), io, config_dir);
+        self.loaded_extensions = try extensions.registry.snapshot(self.arena.allocator(), io, config_dir);
         var packs: std.ArrayList(extensions.Package) = .empty;
-        for (installed) |item| if (item.pack) |pack| try packs.append(scratch.allocator(), pack);
+        for (self.loaded_extensions) |item| if (item.pack) |pack| try packs.append(scratch.allocator(), pack);
         try self.applyPackages(gpa, packs.items, false);
         try self.mergeFilesProfile(gpa, io, config_dir, settings, keymap_source, profile);
         return self;
