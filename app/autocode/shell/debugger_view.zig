@@ -7,9 +7,23 @@ const launcher_ui = @import("debugger_launcher.zig");
 pub const State = struct {
     open: bool = false,
     request: ?enum {
-        prepare, pause, continue_target, next, step_in, step_out, stop, docs, rerun,
-        pick_target, pick_runtime, pick_cwd, pick_node_adapter, launcher_choice,
-        edit_scenarios, edit_tasks, refresh_processes,
+        prepare,
+        pause,
+        continue_target,
+        next,
+        step_in,
+        step_out,
+        stop,
+        docs,
+        rerun,
+        pick_target,
+        pick_runtime,
+        pick_cwd,
+        pick_node_adapter,
+        launcher_choice,
+        edit_scenarios,
+        edit_tasks,
+        refresh_processes,
     } = null,
     status: Status = .idle,
     target: ?ui.EditBuffer = null,
@@ -261,7 +275,11 @@ pub const State = struct {
         if (!self.expanded) {
             var extent = first;
             ui.splitter(c, "debugger-splitter", tr(l, "Resize debugger sections", "调整调试区大小"), &extent, .{
-                .axis = if (bottom) .x else .y, .sign = 1, .min = minimum, .max = available - minimum, .grip = grip,
+                .axis = if (bottom) .x else .y,
+                .sign = 1,
+                .min = minimum,
+                .max = available - minimum,
+                .grip = grip,
             });
             if (extent != first and available > 0) self.split = extent / available;
             const lower = if (bottom) ui.div(c).w(0).hFull().grow(1).clip() else ui.div(c).wFull().h(0).grow(1).clip();
@@ -390,8 +408,7 @@ pub const State = struct {
         for (self.inspection.frames[0..self.inspection.frame_count]) |*frame| {
             ui.text(c, frame.name.text(), .{ .truncate = true });
             if (frame.source.len > 0) {
-                if (frame.line) |line| ui.textf(c, .{ .truncate = true, .color = c.theme.muted }, "{s}:{d}", .{ frame.source.text(), line }) else
-                    ui.text(c, frame.source.text(), .{ .truncate = true, .color = c.theme.muted });
+                if (frame.line) |line| ui.textf(c, .{ .truncate = true, .color = c.theme.muted }, "{s}:{d}", .{ frame.source.text(), line }) else ui.text(c, frame.source.text(), .{ .truncate = true, .color = c.theme.muted });
             }
         }
     }
@@ -463,7 +480,9 @@ pub const State = struct {
 
 fn tool(self: *State, c: *ui.Context, key: []const u8, name: []const u8, fallback: ui.Icon, comptime glyph: []const u8, disabled: bool) ui.IconButtonResponse {
     const button = ui.iconButton(c, key, name, fallback, .{
-        .size = 22, .icon_size = 15, .disabled = disabled,
+        .size = 22,
+        .icon_size = 15,
+        .disabled = disabled,
         .svg = if (self.icons) |cache| .{ .cache = cache, .source = @embedFile("activity_icons/" ++ glyph ++ ".svg") } else null,
     });
     if (!disabled and !self.picker and !self.setup) ui.tooltip(c, button.id, name);
@@ -489,4 +508,3 @@ fn muted(c: *ui.Context, text: []const u8) void {
 test {
     _ = @import("debugger_view_test.zig");
 }
-

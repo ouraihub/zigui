@@ -318,8 +318,7 @@ pub const Window = struct {
             wm_wake => self.frame(),
             file_drop.message => {
                 const hooks = self.frame_hooks;
-                file_drop.receive(self.gpa, wp, self.ctx.scale, if (hooks) |h| h.ptr else null,
-                    if (!self.building and !self.picking_path and !self.closed and hooks != null) hooks.?.files_dropped else null);
+                file_drop.receive(self.gpa, wp, self.ctx.scale, if (hooks) |h| h.ptr else null, if (!self.building and !self.picking_path and !self.closed and hooks != null) hooks.?.files_dropped else null);
                 return 0;
             },
             w.WM_SETFOCUS => self.frame(),

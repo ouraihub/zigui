@@ -223,12 +223,11 @@ test "catalog decodes a flat launch and structured task from JSONC" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const launch = (try parseItems(Scenario, a, t.allocator,
-        "\xef\xbb\xbf" ++
-            \\[ // flat Rust DebugScenario plus local breakpoint fields
-            \\  {"label":"Debug", "adapter":"LLDB", "request":"launch", "program":"./bin\\app.exe",
-            \\   "source":"./src/main.zig", "breakpoint":15, "args":["///*", "",], "cwd":"./subdir",},
-            \\]
+    const launch = (try parseItems(Scenario, a, t.allocator, "\xef\xbb\xbf" ++
+        \\[ // flat Rust DebugScenario plus local breakpoint fields
+        \\  {"label":"Debug", "adapter":"LLDB", "request":"launch", "program":"./bin\\app.exe",
+        \\   "source":"./src/main.zig", "breakpoint":15, "args":["///*", "",], "cwd":"./subdir",},
+        \\]
     ))[0];
     try t.expectEqual(Adapter.llvm, launch.adapter);
     try t.expectEqualStrings("bin/app.exe", launch.program);

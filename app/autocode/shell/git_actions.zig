@@ -141,7 +141,8 @@ pub const State = struct {
                     else => null,
                 } else null;
                 if (current == null or current.?.limited or !std.meta.eql(current.?.index_digest, @as(?[20]u8, plan.digest)) or
-                    !std.meta.eql(current.?.head_oid, plan.head) or !std.meta.eql(current.?.head_digest, @as(?[20]u8, plan.head_digest))) {
+                    !std.meta.eql(current.?.head_oid, plan.head) or !std.meta.eql(current.?.head_digest, @as(?[20]u8, plan.head_digest)))
+                {
                     self.notice = .changed;
                     dialog.dismiss();
                     return;

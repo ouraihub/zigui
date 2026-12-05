@@ -7,7 +7,19 @@ const Budget = @import("budget.zig").Budget;
 const Allocator = std.mem.Allocator;
 
 pub const Grammar = enum {
-    ini, zig, c, cpp, csharp, python, typescript, tsx, css, svelte, astro, go, javascript,
+    ini,
+    zig,
+    c,
+    cpp,
+    csharp,
+    python,
+    typescript,
+    tsx,
+    css,
+    svelte,
+    astro,
+    go,
+    javascript,
 };
 pub const search = @import("search.zig");
 pub const Span = spans.Span;

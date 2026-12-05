@@ -205,7 +205,7 @@ test "Git avatar parses supported remotes" {
 
 test "Git avatar rejects unsafe remotes" {
     for ([_][]const u8{
-        "http://github.com/a/b", "https://github.com/a/b?x=1", "https://github.com/a/b/c",
+        "http://github.com/a/b",    "https://github.com/a/b?x=1",  "https://github.com/a/b/c",
         "https://github.com/a/%62", "ssh://git@github.com:22/a/b", "git@github.com/a/b",
         "https://evil.example/a/b", "https://github.com/a/../b",
     }) |url| try std.testing.expect(parseRemote(url) == null);

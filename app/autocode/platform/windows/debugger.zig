@@ -131,7 +131,9 @@ pub const Host = struct {
             return;
         };
         if (request == .docs) {
-            @import("links.zig").open(app.allocator, "https://zed.dev/docs/debugger") catch { self.notice = .docs_failed; };
+            @import("links.zig").open(app.allocator, "https://zed.dev/docs/debugger") catch {
+                self.notice = .docs_failed;
+            };
             app.window.waker().wake();
             return;
         }
@@ -141,9 +143,13 @@ pub const Host = struct {
         switch (request) {
             .pick_target, .pick_runtime, .pick_cwd, .pick_node_adapter => {
                 paths.pick(app, switch (request) {
-                    .pick_target => .target, .pick_runtime => .runtime, .pick_node_adapter => .node_adapter,
+                    .pick_target => .target,
+                    .pick_runtime => .runtime,
+                    .pick_node_adapter => .node_adapter,
                     else => .cwd,
-                }) catch |err| { view.launcher.notice = failureForSession(err); };
+                }) catch |err| {
+                    view.launcher.notice = failureForSession(err);
+                };
                 return;
             },
             .edit_scenarios, .edit_tasks => {
@@ -373,9 +379,15 @@ pub const Host = struct {
         errdefer app.allocator.destroy(slot);
         slot.* = .{
             .prep = .{
-                .arena = .init(app.allocator), .gpa = app.allocator, .io = app.io,
-                .waker = app.window.waker(), .inode = app.workspace_trust.inode,
-                .root = undefined, .source = undefined, .target = undefined, .line = line,
+                .arena = .init(app.allocator),
+                .gpa = app.allocator,
+                .io = app.io,
+                .waker = app.window.waker(),
+                .inode = app.workspace_trust.inode,
+                .root = undefined,
+                .source = undefined,
+                .target = undefined,
+                .line = line,
                 .adapter = adapter,
                 .stop_on_entry = if (previous) |s| s.prep.stop_on_entry else switch (input) {
                     .manual => view.stop_on_entry,
@@ -385,7 +397,9 @@ pub const Host = struct {
                 .granularity = app.config.editor.choice(E.debugger.SteppingGranularity, .debugger_stepping_granularity, null),
                 .tcp_timeout = if (adapter == .delve or adapter == .node or
                     (adapter == .llvm and (if (previous) |s| s.prep.tcp_timeout != null else view.tcp)))
-                    @intFromFloat(app.config.editor.number(.debugger_timeout, null)) else null,
+                    @intFromFloat(app.config.editor.number(.debugger_timeout, null))
+                else
+                    null,
                 .inspector_port = if (input == .attach and adapter == .node) try view.inspectorPort() else null,
             },
             .title = undefined,
@@ -400,7 +414,9 @@ pub const Host = struct {
         slot.prep.target = try a.dupe(u8, target);
         slot.prep.executable = try a.dupe(u8, executable);
         if (adapter == .node) slot.prep.adapter_script = try a.dupe(u8, if (previous) |s|
-            s.prep.adapter_script else view.nodeAdapterScript());
+            s.prep.adapter_script
+        else
+            view.nodeAdapterScript());
         slot.prep.cwd = try a.dupe(u8, cwd);
         const args = if (previous) |s| s.prep.args else if (input == .scenario) input.scenario.args else &.{};
         slot.prep.args = try cloneArgs(a, args);

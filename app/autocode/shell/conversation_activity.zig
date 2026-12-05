@@ -31,8 +31,7 @@ pub fn draw(c: *ui.Context, locale: Locale, id: ui.Id, entries: []const Entry, c
         c.alloc().print("调用了 {d} 个工具", .{tools}) catch @panic("activity summary allocation")
     else
         c.alloc().print("Called {d} tool{s}", .{ tools, if (tools == 1) "" else "s" }) catch @panic("activity summary allocation");
-    const summary = if (!thought) tool_summary else if (tools == 0) thought_label else
-        c.alloc().print("{s} · {s}", .{ thought_label, tool_summary }) catch @panic("activity summary allocation");
+    const summary = if (!thought) tool_summary else if (tools == 0) thought_label else c.alloc().print("{s} · {s}", .{ thought_label, tool_summary }) catch @panic("activity summary allocation");
     if (disclosure(c, "activity-group", summary, open, false)) state.open = !open;
     if (!open) return;
 

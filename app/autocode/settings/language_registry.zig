@@ -17,7 +17,9 @@ pub const Entry = struct {
 const debugger_languages: []const Entry = &.{
     .{ .definition = .{ .name = "Go", .grammar = .go, .suffixes = &.{"go"} } },
     .{ .definition = .{
-        .name = "JavaScript", .grammar = .javascript, .suffixes = &.{ "js", "mjs", "cjs" },
+        .name = "JavaScript",
+        .grammar = .javascript,
+        .suffixes = &.{ "js", "mjs", "cjs" },
     } },
 };
 

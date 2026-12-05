@@ -36,7 +36,8 @@ pub const Target = struct {
     /// Send only the token and fixed Node type to the child endpoint.
     pub fn start(self: *const Target, mode: wire.Mode, p: *const launch.Preparation, out: *std.Io.Writer, log: *Trace) !void {
         try wire.send(p.gpa, out, 2, @tagName(mode), .{
-            .type = "pwa-node", .__pendingTargetId = self.token[0..self.len],
+            .type = "pwa-node",
+            .__pendingTargetId = self.token[0..self.len],
         }, p.io, log);
     }
 };

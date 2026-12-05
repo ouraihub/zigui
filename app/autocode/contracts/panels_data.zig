@@ -60,7 +60,7 @@ pub const fields = [_]E.Field{
     toggle(.project, "project_panel.auto_open.on_create", true, title("Auto Open Files On Create", "创建后自动打开文件"), title("Whether to automatically open newly created files in the editor.", "是否在编辑器中自动打开新创建的文件。")),
     toggle(.project, "project_panel.auto_open.on_paste", true, title("Auto Open Files On Paste", "粘贴后自动打开文件"), title("Whether to automatically open files after pasting or duplicating them.", "粘贴或复制文件后是否自动打开它们。")),
     toggle(.project, "project_panel.auto_open.on_drop", true, title("Auto Open Files On Drop", "拖入后自动打开文件"), title("Whether to open files after a successful drop into the project panel.", "文件成功拖入项目面板后，是否自动打开。")),
-    field(.project, "hidden_files", .json, .{ .names = &.{ "**/.*" } }, title("Hidden Files", "隐藏文件"), title("Globs to match files that will be considered \"hidden\" and can be hidden from the project panel.", "用于匹配“隐藏”文件的 Glob 模式，这些文件可以在项目面板中隐藏。")),
+    field(.project, "hidden_files", .json, .{ .names = &.{"**/.*"} }, title("Hidden Files", "隐藏文件"), title("Globs to match files that will be considered \"hidden\" and can be hidden from the project panel.", "用于匹配“隐藏”文件的 Glob 模式，这些文件可以在项目面板中隐藏。")),
 
     toggle(.search, "search_panel.button", true, title("Search Panel Button", "搜索面板按钮"), title("Show the search panel button in the activity bar.", "在活动栏中显示搜索面板按钮。")),
     choice(.search, "search_panel.dock", @backingInt(DockSide.left), &optionsDockSide, title("Search Panel Dock", "搜索面板停靠位置"), title("Where to dock the search panel.", "搜索面板停靠的位置。")),

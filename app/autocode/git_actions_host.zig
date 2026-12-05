@@ -21,7 +21,11 @@ pub fn handle(app: *Workbench) void {
         .stage_all, .unstage_all => performBatch(app, request == .stage_all),
         .hunk => |hunk| perform(app, .{ .hunk = .{
             .path = hunk.path,
-            .kind = switch (hunk.kind) { .stage => .stage, .unstage => .unstage, .restore => .restore },
+            .kind = switch (hunk.kind) {
+                .stage => .stage,
+                .unstage => .unstage,
+                .restore => .restore,
+            },
             .old_range = .{ .start = hunk.span.old_range.start, .end = hunk.span.old_range.end },
             .new_range = .{ .start = hunk.span.new_range.start, .end = hunk.span.new_range.end },
             .before = hunk.diff.before,

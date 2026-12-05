@@ -69,8 +69,7 @@ pub fn fill(result: *Plan, text: []const u8) git.Error!void {
                 continue;
             };
             if (std.mem.eql(u8, e.key, "fetch") and validRemote(sub)) {
-                if (fetch_refs.items.len == 128) includes = true else
-                    try fetch_refs.append(arena, .{ .remote = sub, .spec = e.value });
+                if (fetch_refs.items.len == 128) includes = true else try fetch_refs.append(arena, .{ .remote = sub, .spec = e.value });
             }
             if (!std.mem.eql(u8, e.key, "url") or !validRemote(sub) or remotes.items.len >= max_remotes) continue;
             for (remotes.items) |r| {

@@ -53,7 +53,9 @@ pub const State = struct {
         if (self.mode == launcher.mode) return;
         self.clear(app);
         self.mode = launcher.mode;
-        self.populate(app, history) catch { launcher.failed = true; };
+        self.populate(app, history) catch {
+            launcher.failed = true;
+        };
         app.window.waker().wake();
     }
 

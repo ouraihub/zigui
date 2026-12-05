@@ -136,12 +136,12 @@ pub const available = blk: {
         .finder_file_icons,                     .finder_skip_active,                 .file_scan_exclusions,                .file_scan_inclusions,
         .file_scan_depth,                       .scan_symlinks,                      .restore_on_file_reopen,              .close_on_file_delete,
         .debugger_stepping_granularity,         .debugger_save_breakpoints,          .debugger_timeout,                    .debugger_log_dap_communications,
-        .debugger_format_dap_log_messages,
-        .git_disable_git, .git_enable_status, .git_enable_diff, .git_git_gutter, .git_gutter_debounce,
-        .git_inline_blame_enabled, .git_inline_blame_location, .git_inline_blame_delay_ms, .git_inline_blame_padding,
-        .git_inline_blame_min_column, .git_inline_blame_show_commit_summary, .git_blame_show_avatar, .git_branch_picker_show_author_name,
-        .git_graph_date_format, .git_file_diff_show_full_file, .git_hunk_style, .git_diff_base, .git_path_style,
-        .git_show_stage_restore_buttons, .git_remote_avatars,
+        .debugger_format_dap_log_messages,      .git_disable_git,                    .git_enable_status,                   .git_enable_diff,
+        .git_git_gutter,                        .git_gutter_debounce,                .git_inline_blame_enabled,            .git_inline_blame_location,
+        .git_inline_blame_delay_ms,             .git_inline_blame_padding,           .git_inline_blame_min_column,         .git_inline_blame_show_commit_summary,
+        .git_blame_show_avatar,                 .git_branch_picker_show_author_name, .git_graph_date_format,               .git_file_diff_show_full_file,
+        .git_hunk_style,                        .git_diff_base,                      .git_path_style,                      .git_show_stage_restore_buttons,
+        .git_remote_avatars,
     }).unionWith(std.EnumSet(Id).initMany(&layout_available)).unionWith(std.EnumSet(Id).initMany(&panels.available)).unionWith(std.EnumSet(Id).initMany(&agent_chat.available));
 };
 

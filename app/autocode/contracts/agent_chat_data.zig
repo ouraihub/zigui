@@ -40,7 +40,7 @@ pub const available = [_]E.Id{
     .agent_chat_model_picker,               .agent_chat_default_effort,  .agent_chat_pi,                     .agent_chat_omp,
     .agent_chat_dsh,                        .agent_chat_pi_permission,   .agent_chat_omp_permission,         .agent_chat_dsh_permission,
     .agent_chat_prevent_idle_sleep,         .agent_chat_sound_when_done, .agent_chat_sound_when_needs_input, .agent_chat_sound_on_error,
-    .agent_chat_confirm_quit_while_working,  .agent_chat_dictation,
+    .agent_chat_confirm_quit_while_working, .agent_chat_dictation,
 };
 
 const docks = [_]E.Choice{ option("left", "Left", "左侧"), option("right", "Right", "右侧") };

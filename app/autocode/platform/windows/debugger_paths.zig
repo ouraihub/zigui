@@ -88,7 +88,7 @@ pub fn workspaceRelative(root: []const u8, picked: []u8) ?[]const u8 {
     var root_parts = std.mem.tokenizeAny(u8, base, "/\\");
     while (root_parts.next() != null) _ = parts.next();
     const start = parts.next() orelse return null;
-    const rel = picked[@intFromPtr(start.ptr) - @intFromPtr(picked.ptr)..];
+    const rel = picked[@intFromPtr(start.ptr) - @intFromPtr(picked.ptr) ..];
     std.mem.replaceScalar(u8, rel, '\\', '/');
     return rel;
 }

@@ -36,8 +36,11 @@ pub fn initialize(gpa: std.mem.Allocator, out: *std.Io.Writer, io: std.Io, log: 
 /// Acknowledge the one validated js-debug child request on the root connection.
 pub fn acceptChild(gpa: std.mem.Allocator, out: *std.Io.Writer, request: u32) !void {
     const body = try std.json.Stringify.valueAlloc(gpa, .{
-        .type = "response", .seq = first_resume, .request_seq = request,
-        .command = "startDebugging", .success = true,
+        .type = "response",
+        .seq = first_resume,
+        .request_seq = request,
+        .command = "startDebugging",
+        .success = true,
     }, .{});
     defer gpa.free(body);
     try proc.writeStdio(out, body);

@@ -72,7 +72,6 @@ pub const History = struct {
         self.loaded = true;
     }
 
-
     /// Merges changed rows into a freshly-read file, preserving rows written by other windows.
     pub fn save(self: *History, chat: *shell.Conversation) !void {
         if (!self.loaded) return error.HistoryUnavailable;

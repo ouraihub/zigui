@@ -120,7 +120,10 @@ fn drawToolbar(s: *Shell, c: *ui.Context, snapshot: ?*const Snapshot, trusted: b
     const first = if (snapshot != null and snapshot.?.changes.len != 0) &snapshot.?.changes[0] else null;
     const view = ui.div(c).w(0).grow(1).clip();
     if (ui.button(c, tr(locale, "View Diff", "查看差异"), .{
-        .key = "git-view-diff", .variant = .ghost, .height = row_h, .truncate = true,
+        .key = "git-view-diff",
+        .variant = .ghost,
+        .height = row_h,
+        .truncate = true,
         .disabled = first == null or !s.workspace.editor_settings.flag(.git_enable_diff, null),
     }).clicked) s.git_diff.show(.{ .path = first.?.path, .action = .project_diff, .staged = first.?.worktree == null });
     view.end();

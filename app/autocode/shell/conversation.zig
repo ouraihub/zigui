@@ -78,7 +78,6 @@ pub const Session = struct {
         } else try self.saved.append(self.draft.allocator, index);
     }
 
-
     pub fn addLocal(self: *Session, prompt: []const u8) void {
         self.transcript.addLocal(prompt) catch {
             self.submit_failed = true;

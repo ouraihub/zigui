@@ -30,23 +30,31 @@ pub fn draw(s: *Shell, c: *ui.Context, rail_width: f32) ui.Id {
     const icon_size = iconSize(s, c);
     sidebarButton(s, c, .project, side, icon_size);
     if (s.workspace.editor_settings.flag(.search_panel_button, null) and ui.iconButton(c, "search-panel", s.locale.text(.search_panel), .search, .{
-        .size = side, .icon_size = icon_size, .selected = s.panelSelected(.search),
+        .size = side,
+        .icon_size = icon_size,
+        .selected = s.panelSelected(.search),
         .disabled = s.workspace.status != .ready,
     }).clicked) s.toggleSidebar(.search);
     const prefs = &s.workspace.editor_settings;
     if (!prefs.flag(.git_disable_git, null) and prefs.flag(.git_panel_button, null)) {
         if (ui.iconButton(c, "git", s.locale.text(.git_panel), .git_branch, .{
-            .size = side, .icon_size = icon_size, .selected = s.panelSelected(.git),
+            .size = side,
+            .icon_size = icon_size,
+            .selected = s.panelSelected(.git),
             .disabled = s.workspace.status != .ready,
         }).clicked) s.toggleSidebar(.git);
     }
     if (prefs.flag(.outline_panel_button, null) and ui.iconButton(c, "outline-panel", s.locale.text(.outline_panel), .file, .{
-        .size = side, .icon_size = icon_size, .selected = s.panelSelected(.outline),
+        .size = side,
+        .icon_size = icon_size,
+        .selected = s.panelSelected(.outline),
         .disabled = s.settingsOpen() or s.menu.open,
         .svg = if (s.activity_icons) |cache| .{ .cache = cache, .source = @embedFile("activity_icons/activity_outline.svg") } else null,
     }).clicked) s.toggleSidebar(.outline);
     if (prefs.flag(.debugger_button, null) and ui.iconButton(c, "debugger-panel", s.locale.text(.debugger_panel), .bolt, .{
-        .size = side, .icon_size = icon_size, .selected = s.panelSelected(.debugger),
+        .size = side,
+        .icon_size = icon_size,
+        .selected = s.panelSelected(.debugger),
         .disabled = s.settingsOpen() or s.menu.open,
         .svg = if (s.activity_icons) |cache| .{ .cache = cache, .source = @embedFile("activity_icons/activity_debug.svg") } else null,
     }).clicked) s.toggleSidebar(.debugger);

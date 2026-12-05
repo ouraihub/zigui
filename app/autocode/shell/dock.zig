@@ -193,7 +193,8 @@ fn terminalExtent(s: *const Shell, dock: Dock, min: f32, max: f32) f32 {
     const flexible = dock != .bottom and s.workspace.editor_settings.flag(.terminal_flexible, null);
     const extent = if (s.terminal_extents.get(dock)) |value|
         (if (flexible) value * max else value)
-    else initial;
+    else
+        initial;
     return @min(max, @max(min, extent));
 }
 
@@ -349,7 +350,11 @@ fn sidePane(s: *Shell, c: *ui.Context, kind: Sidebar, dock: Dock, extent: f32, p
 }
 
 fn resizePanel(s: *Shell, c: *ui.Context, kind: Sidebar, dock: Dock, extent: f32, min: f32, max: f32, grip: f32) void {
-    const label: Message = switch (dock) { .left => .resize_left, .right => .resize_right, .bottom => .resize_bottom };
+    const label: Message = switch (dock) {
+        .left => .resize_left,
+        .right => .resize_right,
+        .bottom => .resize_bottom,
+    };
     var next = extent;
     resize(c, @tagName(label), s.locale.text(label), dock, &next, min, max, grip);
     if (next != extent) panels.resize(s, kind, next);

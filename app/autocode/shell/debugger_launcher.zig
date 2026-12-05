@@ -130,7 +130,10 @@ pub fn draw(view: *View, c: *ui.Context, l: Locale) void {
     }
     s.cursor = if (len == 0) 0 else @min(s.cursor, len - 1);
     if (field.navigation) |direction| if (len > 0) {
-        s.cursor = switch (direction) { .up => (s.cursor + len - 1) % len, .down => (s.cursor + 1) % len };
+        s.cursor = switch (direction) {
+            .up => (s.cursor + len - 1) % len,
+            .down => (s.cursor + 1) % len,
+        };
     };
     ui.divider(c);
     c.key("launcher-results-body");
@@ -233,54 +236,54 @@ fn adapterSelect(c: *ui.Context, label: []const u8, comptime request: View.Adapt
 }
 
 pub fn drawFields(self: *View, c: *ui.Context, l: Locale, status: ?[]const u8) void {
-        if (status) |message| ui.text(c, message, .{ .wrap = true });
-        if (self.breakpoint_store_failed) ui.text(c, tr(l, "Could not read or save the breakpoint.", "无法读取或保存断点。"), .{ .wrap = true, .color = c.theme.muted });
-        const label = tr(l, "Choose debug adapter", "选择调试适配器");
-        const selection = adapterSelect(c, label, .launch, self.adapter, !self.launcher.allowed);
-        if (selection.picked) |adapter| {
-            self.setAdapter(adapter);
-            self.launcher.notice = null;
-        }
-        if (self.runtimeField(self.adapter)) |slot| {
-            if (drawRuntime(c, l, self.adapter, slot, !self.eligible)) self.request = .pick_runtime;
-            if (self.adapter == .node) drawNodeFields(self, c, l, false);
-        }
-        if (self.target == null) {
-            self.target = .init(c.gpa);
-            self.target.?.max_bytes = 4096;
-            self.target.?.reject_nul = true;
-        }
-        const target = tr(l, "Target path relative to workspace", "目标的工作区相对路径");
-        if (browseField(c, l, "target", target, switch (self.adapter) {
-            .python => self.source orelse "main.py",
-            .node => self.source orelse "main.js",
-            .dotnet => "bin/Debug/net8.0/app.dll",
-            else => "app.exe",
-        }, tr(l, "Browse for debug target", "浏览调试目标"), &self.target.?, !self.eligible)) self.request = .pick_target;
-        if (self.cwd == null) {
-            self.cwd = .init(c.gpa);
-            self.cwd.?.max_bytes = 4096;
-            self.cwd.?.reject_nul = true;
-        }
-        if (browseField(c, l, "cwd", tr(l, "Working directory", "工作目录"), tr(l, "Workspace root", "工作区根目录"), tr(l, "Browse for working directory", "浏览工作目录"), &self.cwd.?, !self.eligible)) self.request = .pick_cwd;
-        _ = ui.checkbox(c, tr(l, "Stop on entry", "在入口暂停"), &self.stop_on_entry);
-        drawBreakpoint(self, c, l);
-        if (self.adapter != .llvm and self.adapter != .codelldb) return;
-        const build_label = switch (self.build) {
-            .none => tr(l, "Prelaunch build: None", "启动前构建：无"),
-            .zig => "zig build",
-            .cargo => "cargo build",
-        };
-        if (ui.button(c, build_label, .{ .key = "debugger-build", .accessible_name = tr(l, "Choose prelaunch build", "选择启动前构建") }).clicked) self.build = switch (self.build) {
-            .none => .zig,
-            .zig => .cargo,
-            .cargo => .none,
-        };
-        if (self.adapter == .llvm) {
-            const transport = if (self.tcp) tr(l, "Transport: Local TCP", "传输方式：本地 TCP") else tr(l, "Transport: Standard I/O", "传输方式：标准输入输出");
-            if (ui.button(c, transport, .{ .key = "debugger-transport", .disabled = !self.eligible, .truncate = true }).clicked) self.tcp = !self.tcp;
-        }
+    if (status) |message| ui.text(c, message, .{ .wrap = true });
+    if (self.breakpoint_store_failed) ui.text(c, tr(l, "Could not read or save the breakpoint.", "无法读取或保存断点。"), .{ .wrap = true, .color = c.theme.muted });
+    const label = tr(l, "Choose debug adapter", "选择调试适配器");
+    const selection = adapterSelect(c, label, .launch, self.adapter, !self.launcher.allowed);
+    if (selection.picked) |adapter| {
+        self.setAdapter(adapter);
+        self.launcher.notice = null;
     }
+    if (self.runtimeField(self.adapter)) |slot| {
+        if (drawRuntime(c, l, self.adapter, slot, !self.eligible)) self.request = .pick_runtime;
+        if (self.adapter == .node) drawNodeFields(self, c, l, false);
+    }
+    if (self.target == null) {
+        self.target = .init(c.gpa);
+        self.target.?.max_bytes = 4096;
+        self.target.?.reject_nul = true;
+    }
+    const target = tr(l, "Target path relative to workspace", "目标的工作区相对路径");
+    if (browseField(c, l, "target", target, switch (self.adapter) {
+        .python => self.source orelse "main.py",
+        .node => self.source orelse "main.js",
+        .dotnet => "bin/Debug/net8.0/app.dll",
+        else => "app.exe",
+    }, tr(l, "Browse for debug target", "浏览调试目标"), &self.target.?, !self.eligible)) self.request = .pick_target;
+    if (self.cwd == null) {
+        self.cwd = .init(c.gpa);
+        self.cwd.?.max_bytes = 4096;
+        self.cwd.?.reject_nul = true;
+    }
+    if (browseField(c, l, "cwd", tr(l, "Working directory", "工作目录"), tr(l, "Workspace root", "工作区根目录"), tr(l, "Browse for working directory", "浏览工作目录"), &self.cwd.?, !self.eligible)) self.request = .pick_cwd;
+    _ = ui.checkbox(c, tr(l, "Stop on entry", "在入口暂停"), &self.stop_on_entry);
+    drawBreakpoint(self, c, l);
+    if (self.adapter != .llvm and self.adapter != .codelldb) return;
+    const build_label = switch (self.build) {
+        .none => tr(l, "Prelaunch build: None", "启动前构建：无"),
+        .zig => "zig build",
+        .cargo => "cargo build",
+    };
+    if (ui.button(c, build_label, .{ .key = "debugger-build", .accessible_name = tr(l, "Choose prelaunch build", "选择启动前构建") }).clicked) self.build = switch (self.build) {
+        .none => .zig,
+        .zig => .cargo,
+        .cargo => .none,
+    };
+    if (self.adapter == .llvm) {
+        const transport = if (self.tcp) tr(l, "Transport: Local TCP", "传输方式：本地 TCP") else tr(l, "Transport: Standard I/O", "传输方式：标准输入输出");
+        if (ui.button(c, transport, .{ .key = "debugger-transport", .disabled = !self.eligible, .truncate = true }).clicked) self.tcp = !self.tcp;
+    }
+}
 
 fn drawBreakpoint(view: *View, c: *ui.Context, l: Locale) void {
     if (view.line == null) {
@@ -329,9 +332,7 @@ fn drawNodeFields(view: *View, c: *ui.Context, l: Locale, attach: bool) void {
         view.node_adapter_script.?.max_bytes = 4096;
         view.node_adapter_script.?.reject_nul = true;
     }
-    if (browseField(c, l, "node-adapter", tr(l, "js-debug entry script", "js-debug 入口脚本"),
-        "dapDebugServer.js", tr(l, "Browse for js-debug", "浏览 js-debug"),
-        &view.node_adapter_script.?, if (attach) !view.launcher.allowed else !view.eligible))
+    if (browseField(c, l, "node-adapter", tr(l, "js-debug entry script", "js-debug 入口脚本"), "dapDebugServer.js", tr(l, "Browse for js-debug", "浏览 js-debug"), &view.node_adapter_script.?, if (attach) !view.launcher.allowed else !view.eligible))
         view.request = .pick_node_adapter;
     if (!attach) return;
     if (view.inspector_port == null) {

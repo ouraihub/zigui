@@ -249,7 +249,8 @@ const RefScan = struct {
                     const line = std.mem.trim(u8, bytes, " \t\r\n");
                     const prefix_len = ref.len - "HEAD".len;
                     if (std.mem.startsWith(u8, line, "ref: ") and std.mem.startsWith(u8, line[5..], ref[0..prefix_len]) and
-                        git.validRef(line[5..]) and !std.mem.eql(u8, line[5..], ref)) {
+                        git.validRef(line[5..]) and !std.mem.eql(u8, line[5..], ref))
+                    {
                         // A loose alias also shadows a packed ref of this name.
                         try self.add(ref, .{ .oid = null, .loose = true });
                         continue;

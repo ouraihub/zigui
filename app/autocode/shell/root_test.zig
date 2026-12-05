@@ -93,7 +93,12 @@ test "Agent Chat composer toolbar edits the draft without sending" {
     const View = struct {
         fn draw(chat: *shell.Conversation, c: *ui.Context) void {
             _ = chat.view(c, .en, .{ .files = &.{.{
-                .id = "src/main.zig", .name = "main.zig", .relative_path = "src/main.zig", .kind = .file, .parent = null, .depth = 0,
+                .id = "src/main.zig",
+                .name = "main.zig",
+                .relative_path = "src/main.zig",
+                .kind = .file,
+                .parent = null,
+                .depth = 0,
             }} });
         }
     };

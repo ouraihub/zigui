@@ -94,8 +94,7 @@ fn nativePath(a: Allocator, path: []const u8) ![:0]u16 {
 }
 
 fn open(wide: [*:0]const u16, directory: bool, follow: bool) !w.HANDLE {
-    const handle = CreateFileW(wide, if (directory) 0x80 else 0x80000000, if (directory) 3 else 1,
-        null, 3, 0x02000000 | (if (follow) @as(u32, 0) else 0x00200000), null);
+    const handle = CreateFileW(wide, if (directory) 0x80 else 0x80000000, if (directory) 3 else 1, null, 3, 0x02000000 | (if (follow) @as(u32, 0) else 0x00200000), null);
     if (handle == w.INVALID_HANDLE_VALUE) return switch (w.GetLastError()) {
         .FILE_NOT_FOUND, .PATH_NOT_FOUND => error.FileNotFound,
         .SHARING_VIOLATION => error.FileBusy,

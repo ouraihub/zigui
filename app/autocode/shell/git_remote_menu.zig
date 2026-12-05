@@ -6,7 +6,16 @@ const remote = @import("autocode_project_contract").git_remote;
 const tr = @import("settings_content.zig").localized;
 
 pub const Action = enum {
-    fetch, fetch_from, pull, pull_from, rebase, push, push_to, force, publish, republish,
+    fetch,
+    fetch_from,
+    pull,
+    pull_from,
+    rebase,
+    push,
+    push_to,
+    force,
+    publish,
+    republish,
 
     fn label(self: Action, locale: Locale) []const u8 {
         return switch (self) {

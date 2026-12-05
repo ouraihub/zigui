@@ -161,11 +161,22 @@ pub const Preparation = struct {
             .node => try a.dupe([]const u8, &.{ adapter.path, uri.localPath(adapter_script.?.path).?, try std.fmt.allocPrint(a, "{d}", .{port.?}), "127.0.0.1" }),
         };
         return .{
-            .adapter = adapter, .adapter_profile = self.adapter, .target = target,
-            .runtime_exe = runtime_exe, .argv = argv, .root = root, .cwd = cwd,
-            .cwd_identity = cwd_identity, .args = self.args, .stop_on_entry = self.stop_on_entry,
-            .source = source, .env = env, .granularity = self.granularity, .port = port,
-            .adapter_script = adapter_script, .inspector_port = self.inspector_port,
+            .adapter = adapter,
+            .adapter_profile = self.adapter,
+            .target = target,
+            .runtime_exe = runtime_exe,
+            .argv = argv,
+            .root = root,
+            .cwd = cwd,
+            .cwd_identity = cwd_identity,
+            .args = self.args,
+            .stop_on_entry = self.stop_on_entry,
+            .source = source,
+            .env = env,
+            .granularity = self.granularity,
+            .port = port,
+            .adapter_script = adapter_script,
+            .inspector_port = self.inspector_port,
         };
     }
 
@@ -268,13 +279,23 @@ pub fn sendLaunch(plan: *const Plan, a: std.mem.Allocator, writer: *Io.Writer, i
             }, io, log);
         },
         .delve => try wire.send(a, writer, 2, "launch", .{
-            .program = program, .cwd = plan.cwd, .args = args, .mode = "exec",
+            .program = program,
+            .cwd = plan.cwd,
+            .args = args,
+            .mode = "exec",
             .stopOnEntry = plan.stop_on_entry,
         }, io, log),
         .node => try wire.send(a, writer, 2, "launch", .{
-            .type = "pwa-node", .request = "launch", .program = program, .cwd = plan.cwd, .args = args,
-            .runtimeExecutable = uri.localPath(plan.adapter.path).?, .console = "internalConsole",
-            .stopOnEntry = plan.stop_on_entry, .autoAttachChildProcesses = false, .sourceMaps = false,
+            .type = "pwa-node",
+            .request = "launch",
+            .program = program,
+            .cwd = plan.cwd,
+            .args = args,
+            .runtimeExecutable = uri.localPath(plan.adapter.path).?,
+            .console = "internalConsole",
+            .stopOnEntry = plan.stop_on_entry,
+            .autoAttachChildProcesses = false,
+            .sourceMaps = false,
         }, io, log),
     }
 }
@@ -289,20 +310,30 @@ pub fn sendAttach(plan: *const Plan, pid: u32, a: std.mem.Allocator, writer: *Io
             .initCommands = .{"settings set target.load-script-from-symbol-file false"},
         }, io, log),
         .python => try wire.send(a, writer, 2, "attach", .{
-            .processId = pid, .subProcess = false, .justMyCode = true,
+            .processId = pid,
+            .subProcess = false,
+            .justMyCode = true,
         }, io, log),
         .dotnet => try wire.send(a, writer, 2, "attach", .{ .processId = pid }, io, log),
         .delve => try wire.send(a, writer, 2, "attach", .{
-            .mode = "local", .processId = pid, .stopOnEntry = false,
+            .mode = "local",
+            .processId = pid,
+            .stopOnEntry = false,
         }, io, log),
         .node => {
             const port = plan.inspector_port orelse return error.InvalidInput;
             try tcp.checkListener(a, port, pid);
             try wire.send(a, writer, 2, "attach", .{
-                .type = "pwa-node", .request = "attach", .address = "127.0.0.1", .port = port,
+                .type = "pwa-node",
+                .request = "attach",
+                .address = "127.0.0.1",
+                .port = port,
                 .runtimeExecutable = uri.localPath(plan.adapter.path).?,
-                .cwd = plan.cwd, .autoAttachChildProcesses = false, .attachExistingChildren = false,
-                .sourceMaps = false, .restart = false,
+                .cwd = plan.cwd,
+                .autoAttachChildProcesses = false,
+                .attachExistingChildren = false,
+                .sourceMaps = false,
+                .restart = false,
             }, io, log);
         },
     }

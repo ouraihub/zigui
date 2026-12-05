@@ -141,7 +141,6 @@ pub const Workspace = struct {
         return if (std.mem.eql(u8, result.path, self.selection orelse return null)) result else null;
     }
 
-
     /// Releases project-specific state while retaining display settings and icon provider.
     pub fn clearProject(self: *Workspace, allocator: std.mem.Allocator) void {
         const font_size = self.font_size;

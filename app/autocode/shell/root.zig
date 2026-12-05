@@ -443,7 +443,8 @@ pub const Shell = struct {
         if (field.changed) s.path_dialog_failed = false;
         if (s.path_dialog_failed) ui.text(c, if (creating)
             (if (s.locale == .en) "Could not create the file. Check access, its parent folder, and whether it already exists." else "无法新建文件。请检查访问权限、父文件夹，以及该文件是否已存在。")
-        else s.locale.text(if (saving) .save_as_failed else .open_location_failed), .{ .wrap = true });
+        else
+            s.locale.text(if (saving) .save_as_failed else .open_location_failed), .{ .wrap = true });
         const actions = ui.div(c).row().wFull().itemsCenter().gap(m.gap);
         defer actions.end();
         const submit = ui.button(c, title, .{ .key = "open" });
@@ -570,7 +571,6 @@ pub const Shell = struct {
         s.focus_request = .center;
         c.changed = true;
     }
-
 };
 
 test {

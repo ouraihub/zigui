@@ -177,21 +177,22 @@ pub const Session = struct {
             defer connection.deinit();
             self.publish(.starting, null, operation_ms);
             if (self.plan.adapter_profile == .node) {
-                const target = node.boot(p, &self.plan, &connection, &self.log,
-                    stopConnecting, self, operation_ms) catch |err| {
+                const target = node.boot(p, &self.plan, &connection, &self.log, stopConnecting, self, operation_ms) catch |err| {
                     if (err == error.Canceled) return .stopped;
                     return err;
                 };
-                const child_socket = try tcp.open(p.gpa, p.io, port, child.processId(),
-                    p.tcp_timeout.?, stopConnecting, self);
+                const child_socket = try tcp.open(p.gpa, p.io, port, child.processId(), p.tcp_timeout.?, stopConnecting, self);
                 var child_rx: [8192]u8 = undefined;
                 var child_tx: [4096]u8 = undefined;
                 var session = tcp.Connection.init(child_socket, &child_rx, &child_tx, isCanceled, self);
                 defer session.deinit();
                 self.publish(.starting, null, operation_ms);
                 return self.driveProtocol(.{
-                    .reader = &session.reader, .writer = &session.writer,
-                    .poll = pollTcp, .context = &session, .node_target = &target,
+                    .reader = &session.reader,
+                    .writer = &session.writer,
+                    .poll = pollTcp,
+                    .context = &session,
+                    .node_target = &target,
                 }, &target_pin);
             }
             return self.driveProtocol(.{ .reader = &connection.reader, .writer = &connection.writer, .poll = pollTcp, .context = &connection, .attach_job = if (attaching) child.job else null, .adapter_may_be_attached = if (attaching) &adapter_may_be_attached else null }, &target_pin);
@@ -331,8 +332,7 @@ pub const Session = struct {
                     const canceled_launch = self.canceled or self.stopping;
                     self.mutex.unlock(p.io);
                     if (canceled_launch) continue;
-                    if (transport.node_target) |target| try target.start(.launch, p, transport.writer, &self.log) else
-                        try preparation.sendLaunch(&self.plan, p.gpa, transport.writer, p.io, &self.log);
+                    if (transport.node_target) |target| try target.start(.launch, p, transport.writer, &self.log) else try preparation.sendLaunch(&self.plan, p.gpa, transport.writer, p.io, &self.log);
                 },
                 .attach => {
                     try selected_process.?.recheck(p.gpa, p.io, p.root, p.inode);

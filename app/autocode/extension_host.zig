@@ -457,4 +457,3 @@ test "bundled Keil manifest enables only its native task adapter" {
 test {
     _ = @import("extension_language_test.zig");
 }
-
