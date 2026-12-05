@@ -45,6 +45,7 @@ test {
     _ = @import("log_viewer_memory.zig");
     _ = trace_console;
     _ = StartupTiming;
+    _ = file_icons;
     _ = @import("workbench.zig");
 }
 
@@ -196,8 +197,8 @@ pub fn main(init: std.process.Init) !void {
     defer svg_cache.deinit();
     StartupTiming.mark(&timing, .preferences);
     var icon_provider: file_icons.Provider = .{};
-    icon_provider.defaults = file_icons.loadDefaults(init.arena.allocator(), io, exe_dir) catch blk: {
-        log.warn("app.icons.defaults_unavailable", .{ .code = base.Code.storage });
+    icon_provider.defaults = file_icons.loadDefaults(init.arena.allocator()) catch blk: {
+        log.warn("app.icons.defaults_unavailable", .{ .code = base.Code.internal });
         break :blk &.{};
     };
     app.shell.workspace.icons.cache = &svg_cache;

@@ -15,10 +15,9 @@ pub fn run(app: *Workbench) !void {
     if (!picker.open or window.ctx.focus == 0) return error.IconPickerMissing;
 
     const fallback = provider.fallback orelse return error.DefaultIconsMissing;
-    const default_icon = settings.icons.fileIcon(&fallback.theme, null, "build.zig") orelse
+    const default_icon = settings.icons.fileIcon(fallback, null, "build.zig") orelse
         return error.DefaultIconsMissing;
-    const default_svg = fallback.pack.resource(default_icon.path) orelse
-        return error.DefaultIconsMissing;
+    const default_svg = provider.bytes(default_icon) orelse return error.DefaultIconsMissing;
     const original = provider.entry;
     const before = try readSettings(app, dir);
     defer if (before) |bytes| app.allocator.free(bytes);

@@ -366,6 +366,7 @@ pub fn addWorkbench(
             .{ .name = "vterm_c", .module = vterm },
         },
     }) });
+    @import("build_default_icons.zig").add(b, exe.root_module);
     exe.root_module.linkSystemLibrary("ws2_32", .{});
     exe.root_module.linkSystemLibrary("iphlpapi", .{});
     exe.root_module.linkSystemLibrary("ole32", .{});
@@ -381,6 +382,10 @@ pub fn addWorkbench(
     b.step("test-autocode-integration", "Run desktop composition and adapter tests").dependOn(&location_test.step);
     const timing_tests = b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{"startup timing"} }));
     b.step("test-autocode-startup-timing", "Test the Autocode startup timing report").dependOn(&timing_tests.step);
+    const icon_tests = b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{"embedded default icons"} }));
+    const test_icons = b.step("test-autocode-icons", "Test the shipped default icons and themed tree rendering");
+    test_icons.dependOn(&icon_tests.step);
+    test_icons.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shell, .filters = &.{"themed tree icons"} })).step);
     logging_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{ "startup log level", "log viewer", "trace console", "operation log", "file selection reuses", "workspace drafts survive" } })).step);
     const embedded_tests = b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{ "embedded tasks", "embedded build" } }));
     const embedded_step = b.step("test-autocode-embedded", "Check local embedded build tasks");
@@ -427,12 +432,6 @@ pub fn addWorkbench(
         .source_dir = b.path("examples/extensions/catppuccin-icons"),
         .install_dir = .prefix,
         .install_subdir = "catalog/catppuccin-icons",
-        .include_extensions = &.{ "extension.toml", "LICENSE", ".json", ".svg" },
-    });
-    b.installDirectory(.{
-        .source_dir = b.path("examples/extensions/symbols"),
-        .install_dir = .prefix,
-        .install_subdir = "defaults/symbols",
         .include_extensions = &.{ "extension.toml", "LICENSE", ".json", ".svg" },
     });
     const run = b.addRunArtifact(exe);
