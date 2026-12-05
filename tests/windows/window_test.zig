@@ -247,7 +247,13 @@ test "hidden WARP window presents before and after a client resize" {
     };
     const renderer = win.gpu orelse return error.WarpSwapchainUnavailable;
     try testing.expectEqual(ui.platform.d3d11.Driver.warp, renderer.activeDriver());
+    // The initial hidden resize must not run the view with the temporary CPU backend.
+    try testing.expectEqual(@as(u32, 0), state.builds);
+    try testing.expectEqual(@as(u64, 0), win.frames);
+    try testing.expect(win.pixmap == null);
     win.frame();
+    try testing.expect(state.builds != 0);
+    _ = try at(&win, "Add");
     _ = SendMessageW(win.hwnd, test_api.wm_paint, 0, 0);
     try testing.expect(win.gpu != null and win.pixmap == null);
     const before = win.ctx.size;

@@ -34,6 +34,8 @@ Remove-Item Env:AUTOCODE_LOG_CONSOLE
 
 在 PowerShell 临时设置 `$env:AUTOCODE_STARTUP_TIMING = '1'`，用 `Start-Process .\dist\autocode.exe -Wait -RedirectStandardError .\startup.txt` 正常启动。报告首帧后写到 `stderr`，单位为微秒；不写入普通日志，不需要打开 Debug。`shown` 是窗口显示调用结束，`presented` 是第一帧内容提交（不是 DWM 上屏时间），`ready` 是进入消息循环前；三者都以进入 Autocode `main` 后为起点。`gpu_init` 包含在 `window_init` 中，不要相加。隐藏冒烟、截图和直接转发到已有窗口不输出报告。
 
+`window_init` 可拆为建窗（`create_hwnd`）、DPI/句柄绑定（`bind_hwnd`）、定位（`place_window`）、GPU、计时器、显示（`show_window`）及前后开销。某段如果同步构建了帧，还会输出 `*_frames`、`*_view_us`（视图、布局和绘制准备）与 `*_cpu_us`（CPU 光栅化）；后两项已经包含在该段耗时内。
+
 测完运行 `Remove-Item Env:AUTOCODE_STARTUP_TIMING` 恢复默认行为。比较多次启动时保持同一 EXE 和配置，分别记录首次运行和后续运行。
 
 ## 参考与来源

@@ -230,6 +230,55 @@ fn checkSettingsWindow(app: *Workbench) !void {
     if (!child.closed or app.shell.preferences.open or window.closed) return error.SettingsWindowCloseFailed;
 }
 
+test "log viewer detached switch persists even when the log level is pinned" {
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var config = try settings.Config.load(t.allocator, t.io, tmp.dir);
+    defer config.deinit();
+    var text = try ui.platform.DirectWriteText.init(t.allocator, .{});
+    defer text.deinit();
+    var window: ui.platform.Window = undefined;
+    var app: Workbench = .{
+        .allocator = t.allocator,
+        .io = t.io,
+        .config = &config,
+        .config_dir = tmp.dir,
+        .window = &window,
+        .log = .disabled,
+        .log_level_pinned = true,
+        .terminal_fixture = true,
+        .shell = .{ .locale = .zh_cn },
+    };
+    try window.init(t.allocator, text.system(), ui.View.init(&app.shell, @TypeOf(app.shell).view), .{
+        .visible = false,
+        .gpu = null,
+        .theme = .dark,
+    });
+    defer window.deinit();
+    var memory = settings_window.LogMemorySink.init(t.allocator, t.io);
+    defer memory.deinit();
+    defer app.deinit();
+    settings_window.installLogViewer(&app, tmp.dir, &memory);
+    settings_window.projectGeneral(&app);
+    app.shell.preferences.showLogs();
+    try settings_window.open(&app, false, null);
+    const child = app.settings_window.?;
+    for ([_]bool{ true, false }) |visible| {
+        try clickWindow(child, "显示后台日志");
+        child.frame();
+        try t.expectEqual(visible, app.shell.preferences.logs.visible);
+        var reloaded = try settings.Config.load(t.allocator, t.io, tmp.dir);
+        defer reloaded.deinit();
+        try t.expectEqual(visible, reloaded.general.log_visible);
+        var has_search = false;
+        for (child.ctx.nodes.items) |node| {
+            if (node.interactive and std.mem.eql(u8, node.name orelse "", "搜索日志")) has_search = true;
+        }
+        try t.expectEqual(visible, has_search);
+    }
+}
+
 pub fn clickWindow(window: *ui.platform.Window, label: []const u8) !void {
     return clickOccurrence(window, label, 0);
 }

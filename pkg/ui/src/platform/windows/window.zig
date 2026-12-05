@@ -69,7 +69,18 @@ const frame_timer = 1;
 
 pub const Window = struct {
     pub const Presentation = enum { hardware, warp, gdi };
-    pub const StartupEvent = union(enum) { gpu_begin, gpu_end, shown, presented: Presentation };
+    pub const StartupPhase = enum { window_setup, create_hwnd, bind_hwnd, place_window, gpu_init, first_gdi_frame, start_ticker, show_window, window_created_log };
+    pub const StartupEvent = union(enum) {
+        phase: StartupPhase,
+        init_done,
+        frame,
+        view_begin,
+        view_end,
+        cpu_begin,
+        cpu_end,
+        shown,
+        presented: Presentation,
+    };
     pub const StartupObserver = struct { ptr: *anyopaque, notify: *const fn (*anyopaque, StartupEvent) void };
 
     gpa: Allocator,
@@ -97,9 +108,13 @@ pub const Window = struct {
     cursors: [5]?w.HCURSOR = @splat(null),
     automation: ?*uia.Bridge = null,
     building: bool = false,
+    /// The hidden seed HWND still handles geometry messages while selecting its renderer.
+    waiting_for_renderer: bool = false,
     picking_path: bool = false,
     frame_hooks: ?FrameHooks,
     startup_observer: ?StartupObserver = null,
+    startup_initializing: bool = false,
+    startup_presented: bool = false,
     title_hash: ?u64 = null,
 
     /// Creates the window. `self` must stay at this address until `deinit` (the window
@@ -111,6 +126,7 @@ pub const Window = struct {
         view: context.View,
         opts: Options,
     ) Error!void {
+        if (opts.startup_observer) |observer| observer.notify(observer.ptr, .{ .phase = .window_setup });
         // Fails harmlessly when already set (by a manifest or an earlier window).
         _ = w.SetProcessDpiAwarenessContext(w.per_monitor_aware_v2);
         const inst = w.GetModuleHandleW(null);
@@ -124,8 +140,10 @@ pub const Window = struct {
             .frameless = opts.frameless,
             .clip = .{ .gpa = gpa, .owner = null },
             .gpu_driver = opts.gpu,
+            .waiting_for_renderer = opts.gpu != null,
             .frame_hooks = opts.frame_hooks,
             .startup_observer = opts.startup_observer,
+            .startup_initializing = opts.startup_observer != null,
         };
         for (&self.cursors, 0..) |*cur, i| {
             cur.* = w.LoadCursorW(null, cursorId(@fromBackingInt(@intCast(i))));
@@ -145,6 +163,7 @@ pub const Window = struct {
             .x = w.CW_USEDEFAULT,
             .y = w.CW_USEDEFAULT,
         };
+        self.startupEvent(.{ .phase = .create_hwnd });
         const hwnd = w.CreateWindowExW(
             0,
             window_class.name,
@@ -164,16 +183,24 @@ pub const Window = struct {
         };
         self.hwnd = hwnd;
         self.ready = true;
+        self.startupEvent(.{ .phase = .bind_hwnd });
         if (opts.frame_hooks) |hooks| if (hooks.files_dropped != null) file_drop.enable(hwnd);
         self.clip.owner = hwnd;
         self.ctx.clipboard = self.clip.clipboard();
         self.applyDpi(w.GetDpiForWindow(hwnd));
+        self.startupEvent(.{ .phase = .place_window });
         placement_mod.apply(hwnd, style, opts.frameless, opts.size, placement);
+        self.startupEvent(.{ .phase = .gpu_init });
         if (self.gpu_driver != null) {
-            self.startupEvent(.gpu_begin);
-            _ = rendering.openGpu(self);
-            self.startupEvent(.gpu_end);
+            const opened = rendering.openGpu(self);
+            self.waiting_for_renderer = false;
+            if (!opened) {
+                // GDI needs a pixmap before painting; build it once at the final size.
+                self.startupEvent(.{ .phase = .first_gdi_frame });
+                self.frame();
+            }
         }
+        self.startupEvent(.{ .phase = .start_ticker });
         if (opts.io) |io| {
             self.ticker = @as(Ticker, undefined);
             self.ticker.?.start(io, self.waker()) catch {
@@ -181,15 +208,26 @@ pub const Window = struct {
                 self.log.warn("ui.window.ticker_failed", .{});
             };
         }
+        self.startupEvent(.{ .phase = .show_window });
         if (opts.visible) {
             _ = w.ShowWindow(hwnd, w.SW_SHOW);
             self.startupEvent(.shown);
         }
+        self.startupEvent(.{ .phase = .window_created_log });
         self.log.info("ui.window.created", .{ .dpi = w.GetDpiForWindow(hwnd), .frameless = opts.frameless });
+        self.startupEvent(.init_done);
+        self.startup_initializing = false;
+        if (self.startup_presented) self.startup_observer = null;
     }
 
     fn startupEvent(self: *Window, event: StartupEvent) void {
         if (self.startup_observer) |observer| observer.notify(observer.ptr, event);
+    }
+
+    fn buildView(self: *Window) void {
+        if (self.startup_initializing) self.startupEvent(.view_begin);
+        self.ctx.runFrame(self.view);
+        if (self.startup_initializing) self.startupEvent(.view_end);
     }
 
     /// Destroys the native window while keeping its view context valid for host cleanup.
@@ -273,13 +311,14 @@ pub const Window = struct {
 
     /// Runs a frame now and repaints the window.
     pub fn frame(self: *Window) void {
-        if (self.closed or self.building) return;
+        if (self.closed or self.building or self.waiting_for_renderer) return;
+        if (self.startup_initializing) self.startupEvent(.frame);
         self.wake_pending.store(false, .release);
         self.building = true;
         self.ctx.time_ms = w.GetTickCount64();
         self.ctx.window_active = w.GetFocus() == self.hwnd;
         if (self.frame_hooks) |hooks| hooks.before(hooks.ptr);
-        self.ctx.runFrame(self.view);
+        self.buildView();
         const c = &self.ctx;
         if (c.pointer_hidden_owner != c.focus or !c.window_active or !c.hasNode(c.pointer_hidden_owner)) c.pointer_hidden_owner = 0;
         if (c.pointer_hidden_owner != 0 or self.pointer_hidden) self.syncPointer();
@@ -287,14 +326,18 @@ pub const Window = struct {
             if (w.SetTimer(self.hwnd, frame_timer, delay, null) == 0) {
                 // Do not present time-limited content if its expiry frame cannot be armed.
                 self.ctx.window_active = false;
-                self.ctx.runFrame(self.view);
+                self.buildView();
             }
         } else _ = w.KillTimer(self.hwnd, frame_timer);
         self.building = false;
         if (self.closed) return;
         self.frames += 1;
         self.ime.afterFrame(self.hwnd, &self.ctx);
-        if (self.gpu == null) rendering.renderCpu(self);
+        if (self.gpu == null) {
+            if (self.startup_initializing) self.startupEvent(.cpu_begin);
+            rendering.renderCpu(self);
+            if (self.startup_initializing) self.startupEvent(.cpu_end);
+        }
         _ = w.InvalidateRect(self.hwnd, null, 0);
         if (self.ctx.animating) if (self.ticker) |*t| {
             const output = if (self.gpu) |*gpu| gpu.output() else null;
@@ -423,8 +466,9 @@ pub const Window = struct {
             w.WM_PAINT => {
                 const renderer = rendering.present(self) orelse return 0;
                 if (self.startup_observer) |observer| {
-                    if (self.frames != 0 and w.IsWindowVisible(self.hwnd) != 0 and w.IsIconic(self.hwnd) == 0) {
-                        self.startup_observer = null;
+                    if (!self.startup_presented and self.frames != 0 and w.IsWindowVisible(self.hwnd) != 0 and w.IsIconic(self.hwnd) == 0) {
+                        self.startup_presented = true;
+                        if (!self.startup_initializing) self.startup_observer = null;
                         observer.notify(observer.ptr, .{ .presented = renderer });
                     }
                 }
