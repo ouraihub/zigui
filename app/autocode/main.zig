@@ -18,6 +18,7 @@ const routing = @import("platform/windows/window_routing.zig");
 const editor_session = @import("workspace_editor_session.zig");
 const conversation_history = @import("conversation_history.zig");
 const panic_log = @import("platform/windows/panic_log.zig");
+const trace_console = @import("platform/windows/trace_console.zig");
 
 pub const panic = panic_log.Panic;
 
@@ -41,6 +42,7 @@ test {
     _ = @import("git_avatar_host.zig");
     _ = conversation_history;
     _ = @import("log_viewer_memory.zig");
+    _ = trace_console;
     _ = @import("workbench.zig");
 }
 
@@ -67,9 +69,12 @@ pub fn main(init: std.process.Init) !void {
     var sink: base.DatedFileSink = undefined;
     const level_choice = logLevel(init.environ_map.get("AUTOCODE_LOG"), config.general.log_level);
     var live_level: std.atomic.Value(u8) = .init(@backingInt(level_choice.level orelse .info));
+    var console: ?trace_console.Sink = null;
     const log: base.Logger = if (level_choice.level != null) blk: {
         if (logs) |dir| sink = .open(io, dir, "autocode", base.DatedFileSink.default_keep, base.FileSink.default_max_bytes);
-        var logger: base.Logger = .init(log_memory.sink(if (logs != null) sink.sink() else null), base.log.ioClock(&io), .debug);
+        const primary = log_memory.sink(if (logs != null) &sink else null);
+        console = trace_console.Sink.open(io, init.environ_map.get("AUTOCODE_LOG_CONSOLE"), init.environ_map.get("NO_COLOR"), primary);
+        var logger: base.Logger = .init(if (console) |*out| out.sink() else primary, base.log.ioClock(&io), .debug);
         logger.shared_min_level = &live_level;
         break :blk logger;
     } else .disabled;

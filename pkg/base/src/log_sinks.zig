@@ -2,6 +2,7 @@
 //! JSON lines to a file and rotates it to `<name>.1` past a size limit. Both are thread-safe.
 const std = @import("std");
 const log = @import("log.zig");
+const log_text = @import("log_text.zig");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
@@ -136,8 +137,8 @@ pub const FileSink = struct {
     }
 };
 
-/// Appends JSONL to `<name>.YYYY-MM-DD.log`. Retains the current UTC day and the
-/// preceding `keep - 1` days. Each day has at most one additional `.log.1` segment.
+/// Appends Trace text to `<name>.YYYY-MM-DD.trace.log`. Retains the current UTC day and
+/// the preceding `keep - 1` days. Each day has at most one rotated `.trace.log.1` segment.
 /// Writers in separate processes share a lock file.
 pub const DatedFileSink = struct {
     io: Io,
@@ -152,7 +153,7 @@ pub const DatedFileSink = struct {
 
     pub const default_keep: usize = 14;
 
-    /// Longest name this sink can generate: prefix plus `.YYYY-MM-DD.log.1`.
+    /// Longest name this sink can generate: prefix plus `.YYYY-MM-DD.trace.log.1`.
     pub const max_name = 160;
 
     /// `dir` and `name` are borrowed and must outlive the sink.
@@ -168,16 +169,20 @@ pub const DatedFileSink = struct {
         const s: *DatedFileSink = @ptrCast(@alignCast(p));
         var buf: [FileSink.max_line]u8 = undefined;
         var w: Io.Writer = .fixed(&buf);
-        log.writeJson(r, &w) catch return s.drop();
+        log_text.write(r, &w) catch return s.drop();
         w.writeByte('\n') catch return s.drop();
-        const line = w.buffered();
+        s.appendText(r.ts_ms, w.buffered());
+    }
+
+    /// `line` is a complete `log_text` record including its trailing LF.
+    pub fn appendText(s: *DatedFileSink, ts_ms: i64, line: []const u8) void {
         s.mutex.lockUncancelable(s.io);
         defer s.mutex.unlock(s.io);
         var lock_buf: [max_name]u8 = undefined;
         const lock_name = std.fmt.bufPrint(&lock_buf, "{s}.lock", .{s.name}) catch return s.dropLocked();
         const lock = s.dir.createFile(s.io, lock_name, .{ .truncate = false, .lock = .exclusive, .lock_nonblocking = true }) catch return s.dropLocked();
         defer lock.close(s.io);
-        const day = utcDay(r.ts_ms);
+        const day = @divFloor(ts_ms, std.time.ms_per_day);
         s.append(day, line) catch return s.dropLocked();
         if (s.last_pruned_day != day) {
             s.prune(day) catch return;
@@ -227,54 +232,25 @@ pub const DatedFileSink = struct {
     }
 };
 
-/// The UTC day of `ts_ms`, as days since the epoch.
-fn utcDay(ts_ms: i64) i64 {
-    return @divFloor(ts_ms, std.time.ms_per_day);
-}
-
-/// Renders `<name>.<YYYY-MM-DD>.log` (or `.log.1` when `rotated`) into `buf`.
+/// Renders the name of a plain-text segment. Do not append to an older JSON segment.
 fn datedName(buf: []u8, name: []const u8, day: i64, rotated: bool) ![]const u8 {
-    if (day < 0 or day > epochDay(9999, 12, 31)) return error.InvalidLogDate;
-    const epoch_day: std.time.epoch.EpochDay = .{ .day = @intCast(day) };
-    const yd = epoch_day.calculateYearDay();
-    const md = yd.calculateMonthDay();
-    return std.fmt.bufPrint(buf, "{s}.{d:0>4}-{d:0>2}-{d:0>2}.log{s}", .{
-        name,
-        yd.year,
-        @backingInt(md.month),
-        @as(u32, md.day_index) + 1,
-        if (rotated) @as([]const u8, ".1") else "",
-    });
+    var writer: Io.Writer = .fixed(buf);
+    try writer.print("{s}.", .{name});
+    try log_text.writeDay(day, &writer);
+    try writer.writeAll(if (rotated) ".trace.log.1" else ".trace.log");
+    return writer.buffered();
 }
 
-/// The UTC day encoded in `entry_name` if it is `<name>.<YYYY-MM-DD>.log[.1]`.
+/// Both current and legacy dated segments follow the same retention policy.
 fn parseDatedName(entry_name: []const u8, name: []const u8) ?i64 {
     if (!std.mem.startsWith(u8, entry_name, name)) return null;
     const rest = entry_name[name.len..];
-    if (rest.len != 15 and rest.len != 17) return null;
-    if (rest[0] != '.' or rest[5] != '-' or rest[8] != '-') return null;
-    if (!std.mem.eql(u8, rest[11..15], ".log")) return null;
-    if (rest.len == 17 and !std.mem.eql(u8, rest[15..17], ".1")) return null;
-    for ([_][]const u8{ rest[1..5], rest[6..8], rest[9..11] }) |digits| {
-        for (digits) |digit| if (!std.ascii.isDigit(digit)) return null;
+    if (rest.len < 11 or rest[0] != '.') return null;
+    const suffix = rest[11..];
+    for ([_][]const u8{ ".trace.log", ".trace.log.1", ".log", ".log.1" }) |allowed| {
+        if (std.mem.eql(u8, suffix, allowed)) return log_text.parseDay(rest[1..11]);
     }
-    const year = std.fmt.parseInt(u16, rest[1..5], 10) catch return null;
-    const month = std.fmt.parseInt(u8, rest[6..8], 10) catch return null;
-    const dom = std.fmt.parseInt(u8, rest[9..11], 10) catch return null;
-    if (year < 1970 or month < 1 or month > 12 or dom < 1) return null;
-    if (dom > std.time.epoch.getDaysInMonth(year, @fromBackingInt(@as(u4, @intCast(month))))) return null;
-    return epochDay(year, month, dom);
-}
-
-/// Days since the epoch for a civil date (Howard Hinnant's `days_from_civil`).
-fn epochDay(year: u16, month: u8, dom: u8) i64 {
-    const y: i64 = @as(i64, year) - @as(i64, @intFromBool(month <= 2));
-    const era = @divFloor(y, 400);
-    const yoe = y - era * 400;
-    const m: i64 = month;
-    const doy = @divFloor(153 * (m - if (m > 2) @as(i64, 3) else -9) + 2, 5) + @as(i64, dom) - 1;
-    const doe = yoe * 365 + @divFloor(yoe, 4) - @divFloor(yoe, 100) + doy;
-    return era * 146097 + doe - 719468;
+    return null;
 }
 
 const testing = std.testing;
@@ -348,28 +324,33 @@ test "dated logs rotate within a UTC day and expire by age without touching othe
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     var fs = DatedFileSink.open(testing.io, tmp.dir, "app", 14, 100);
-    try tmp.dir.writeFile(testing.io, .{ .sub_path = "app.2024-02-30.log", .data = "keep" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "app.2024-02-30.trace.log", .data = "keep" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "app.2024-02-29.log", .data = "legacy dated\n" });
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "app.log", .data = "legacy" });
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "other.2024-02-29.log", .data = "keep" });
-    var record: log.Record = .{ .ts_ms = epochDay(2024, 2, 29) * std.time.ms_per_day, .level = .info, .event = "test.file.first", .fields = &.{} };
+    var record: log.Record = .{ .ts_ms = 1709164800000, .level = .info, .event = "test.file.first", .fields = &.{} };
     fs.sink().write(&record);
     record.event = "test.file.second";
     fs.sink().write(&record);
     record.event = "test.file.third";
     fs.sink().write(&record);
-    const previous = try tmp.dir.readFileAlloc(testing.io, "app.2024-02-29.log.1", testing.allocator, .limited(100));
+    const previous = try tmp.dir.readFileAlloc(testing.io, "app.2024-02-29.trace.log.1", testing.allocator, .limited(100));
     defer testing.allocator.free(previous);
-    try testing.expectEqualStrings("{\"ts\":1709164800000,\"level\":\"info\",\"event\":\"test.file.second\"}\n", previous);
+    try testing.expectEqualStrings("[2024-02-29T00:00:00.000Z INF] test.file.first\n[2024-02-29T00:00:00.000Z INF] test.file.second\n", previous);
+    const legacy = try tmp.dir.readFileAlloc(testing.io, "app.2024-02-29.log", testing.allocator, .limited(100));
+    defer testing.allocator.free(legacy);
+    try testing.expectEqualStrings("legacy dated\n", legacy);
     record.ts_ms += std.time.ms_per_day;
     fs.sink().write(&record);
     record.ts_ms += 12 * std.time.ms_per_day;
     fs.sink().write(&record);
-    try tmp.dir.access(testing.io, "app.2024-02-29.log", .{});
+    try tmp.dir.access(testing.io, "app.2024-02-29.trace.log", .{});
     record.ts_ms += std.time.ms_per_day;
     fs.sink().write(&record);
     try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, "app.2024-02-29.log", .{}));
-    try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, "app.2024-02-29.log.1", .{}));
-    for ([_][]const u8{ "app.2024-03-01.log", "app.2024-03-13.log", "app.2024-03-14.log", "app.2024-02-30.log", "other.2024-02-29.log", "app.log" }) |name| {
+    try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, "app.2024-02-29.trace.log", .{}));
+    try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, "app.2024-02-29.trace.log.1", .{}));
+    for ([_][]const u8{ "app.2024-03-01.trace.log", "app.2024-03-13.trace.log", "app.2024-03-14.trace.log", "app.2024-02-30.trace.log", "other.2024-02-29.log", "app.log" }) |name| {
         try tmp.dir.access(testing.io, name, .{});
     }
     try testing.expectEqual(@as(u32, 0), fs.dropped);

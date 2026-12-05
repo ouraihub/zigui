@@ -8,11 +8,12 @@ const data = @import("log_viewer_data.zig");
 
 pub const State = struct {
     pub const Snapshot = data.Snapshot;
+    pub const Row = data.Row;
     pub const Source = struct {
         io: std.Io,
         folder: ?std.Io.Dir,
         memory: *anyopaque,
-        recent: *const fn (*anyopaque, std.mem.Allocator) std.mem.Allocator.Error![]const []const u8,
+        recent: *const fn (*anyopaque, std.mem.Allocator) std.mem.Allocator.Error![]const Row,
     };
 
     visible: bool = false,
@@ -481,7 +482,7 @@ fn categoryLabel(l: Locale, category: data.Category) []const u8 {
 
 fn summary(c: *ui.Context, l: Locale, row: data.Row) []const u8 {
     const title = categoryLabel(l, row.category());
-    const code = row.code orelse "";
+    const code = if (row.code) |value| c.alloc().print("{f}", .{value}) catch "" else "";
     return if (row.elapsed_ms) |ms|
         c.alloc().print("{s} {d} ms{s}{s}", .{ title, ms, if (code.len == 0) "" else " · ", code }) catch title
     else if (code.len != 0)

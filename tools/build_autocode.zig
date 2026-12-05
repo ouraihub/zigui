@@ -145,6 +145,7 @@ pub fn addWorkbench(
         .optimize = optimize,
         .imports = &.{
             .{ .name = "zigui_ui", .module = ui },
+            .{ .name = "zigui_base", .module = base },
             .{ .name = "autocode_i18n", .module = locale },
             .{ .name = "autocode_project_contract", .module = project_contract },
             .{ .name = "autocode_project_patterns", .module = project_patterns },
@@ -378,7 +379,7 @@ pub fn addWorkbench(
     const location_test = b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module }));
     test_workbench.dependOn(&location_test.step);
     b.step("test-autocode-integration", "Run desktop composition and adapter tests").dependOn(&location_test.step);
-    logging_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{ "startup log level", "log viewer", "operation log", "file selection reuses", "workspace drafts survive" } })).step);
+    logging_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{ "startup log level", "log viewer", "trace console", "operation log", "file selection reuses", "workspace drafts survive" } })).step);
     const embedded_tests = b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{ "embedded tasks", "embedded build" } }));
     const embedded_step = b.step("test-autocode-embedded", "Check local embedded build tasks");
     embedded_step.dependOn(&embedded_tests.step);

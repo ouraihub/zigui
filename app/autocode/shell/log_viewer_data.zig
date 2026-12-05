@@ -1,5 +1,7 @@
-//! A read-only snapshot of recent Autocode JSONL. No logger is needed to read it.
+//! Structured view of live records plus a bounded tail of text and legacy JSONL.
 const std = @import("std");
+const base = @import("zigui_base");
+const text = base.log_text;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
@@ -8,7 +10,7 @@ pub const tail_bytes = 256 * 1024;
 const segment_limit = 4;
 const panic_name = "autocode.panic.jsonl";
 
-pub const Level = enum { debug, info, warn, err };
+pub const Level = base.log.Level;
 pub const Trace = u64;
 
 pub const Outcome = enum { ok, failed, canceled, timeout };
@@ -26,11 +28,10 @@ pub const Row = struct {
     level: ?Level = null,
     event: []const u8 = "",
     trace: ?Trace = null,
-    operation: []const u8 = "",
     layer: []const u8 = "",
     outcome: ?Outcome = null,
     elapsed_ms: ?u64 = null,
-    code: ?[]const u8 = null,
+    code: ?base.Code = null,
 
     pub fn malformed(row: Row) bool {
         return row.level == null or row.event.len == 0;
@@ -54,14 +55,63 @@ pub const Row = struct {
         return .other;
     }
 
+    /// `raw` is the rendered text for search/export, not the source of live fields.
+    pub fn fromRecord(record: *const base.log.Record, raw: []const u8) Row {
+        const trace = text.traceId(record);
+        const event = text.eventSlice(raw, record.event.len, trace != null);
+        var row: Row = .{ .raw = raw, .order_time = record.ts_ms, .ts = record.ts_ms, .level = record.level, .event = event, .trace = trace, .layer = eventLayer(event) };
+        for (record.fields) |field| switch (field.value) {
+            .word => |value| if (std.mem.eql(u8, field.key, "outcome")) {
+                row.outcome = std.meta.stringToEnum(Outcome, value);
+            },
+            .uint => |value| if (std.mem.eql(u8, field.key, "elapsed_ms")) {
+                row.elapsed_ms = value;
+            },
+            .int => |value| if (value >= 0 and std.mem.eql(u8, field.key, "elapsed_ms")) {
+                row.elapsed_ms = @intCast(value);
+            },
+            .code => |value| if (std.mem.eql(u8, field.key, "code")) {
+                row.code = value;
+            },
+            else => {},
+        };
+        return row;
+    }
+
+    /// Live rows own only their raw line. Rebase slices when copying out of the ring.
+    pub fn cloneLive(row: Row, a: Allocator) Allocator.Error!Row {
+        var copy = row;
+        copy.raw = try a.dupe(u8, row.raw);
+        copy.event = text.eventSlice(copy.raw, row.event.len, row.trace != null);
+        copy.layer = eventLayer(copy.event);
+        return copy;
+    }
+
+    fn parseText(raw: []const u8, fallback_time: i64) Row {
+        const bad: Row = .{ .raw = raw, .order_time = fallback_time };
+        const h = text.parseHeader(raw) orelse return bad;
+        var row: Row = .{ .raw = raw, .order_time = h.ts_ms, .ts = h.ts_ms, .level = h.level, .event = h.event, .trace = h.trace, .layer = eventLayer(h.event) };
+        if (h.fields.len == 0) return row;
+        var fields = std.mem.splitScalar(u8, h.fields, '|');
+        while (fields.next()) |field| {
+            const split = std.mem.indexOfScalar(u8, field, '=') orelse return bad;
+            const key = field[0..split];
+            const value = field[split + 1 ..];
+            if (std.mem.eql(u8, key, "outcome")) row.outcome = std.meta.stringToEnum(Outcome, value);
+            if (std.mem.eql(u8, key, "elapsed_ms")) row.elapsed_ms = parseDecimal(u64, value);
+            if (std.mem.eql(u8, key, "code")) row.code = parseCode(value);
+        }
+        return row;
+    }
+
     fn parse(a: Allocator, raw: []const u8, fallback_time: i64) Allocator.Error!Row {
         if (!std.unicode.utf8ValidateSlice(raw)) return .{ .raw = raw, .order_time = fallback_time };
+        if (std.mem.startsWith(u8, raw, "[")) return parseText(raw, fallback_time);
         const Wire = struct {
             ts: ?i64 = null,
             level: ?Level = null,
             event: ?[]const u8 = null,
             trace: ?[]const u8 = null,
-            operation: ?[]const u8 = null,
             outcome: ?[]const u8 = null,
             elapsed_ms: ?u64 = null,
             code: ?[]const u8 = null,
@@ -71,22 +121,17 @@ pub const Row = struct {
             else => return .{ .raw = raw, .order_time = fallback_time },
         };
         const event = value.event orelse "";
-        const operation = value.operation orelse "";
-        const layer = if (std.mem.indexOfScalar(u8, event, '.')) |dot| event[0..dot] else event;
-        const outcome = if (value.outcome) |text| parseOutcome(text) else null;
-        const code = if (value.code) |text| if (validCode(text)) text else null else null;
         return .{
             .raw = raw,
             .order_time = value.ts orelse fallback_time,
             .ts = value.ts,
             .level = value.level,
             .event = event,
-            .trace = if (value.trace) |id| parseTrace(id) else null,
-            .operation = operation,
-            .layer = layer,
-            .outcome = outcome,
+            .trace = if (value.trace) |id| text.parseTrace(id) else null,
+            .layer = eventLayer(event),
+            .outcome = if (value.outcome) |value_text| std.meta.stringToEnum(Outcome, value_text) else null,
             .elapsed_ms = value.elapsed_ms,
-            .code = code,
+            .code = if (value.code) |value_text| parseCode(value_text) else null,
         };
     }
 
@@ -95,25 +140,18 @@ pub const Row = struct {
     }
 };
 
-fn parseOutcome(text: []const u8) ?Outcome {
-    if (std.mem.eql(u8, text, "ok")) return .ok;
-    if (std.mem.eql(u8, text, "failed")) return .failed;
-    if (std.mem.eql(u8, text, "canceled")) return .canceled;
-    if (std.mem.eql(u8, text, "timeout")) return .timeout;
-    return null;
+fn eventLayer(event: []const u8) []const u8 {
+    return event[0 .. std.mem.indexOfScalar(u8, event, '.') orelse event.len];
 }
 
-fn validCode(text: []const u8) bool {
-    if (text.len != 5 or text[0] != 'E') return false;
-    for (text[1..]) |ch| if (!std.ascii.isDigit(ch)) return false;
-    return true;
+fn parseCode(value: []const u8) ?base.Code {
+    if (value.len < 5 or value[0] != 'E') return null;
+    return @fromBackingInt(parseDecimal(u16, value[1..]) orelse return null);
 }
 
-pub fn parseTrace(text: []const u8) ?Trace {
-    if (text.len != 16) return null;
-    for (text) |ch| if (!std.ascii.isHex(ch)) return null;
-    const id = std.fmt.parseInt(Trace, text, 16) catch return null;
-    return if (id == 0) null else id;
+fn parseDecimal(comptime T: type, value: []const u8) ?T {
+    for (value) |ch| if (!std.ascii.isDigit(ch)) return null;
+    return std.fmt.parseInt(T, value, 10) catch null;
 }
 
 pub const Filter = struct {
@@ -142,8 +180,8 @@ fn shortTraceMatches(trace: ?Trace, query: []const u8) bool {
     const id = trace orelse return false;
     if (query.len > 8) return false;
     var full: [16]u8 = undefined;
-    const text = std.fmt.bufPrint(&full, "{x:0>16}", .{id}) catch return false;
-    return std.ascii.eqlIgnoreCase(text[0..8], query);
+    _ = std.fmt.bufPrint(&full, "{x:0>16}", .{id}) catch return false;
+    return std.ascii.eqlIgnoreCase(full[0..8], query);
 }
 
 pub const Snapshot = struct {
@@ -218,7 +256,8 @@ pub const Snapshot = struct {
 
     /// Merge a newest-first snapshot of this process's memory sink. Drop only the overlap
     /// between sources; multiple genuinely identical records in either source are kept.
-    pub fn mergeMemory(self: *Snapshot, lines: []const []const u8) Allocator.Error!void {
+    /// The snapshot borrows new rows and their strings, which must live in its arena or longer.
+    pub fn mergeMemory(self: *Snapshot, records: []const Row) Allocator.Error!void {
         const a = self.arena.allocator();
         var overlap: std.StringHashMapUnmanaged(usize) = .empty;
         defer overlap.deinit(self.arena.child_allocator);
@@ -227,12 +266,12 @@ pub const Snapshot = struct {
             if (!slot.found_existing) slot.value_ptr.* = 0;
             slot.value_ptr.* += 1;
         }
-        for (lines[0..@min(lines.len, record_limit)]) |line| {
-            if (overlap.getPtr(line)) |count| if (count.* != 0) {
+        for (records[0..@min(records.len, record_limit)]) |record| {
+            if (overlap.getPtr(record.raw)) |count| if (count.* != 0) {
                 count.* -= 1;
                 continue;
             };
-            try self.rows.append(a, try Row.parse(a, line, 0));
+            try self.rows.append(a, record);
         }
         std.mem.sort(Row, self.rows.items, {}, Row.newerFirst);
     }
@@ -283,7 +322,7 @@ fn wholeLines(bytes: []const u8, starts_on_line: bool) []const u8 {
 }
 
 const SegmentName = struct {
-    bytes: ["autocode.0000-00-00.log.1".len]u8 = undefined,
+    bytes: ["autocode.0000-00-00.trace.log.1".len]u8 = undefined,
     len: usize,
 
     fn slice(self: *const SegmentName) []const u8 {
@@ -312,23 +351,24 @@ fn isSegment(name: []const u8) bool {
     const prefix = "autocode.";
     if (!std.mem.startsWith(u8, name, prefix)) return false;
     const rest = name[prefix.len..];
-    if (rest.len != 14 and rest.len != 16) return false;
-    if (!std.mem.eql(u8, rest[10..], ".log") and !std.mem.eql(u8, rest[10..], ".log.1")) return false;
-    if (rest[4] != '-' or rest[7] != '-') return false;
-    for (rest[0..10], 0..) |ch, i| if (i != 4 and i != 7 and !std.ascii.isDigit(ch)) return false;
-    const year = std.fmt.parseInt(u16, rest[0..4], 10) catch unreachable;
-    const month = std.fmt.parseInt(u8, rest[5..7], 10) catch unreachable;
-    const day = std.fmt.parseInt(u8, rest[8..10], 10) catch unreachable;
-    return year >= 1970 and month >= 1 and month <= 12 and day >= 1 and
-        day <= std.time.epoch.getDaysInMonth(year, @fromBackingInt(@as(u4, @intCast(month))));
+    if (rest.len < 10 or text.parseDay(rest[0..10]) == null) return false;
+    for ([_][]const u8{ ".trace.log", ".trace.log.1", ".log", ".log.1" }) |suffix| {
+        if (std.mem.eql(u8, rest[10..], suffix)) return true;
+    }
+    return false;
 }
 
 fn newerName(lhs: []const u8, rhs: []const u8) bool {
     return switch (std.mem.order(u8, lhs[9..19], rhs[9..19])) {
         .gt => true,
         .lt => false,
-        .eq => lhs.len < rhs.len, // The unrotated segment is the newer part of the same date.
+        .eq => segmentRank(lhs) < segmentRank(rhs),
     };
+}
+
+fn segmentRank(name: []const u8) u2 {
+    const legacy: u2 = if (std.mem.startsWith(u8, name[19..], ".trace.")) 0 else 2;
+    return legacy + @intFromBool(std.mem.endsWith(u8, name, ".1"));
 }
 
 test "log viewer disk tail safely reads active, rotated and panic JSONL" {
@@ -375,12 +415,12 @@ test "log viewer retains at most 2000 disk records and deduplicates only cross-s
     try s.readDisk(t.io, temp.dir);
     try t.expectEqual(@as(usize, record_limit), s.rows.items.len);
     try t.expectEqualStrings(row, s.rows.items[record_limit - 1].raw);
-    try s.mergeMemory(&.{row});
+    try s.mergeMemory(&.{s.rows.items[0]});
     try t.expectEqual(@as(usize, record_limit), s.rows.items.len);
 
     var memory: Snapshot = .init(t.allocator);
     defer memory.deinit();
-    try memory.mergeMemory(&.{ row, row });
+    try memory.mergeMemory(&.{ s.rows.items[0], s.rows.items[0] });
     try t.expectEqual(@as(usize, 2), memory.rows.items.len);
 }
 

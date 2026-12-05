@@ -4,6 +4,7 @@ const failure = @import("failure.zig");
 const sinks = @import("log_sinks.zig");
 
 pub const log = @import("log.zig");
+pub const log_text = @import("log_text.zig");
 pub const Logger = log.Logger;
 pub const Span = log.Span;
 pub const SpanId = log.SpanId;

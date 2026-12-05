@@ -8,6 +8,28 @@
 - C#：安装 C# 扩展，用 `dotnet build` 生成带 PDB 的 Debug 构建。打开 `.cs`，新建调试会话并填写工作区相对的 `.dll` 路径和断点行。需要本机 .NET 和 NetCoreDbg；可填写 `netcoredbg.exe` 的绝对路径，留空时从 `PATH` 查找。若 NetCoreDbg 启动失败，优先将其解压到不含非 ASCII 字符的目录（Windows 实测该安装路径会影响启动）。
 - Svelte、Astro 和 Tailwind 的 npm 服务可把 `lsp.<服务器 ID>.binary.path` 指向本机 `node.exe`，并在 `binary.arguments` 中填写服务入口的绝对路径与 `--stdio`。Astro 还需设置 `lsp.astro-language-server.initialization_options.typescript.tsdk` 为本机 TypeScript 的 `lib` 目录。每个文件只使用一个语言服务器；可在语言设置中优先选 `tailwindcss-language-server`。
 
+## 日志与调用链排查
+
+普通日志保存在 EXE 同级的 `logs/autocode.YYYY-MM-DD.trace.log`，每条一行纯文本：
+
+```text
+[2026-12-05T10:42:07.037Z ERR] TraceId:05b287fe7fd7d54b|app.search.failed|outcome=failed|elapsed_ms=37|code=E0008
+```
+
+在 `dist` 目录运行 `rg -F 'TraceId:05b287fe7fd7d54b' .\logs -g '*.trace.log*'` 可跨日期和轮转文件搜索。
+「设置 → 开发者 → 日志」仍按事件、级别和 Trace ID 等结构化字段显示和筛选，也能读旧版带日期的 JSONL 和独立崩溃日志。
+
+控制台镜像默认关闭。在 PowerShell 中启用后，从当前终端启动 Autocode：
+
+```powershell
+$env:AUTOCODE_LOG_CONSOLE = 'trace'
+Start-Process .\dist\autocode.exe -NoNewWindow -Wait
+Remove-Item Env:AUTOCODE_LOG_CONSOLE
+```
+
+日志写到 `stderr`，时间为 UTC。有 Trace ID 时显示完整 ID；终端已启用 ANSI 颜色时给级别上色，重定向到文件时为纯文本。需要保存时，可给 `Start-Process` 加 `-RedirectStandardError .\trace.log`。
+日志级别仍由设置或 `AUTOCODE_LOG` 控制；`off` 禁用普通日志。开启镜像不会弹出控制台窗口，也不影响磁盘日志或日志页。
+
 ## 参考与来源
 
 - PlatformIO 配置高亮查询源自 [zed-platformio v0.0.2](https://github.com/weirdo-adam/zed-platformio/tree/db1883b6e28eb31ba19ef7715c1fbe73ed124bac)，INI 解析器来自 [tree-sitter-ini](https://github.com/justinmk/tree-sitter-ini/tree/e4018b5176132b4f3c5d6e61cea383f42288d0f5)。

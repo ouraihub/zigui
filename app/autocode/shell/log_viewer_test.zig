@@ -1,12 +1,13 @@
 const std = @import("std");
 const ui = @import("zigui_ui");
 const Page = @import("settings_page.zig").Page;
+const Row = Page.LogViewer.Row;
 
 const trace_id = "abcdef0000000001";
-const begin = "{\"ts\":1,\"level\":\"info\",\"event\":\"app.search.started\",\"trace\":\"" ++ trace_id ++ "\"}";
-const done = "{\"ts\":3,\"level\":\"warn\",\"event\":\"app.search.failed\",\"trace\":\"" ++ trace_id ++ "\",\"outcome\":\"failed\",\"elapsed_ms\":67,\"code\":\"E0009\"}";
+const begin = "[1970-01-01T00:00:00.001Z INF] TraceId:" ++ trace_id ++ "|app.search.started";
+const done = "[1970-01-01T00:00:00.003Z WRN] TraceId:" ++ trace_id ++ "|app.search.failed|outcome=failed|elapsed_ms=67|code=E0009";
 const panic = "{\"ts\":4,\"level\":\"err\",\"event\":\"app.panic.unhandled\",\"trace\":\"1234567800000002\"}";
-const debug = "{\"ts\":2,\"level\":\"debug\",\"event\":\"ui.search.step\"}";
+const debug = "[1970-01-01T00:00:00.002Z DBG] ui.search.step";
 const incomplete = "{\"ts\":7,\"level\":\"err\",\"event\":\"app.trailing.record\"}";
 
 const Fixture = struct {
@@ -17,10 +18,14 @@ const Fixture = struct {
         self.page.drawWindow(c, .en, .configured, "");
     }
 
-    fn recent(ptr: *anyopaque, a: std.mem.Allocator) std.mem.Allocator.Error![]const []const u8 {
+    fn recent(ptr: *anyopaque, a: std.mem.Allocator) std.mem.Allocator.Error![]const Row {
         const self: *Fixture = @ptrCast(@alignCast(ptr));
         self.reads += 1;
-        return a.dupe([]const u8, &.{ done, debug, begin });
+        return a.dupe(Row, &.{
+            .{ .raw = done, .order_time = 3, .ts = 3, .level = .warn, .event = "app.search.failed", .trace = 0xabcdef0000000001, .layer = "app", .outcome = .failed, .elapsed_ms = 67, .code = .storage },
+            .{ .raw = debug, .order_time = 2, .ts = 2, .level = .debug, .event = "ui.search.step", .layer = "ui" },
+            .{ .raw = begin, .order_time = 1, .ts = 1, .level = .info, .event = "app.search.started", .trace = 0xabcdef0000000001, .layer = "app" },
+        });
     }
 };
 
@@ -115,6 +120,8 @@ test "log viewer refresh reads disk without appending and preserves filters" {
     defer temp.cleanup();
     const filename = "autocode.panic.jsonl";
     try temp.dir.writeFile(t.io, .{ .sub_path = filename, .data = panic ++ "\n" ++ incomplete });
+    const history = "[1970-01-01T00:00:00.005Z ERR] TraceId:1234567800000002|app.search.timeout|outcome=timeout|elapsed_ms=125|code=E0002";
+    try temp.dir.writeFile(t.io, .{ .sub_path = "autocode.1970-01-01.trace.log", .data = history ++ "\n" ++ done ++ "\n" });
     var fixture: Fixture = .{};
     defer fixture.page.deinit();
     fixture.page.showLogs();
@@ -126,6 +133,9 @@ test "log viewer refresh reads disk without appending and preserves filters" {
     const view = ui.View.init(&fixture, Fixture.draw);
     tester.frame(view);
     try tester.expectText("app.panic.unhandled");
+    try tester.expectText("app.search.timeout");
+    try tester.expectText("Timed out 125 ms · E0002");
+    try t.expectEqual(@as(usize, 5), fixture.page.logs.snapshot.?.rows.items.len);
     try t.expect(!tester.has("app.trailing.record"));
     try tester.click("Issues only");
 
