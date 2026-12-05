@@ -27,8 +27,7 @@ const pipe_forms = [_][]const u8{
 };
 
 const unsupported_prims = [_][]const u8{
-    "revolve", "arc_tube", "tube",   "extrude2d", "loft", "thread", "helix", "sweep", "text3d",
-    "text",    "load",     "import",
+    "revolve", "arc_tube", "tube", "extrude2d", "sweep", "text3d", "text",
 };
 
 fn member(list: []const []const u8, name: []const u8) bool {
@@ -62,7 +61,8 @@ pub fn eval(ev: *Evaluator, name: []const u8, args: *Args, ln: usize) Error!Valu
         return .{ .num = try Evaluator.finite(plain, r) };
     };
 
-    if (member(&.{ "bezier", "nurbs", "bspline", "clearance", "section" }, name))
+    if (try query(ev, name, args, ctx)) |result| return result;
+    if (member(&.{ "bezier", "nurbs", "bspline" }, name))
         return ctx.fail(error.Unsupported, "not available yet in this build", .{});
 
     if (eq(u8, name, "checkpoint") or eq(u8, name, "rollback")) {
@@ -255,6 +255,93 @@ fn primitive(ev: *Evaluator, name: []const u8, args: *const Args, ctx: Ctx, op: 
         orient(&m, args.kwarg("axis") orelse args.posAt(4));
         return m;
     }
+    if (eq(u8, name, "thread") or eq(u8, name, "helix")) {
+        const r0 = try args.num(ctx, 0, &.{ "r_minor", "r_min", "r_in", "r" }, null);
+        const r1 = try args.num(ctx, 1, &.{ "r_major", "r_maj", "r_out" }, r0 * 1.15);
+        const pitch = try args.num(ctx, 2, &.{ "pitch", "p" }, r0 * 0.3);
+        const turns = try args.num(ctx, 3, &.{ "turns", "n" }, 4);
+        const n = value.toCount(try args.num(ctx, 4, &.{ "segs", "segments" }, 28));
+        try warnClamped(ev, "thread", "segs", n, 12, 96);
+        return forma_modeling.thread.make(gpa, r0, r1, pitch, turns, n, op) catch |e| return featureError(ctx, e);
+    }
+    if (eq(u8, name, "loft")) return loft(ev, args, ctx, op);
+    if (eq(u8, name, "load") or eq(u8, name, "import")) {
+        const arg = args.anyKw(&.{ "path", "file" }) orelse args.posAt(0) orelse
+            return ctx.fail(error.Argument, "missing asset path", .{});
+        const path = try ctx.str(arg);
+        const yup = if (args.kwarg("yup")) |v| try ctx.boolean(v) else null;
+        const loader = ev.loader orelse return ctx.fail(error.Unsupported, "this host does not supply mesh assets", .{});
+        return loader.load(loader.context, gpa, path, yup, op) catch |e| {
+            if (e == error.OutOfMemory) return error.OutOfMemory;
+            return ctx.fail(error.ImportFailed, "could not import '{s}': {s}", .{ path, @errorName(e) });
+        };
+    }
+    return null;
+}
+
+fn featureError(ctx: Ctx, e: anyerror) Error {
+    if (e == error.OutOfMemory) return error.OutOfMemory;
+    return ctx.fail(error.InvalidValue, "{s}", .{@errorName(e)});
+}
+
+fn loft(ev: *Evaluator, args: *const Args, ctx: Ctx, op: u32) Error!?Mesh {
+    const raw = args.anyKw(&.{ "sections", "profiles" }) orelse args.posAt(0) orelse
+        return ctx.fail(error.Argument, "missing sections", .{});
+    if (raw.* != .list) return ctx.fail(error.TypeMismatch, "expected a list of (z, [(x,y), ...])", .{});
+    if (raw.list.len > 256) return ctx.fail(error.LimitExceeded, "at most 256 loft sections", .{});
+    var scratch = std.heap.ArenaAllocator.init(ev.gpa);
+    defer scratch.deinit();
+    const mem = scratch.allocator();
+    const sections = try mem.alloc(forma_modeling.loft.Section, raw.list.len);
+    for (raw.list, sections) |*item, *section| {
+        if (item.* != .list or item.list.len != 2 or item.list[1] != .list)
+            return ctx.fail(error.TypeMismatch, "each section must be (z, [(x,y), ...])", .{});
+        const z = try ctx.num(&item.list[0]);
+        const profile = item.list[1].list;
+        if (profile.len > 1024) return ctx.fail(error.LimitExceeded, "at most 1024 points per profile", .{});
+        const points = try mem.alloc([2]f64, profile.len);
+        for (profile, points) |*p, *xy| {
+            if (p.* != .list or p.list.len != 2) return ctx.fail(error.TypeMismatch, "expected (x,y)", .{});
+            xy.* = .{ try ctx.num(&p.list[0]), try ctx.num(&p.list[1]) };
+        }
+        section.* = .{ .z = z, .points = points };
+    }
+    const n = value.toCount(try args.num(ctx, 1, &.{ "segs", "segments" }, 24));
+    try warnClamped(ev, "loft", "segs", n, 8, 128);
+    return forma_modeling.loft.make(ev.gpa, sections, n, op) catch |e| return featureError(ctx, e);
+}
+
+fn query(ev: *Evaluator, name: []const u8, args: *const Args, ctx: Ctx) Error!?Value {
+    const gpa = ev.gpa;
+    const spatial = forma_mesh.spatial;
+    const fixed = forma_mesh.decimal.fixed;
+    if (std.mem.eql(u8, name, "section")) {
+        const part = try ctx.mesh(args.posAt(0) orelse args.kwarg("part") orelse
+            return ctx.fail(error.Argument, "missing part", .{}));
+        const z = try args.num(ctx, 1, &.{"z"}, 0);
+        const r = spatial.section(gpa, part, z) catch |e| return featureError(ctx, e);
+        const msg = try std.fmt.allocPrint(gpa, "section(part, z={f}): loops={d} area={f} perim={f} xy=[{f},{f}]..[{f},{f}] size=[{f},{f}]", .{
+            fixed(z, 3),                   r.loops,                       fixed(r.area, 4),   fixed(r.perimeter, 4),
+            fixed(r.min[0], 3),            fixed(r.min[1], 3),            fixed(r.max[0], 3), fixed(r.max[1], 3),
+            fixed(r.max[0] - r.min[0], 3), fixed(r.max[1] - r.min[1], 3),
+        });
+        defer gpa.free(msg);
+        try ev.scene.addNote(gpa, msg);
+        return .{ .num = r.area };
+    }
+    if (std.mem.eql(u8, name, "clearance")) {
+        const a = try ctx.mesh(args.posAt(0) orelse args.kwarg("a") orelse
+            return ctx.fail(error.Argument, "missing part a", .{}));
+        const b = try ctx.mesh(args.posAt(1) orelse args.kwarg("b") orelse
+            return ctx.fail(error.Argument, "missing part b", .{}));
+        const r = spatial.clearance(gpa, a, b) catch |e| return featureError(ctx, e);
+        const msg = try std.fmt.allocPrint(gpa, "clearance(a, b): {s} min_dist={f}", .{
+            if (r.collision) "INTERSECTING" else "CLEAR", fixed(r.distance, 4),
+        });
+        defer gpa.free(msg);
+        try ev.scene.addNote(gpa, msg);
+        return .{ .num = r.distance };
+    }
     return null;
 }
 
@@ -280,7 +367,7 @@ fn place(ev: *Evaluator, mesh: *Mesh, name: []const u8, args: *const Args, ctx: 
         if (pts.len == 1) {
             mesh.translate(pts[0]);
         } else if (pts.len > 1) {
-            try batch(gpa, mesh, pts, ctx);
+            try batch(gpa, mesh, pts, ctx, ev.scene.nextOp());
         }
     };
     if (args.kwarg("z0")) |z| {
@@ -291,21 +378,28 @@ fn place(ev: *Evaluator, mesh: *Mesh, name: []const u8, args: *const Args, ctx: 
 }
 
 /// 在每个点放一份副本。副本互不相交时直接合并；相交时需要布尔并集。
-fn batch(gpa: std.mem.Allocator, mesh: *Mesh, pts: []const Vec3, ctx: Ctx) Error!void {
+fn batch(gpa: std.mem.Allocator, mesh: *Mesh, pts: []const Vec3, ctx: Ctx, op_id: u32) Error!void {
     var combined: Mesh = .empty;
     errdefer combined.deinit(gpa);
+    var inst = try mesh.clone(gpa);
+    defer inst.deinit(gpa);
     for (pts) |p| {
-        var inst = try mesh.clone(gpa);
-        defer inst.deinit(gpa);
+        if (!p.isFinite()) return ctx.fail(error.InvalidValue, "invalid placement", .{});
+        @memcpy(inst.verts.items, mesh.verts.items);
         inst.translate(p);
-        if (combined.faces.items.len > 0 and combined.aabb().overlaps(inst.aabb(), 1e-5))
-            return ctx.fail(
-                error.Unsupported,
-                "overlapping at=[...] instances need a boolean union, " ++
-                    "not available yet in this build",
-                .{},
-            );
-        try combined.appendMesh(gpa, &inst);
+        if (combined.faces.items.len > 0 and combined.aabb().overlaps(inst.aabb(), 0)) {
+            const next = forma_modeling.boolean.apply(gpa, &combined, &inst, .add, op_id) catch |err|
+                {
+                    if (err == error.OutOfMemory) return err;
+                    return ctx.fail(err, "{s}", .{@errorName(err)});
+                };
+            combined.deinit(gpa);
+            combined = next;
+        } else {
+            if (inst.faces.items.len > 200_000 - @min(combined.faces.items.len, 200_000))
+                return ctx.fail(error.LimitExceeded, "combined placement exceeds face limit", .{});
+            try combined.appendMesh(gpa, &inst);
+        }
     }
     mesh.deinit(gpa);
     mesh.* = combined;

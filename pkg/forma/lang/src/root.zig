@@ -12,31 +12,32 @@ const Scene = forma_scene.Scene;
 const Diagnostic = forma_scene.Diagnostic;
 
 pub const Error = value.Error;
+pub const Loader = value.Loader;
 
 /// 在 `scene` 上执行 `src`。出错时场景回到执行前，说明写入 `diag`。
 /// 成功时提交；失败不改变零件、检查点、撤销历史或上一次的观测消息。
 pub fn run(gpa: Allocator, scene: *Scene, src: []const u8, diag: *Diagnostic) Error!void {
-    var staged = try stage(gpa, scene, src, diag);
+    var staged = try stage(gpa, scene, src, diag, null);
     std.mem.swap(Scene, scene, &staged);
     staged.deinit(gpa);
 }
 
-fn stage(gpa: Allocator, scene: *const Scene, src: []const u8, diag: *Diagnostic) Error!Scene {
+fn stage(gpa: Allocator, scene: *const Scene, src: []const u8, diag: *Diagnostic, loader: ?Loader) Error!Scene {
     var staged = try scene.forkForScript(gpa);
     errdefer staged.deinit(gpa);
     try staged.pushUndo(gpa);
-    try exec(gpa, &staged, src, diag);
+    try exec(gpa, &staged, src, diag, loader);
     return staged;
 }
 
-fn exec(gpa: Allocator, scene: *Scene, src: []const u8, diag: *Diagnostic) Error!void {
+fn exec(gpa: Allocator, scene: *Scene, src: []const u8, diag: *Diagnostic, loader: ?Loader) Error!void {
     if (!std.unicode.utf8ValidateSlice(src)) {
         try diag.set(gpa, "script is not valid UTF-8", .{});
         return error.Syntax;
     }
     const toks = try lexer.tokenize(gpa, src, diag);
     defer gpa.free(toks);
-    var ev: Evaluator = .{ .gpa = gpa, .scene = scene, .diag = diag, .toks = toks };
+    var ev: Evaluator = .{ .gpa = gpa, .scene = scene, .diag = diag, .toks = toks, .loader = loader };
     defer ev.deinit();
     try ev.run();
 }
@@ -49,9 +50,20 @@ pub fn eval(
     src: []const u8,
     diag: *Diagnostic,
 ) Error!Scene.Observation {
+    return evalWithLoader(gpa, scene, src, diag, null);
+}
+
+/// Same transaction semantics as eval; external assets are explicitly supplied by the host.
+pub fn evalWithLoader(
+    gpa: Allocator,
+    scene: *Scene,
+    src: []const u8,
+    diag: *Diagnostic,
+    loader: ?Loader,
+) Error!Scene.Observation {
     const prev = try Scene.stats(gpa, scene);
     defer Scene.freeStats(gpa, prev);
-    var staged = try stage(gpa, scene, src, diag);
+    var staged = try stage(gpa, scene, src, diag, loader);
     defer staged.deinit(gpa);
     const observation = try Scene.observe(gpa, &staged, 0, prev);
     std.mem.swap(Scene, scene, &staged);
@@ -61,4 +73,5 @@ pub fn eval(
 test {
     std.testing.refAllDecls(@This());
     _ = @import("lang_test.zig");
+    _ = @import("solid_ops_test.zig");
 }

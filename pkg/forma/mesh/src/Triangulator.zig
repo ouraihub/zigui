@@ -47,7 +47,13 @@ pub fn run(
     if (n == 4) {
         const d02 = verts[fv[0]].sub(verts[fv[2]]).lenSq();
         const d13 = verts[fv[1]].sub(verts[fv[3]]).lenSq();
-        if (d02 <= d13) {
+        // A stitched edge can give a quad three collinear corners. Its shorter
+        // diagonal may isolate a zero-area triangle despite roundoff in the vertices.
+        const a, const b, const c, const d = .{ verts[fv[0]], verts[fv[1]], verts[fv[2]], verts[fv[3]] };
+        const area02 = @min(b.sub(a).cross(c.sub(a)).len(), c.sub(a).cross(d.sub(a)).len());
+        const area13 = @min(c.sub(b).cross(d.sub(b)).len(), d.sub(b).cross(a.sub(b)).len());
+        const area_tol = @max(d02, d13) * 1e-12;
+        if (if (@min(area02, area13) <= area_tol and area02 != area13) area02 > area13 else d02 <= d13) {
             self.tris.appendAssumeCapacity(.{ fv[0], fv[1], fv[2] });
             self.tris.appendAssumeCapacity(.{ fv[0], fv[2], fv[3] });
         } else {
@@ -186,6 +192,20 @@ test "quad is split along its shorter diagonal" {
     defer tri.deinit(gpa);
     const out = try tri.run(gpa, &m, fi);
     try testing.expectEqualSlices(Tri, &.{ .{ 1, 2, 3 }, .{ 1, 3, 0 } }, out);
+}
+
+test "quad avoids a shorter diagonal that isolates collinear corners" {
+    const gpa = testing.allocator;
+    var m: Mesh = .empty;
+    defer m.deinit(gpa);
+    const pts = [_][2]f64{ .{ 0, 0 }, .{ 2, 0 }, .{ 1, 2 }, .{ 0.5, 1 + 1e-16 } };
+    for (pts) |p| _ = try m.addVert(gpa, .init(p[0], p[1], 0));
+    const fi = try m.addFace(gpa, &.{ 0, 1, 2, 3 }, 0, null);
+    var tri: Triangulator = .empty;
+    defer tri.deinit(gpa);
+    const out = try tri.run(gpa, &m, fi);
+    try testing.expectEqual(@as(usize, 2), out.len);
+    for (out) |t| try testing.expect(triArea2d(m.verts.items, t) > 0.1);
 }
 
 test "box volume is positive and flips sign with winding" {

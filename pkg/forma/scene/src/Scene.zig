@@ -185,13 +185,9 @@ fn checkStrict(
         });
         return error.InvariantViolation;
     }
-    if (inv.components > 1 and
-        try forma_mesh.components.shellOverlap(gpa, mesh) == .boxes_overlap)
-    {
-        const fmt = "part '{s}': {d} shells have intersecting bounding boxes; " ++
-            "the exact shell overlap test is not available yet in this build";
-        try diag.set(gpa, fmt, .{ name, inv.components });
-        return error.Unsupported;
+    if (inv.components > 1 and try forma_mesh.components.shellOverlap(gpa, mesh) == .overlap) {
+        try diag.set(gpa, pre ++ "overlapping shells; use a union or separate the parts" ++ post, .{name});
+        return error.InvariantViolation;
     }
 }
 

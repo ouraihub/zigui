@@ -9,6 +9,9 @@ pub const Material = @import("Material.zig");
 pub const Triangulator = @import("Triangulator.zig");
 pub const Invariants = @import("Invariants.zig");
 pub const components = @import("components.zig");
+/// Triangle intersection checks for mesh consumers.
+pub const intersections = @import("intersections.zig");
+pub const spatial = @import("spatial.zig");
 pub const decimal = @import("decimal.zig");
 
 test {

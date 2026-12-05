@@ -141,12 +141,11 @@ fn writeParts(
                 inv.non_manifold_edges, inv.boundary_edges,       decimal.sci(inv.volume, 3),
             });
         }
-        if (inv.components > 1 and
-            try forma_mesh.components.shellOverlap(gpa, &p.mesh) == .boxes_overlap)
+        if (inv.watertight and inv.components > 1 and
+            try forma_mesh.components.shellOverlap(gpa, &p.mesh) == .overlap)
         {
             ok = false;
-            try warns.add(gpa, "part '{s}' has {d} shells with intersecting bounding boxes " ++
-                "(exact overlap test not available yet)", .{ p.name, inv.components });
+            try warns.add(gpa, "part '{s}' has overlapping shells", .{p.name});
         }
         if (inv.degenerate_faces > 0) {
             try warns.add(gpa, "part '{s}' has {d} micro-sliver faces", .{
