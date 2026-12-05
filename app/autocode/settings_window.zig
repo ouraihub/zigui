@@ -427,26 +427,32 @@ pub fn saveGeneral(self: *Workbench, edit: settings.General.Change) void {
     };
     const page = &self.shell.preferences;
     defer wakeSettings(self);
-    const next = settings.Config.saveGeneral(self.allocator, self.io, dir, edit) catch {
-        if (logging) {
-            page.logs.notice = .save_failed;
-        } else {
-            page.general_save_failed = true;
-            self.log.warn("app.general.save_failed", .{ .code = base.Code.storage });
-        }
-        return;
-    };
-    if (logging) {
-        // A diagnostic preference must not restart language servers or rescan the project.
-        var saved = next;
-        defer saved.deinit();
-        self.config.general.log_level = saved.general.log_level;
-        self.config.general.log_visible = saved.general.log_visible;
-        projectGeneral(self);
-        page.logs.notice = .none;
-    } else {
-        self.replaceConfig(next);
-        page.general_save_failed = false;
+    switch (edit) {
+        .log_level, .log_visible => {
+            const change: settings.Config.LogEdit = switch (edit) {
+                .log_level => |value| .{ .log_level = value },
+                .log_visible => |value| .{ .log_visible = value },
+                else => unreachable,
+            };
+            const saved = settings.Config.saveLogPreferences(self.allocator, self.io, dir, change) catch {
+                page.logs.notice = .save_failed;
+                self.log.warn("app.logging.preferences_save_failed", .{ .code = base.Code.storage });
+                return;
+            };
+            self.config.general.log_level = saved.level;
+            self.config.general.log_visible = saved.visible;
+            projectGeneral(self);
+            page.logs.notice = .none;
+        },
+        else => {
+            const next = settings.Config.saveGeneral(self.allocator, self.io, dir, edit) catch {
+                page.general_save_failed = true;
+                self.log.warn("app.general.save_failed", .{ .code = base.Code.storage });
+                return;
+            };
+            self.replaceConfig(next);
+            page.general_save_failed = false;
+        },
     }
 }
 

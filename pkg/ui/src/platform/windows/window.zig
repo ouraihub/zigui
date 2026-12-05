@@ -72,6 +72,7 @@ pub const Window = struct {
     pub const StartupPhase = enum { window_setup, create_hwnd, bind_hwnd, place_window, gpu_init, first_gdi_frame, start_ticker, show_window, window_created_log };
     pub const StartupEvent = union(enum) {
         phase: StartupPhase,
+        gpu: d3d.InitObserver.Event,
         init_done,
         frame,
         view_begin,
@@ -192,7 +193,7 @@ pub const Window = struct {
         placement_mod.apply(hwnd, style, opts.frameless, opts.size, placement);
         self.startupEvent(.{ .phase = .gpu_init });
         if (self.gpu_driver != null) {
-            const opened = rendering.openGpu(self);
+            const opened = rendering.openGpu(self, if (self.startup_initializing) .{ .ptr = self, .notify = gpuInitEvent } else null);
             self.waiting_for_renderer = false;
             if (!opened) {
                 // GDI needs a pixmap before painting; build it once at the final size.
@@ -222,6 +223,11 @@ pub const Window = struct {
 
     fn startupEvent(self: *Window, event: StartupEvent) void {
         if (self.startup_observer) |observer| observer.notify(observer.ptr, event);
+    }
+
+    fn gpuInitEvent(ptr: *anyopaque, event: d3d.InitObserver.Event) void {
+        const self: *Window = @ptrCast(@alignCast(ptr));
+        self.startupEvent(.{ .gpu = event });
     }
 
     fn buildView(self: *Window) void {

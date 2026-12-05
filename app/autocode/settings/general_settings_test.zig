@@ -69,11 +69,15 @@ test "log preferences persist independently without overriding other JSONC setti
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.writeFile(t.io, .{ .sub_path = "settings.json", .data = "{\"logs\":{\"level\": /* keep */ \"info\"},\"auto_update\":false}" });
-    var saved = try Config.saveGeneral(t.allocator, t.io, tmp.dir, .{ .log_level = .debug });
-    defer saved.deinit();
-    try t.expect(!saved.general.log_visible);
-    var visible = try Config.saveGeneral(t.allocator, t.io, tmp.dir, .{ .log_visible = true });
-    defer visible.deinit();
+    const saved = try Config.saveLogPreferences(t.allocator, t.io, tmp.dir, .{ .log_level = .debug });
+    try t.expect(!saved.visible);
+    try tmp.dir.createDirPath(t.io, "extensions");
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "extensions/index.json", .data = "invalid inventory" });
+    // A broken inventory must not prevent opening the page used to diagnose it.
+    const visible = try Config.saveLogPreferences(t.allocator, t.io, tmp.dir, .{ .log_visible = true });
+    try t.expect(visible.visible);
+    try t.expectEqual(.debug, visible.level);
+    try tmp.dir.deleteFile(t.io, "extensions/index.json");
     var reloaded = try Config.load(t.allocator, t.io, tmp.dir);
     defer reloaded.deinit();
     try t.expectEqual(.debug, reloaded.general.log_level);

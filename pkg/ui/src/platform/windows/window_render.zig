@@ -8,13 +8,13 @@ const raster = @import("../../raster.zig");
 const Allocator = @import("std").mem.Allocator;
 
 /// Starts the window's swapchain when GPU rendering is requested and available.
-pub fn openGpu(self: *Window) bool {
+pub fn openGpu(self: *Window, observer: ?d3d.InitObserver) bool {
     const driver = self.gpu_driver orelse return false;
     var rc: w.RECT = undefined;
     if (w.GetClientRect(self.hwnd, &rc) == 0) return false;
     const pw: u32 = @intCast(@max(0, rc.right - rc.left));
     const ph: u32 = @intCast(@max(0, rc.bottom - rc.top));
-    self.gpu = d3d.Renderer.initForWindow(driver, self.hwnd, pw, ph) catch |err| {
+    self.gpu = d3d.Renderer.initForWindow(driver, self.hwnd, pw, ph, observer) catch |err| {
         self.log.warn("ui.window.gpu_unavailable", .{
             .code = base.Code.unavailable,
             .device_lost = err == error.DeviceLost,
@@ -47,7 +47,7 @@ fn renderGpu(self: *Window) bool {
             dropGpu(self);
             if (err == error.DeviceLost and !retried) {
                 retried = true;
-                if (openGpu(self)) continue;
+                if (openGpu(self, null)) continue;
             }
             self.log.warn("ui.window.gpu_fallback", .{
                 .code = base.Code.unavailable,

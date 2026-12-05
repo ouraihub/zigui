@@ -4,6 +4,8 @@ const console = @import("platform/windows/trace_console.zig");
 const Writer = std.Io.Writer;
 const Window = @import("zigui_ui").platform.Window;
 const phases = std.enums.values(Window.StartupPhase);
+const GpuPhase = @import("zigui_ui").platform.d3d11.InitObserver.Phase;
+const gpu_phases = std.enums.values(GpuPhase);
 
 const WindowPhase = struct {
     wall_ns: i128 = 0,
@@ -40,6 +42,8 @@ pub const Timing = struct {
     window_phase: ?Window.StartupPhase = null,
     phase_started: i128 = 0,
     window_phases: [phases.len]WindowPhase = @splat(.{}),
+    gpu_started: i128 = 0,
+    gpu_ns: [gpu_phases.len]i128 = @splat(0),
     view_started: i128 = 0,
     cpu_started: i128 = 0,
     shown_us: ?u64 = null,
@@ -76,6 +80,10 @@ pub const Timing = struct {
                 if (self.window_phase) |phase| self.window_phases[@backingInt(phase)].wall_ns = now - self.phase_started;
                 self.window_phase = if (event == .phase) event.phase else null;
                 self.phase_started = now;
+            },
+            .gpu => |sample| switch (sample.edge) {
+                .begin => self.gpu_started = now,
+                .end => self.gpu_ns[@backingInt(sample.phase)] += now - self.gpu_started,
             },
             .frame => self.window_phases[@backingInt(self.window_phase.?)].frames += 1,
             .view_begin => self.view_started = now,
@@ -114,6 +122,9 @@ pub const Timing = struct {
                 sample.frames, micros(sample.view_ns), micros(sample.cpu_ns),
             });
         }
+        inline for (gpu_phases) |phase| {
+            try w.print(" " ++ @tagName(phase) ++ "={d}", .{micros(self.gpu_ns[@backingInt(phase)])});
+        }
         try w.writeByte('\n');
     }
 };
@@ -137,6 +148,10 @@ test "startup timing distinguishes native visibility, frame submission, and loop
     timing.recordWindowEvent(.cpu_begin, 3000);
     timing.recordWindowEvent(.cpu_end, 6000);
     timing.recordWindowEvent(.{ .phase = .gpu_init }, 7000);
+    timing.recordWindowEvent(.{ .gpu = .{ .phase = .gpu_shader_compile, .edge = .begin } }, 8000);
+    timing.recordWindowEvent(.{ .gpu = .{ .phase = .gpu_shader_compile, .edge = .end } }, 10000);
+    timing.recordWindowEvent(.{ .gpu = .{ .phase = .gpu_shader_compile, .edge = .begin } }, 13000);
+    timing.recordWindowEvent(.{ .gpu = .{ .phase = .gpu_shader_compile, .edge = .end } }, 16000);
     timing.recordWindowEvent(.init_done, 19000);
     var buf: [2048]u8 = undefined;
     var w: Writer = .fixed(&buf);
@@ -144,6 +159,7 @@ test "startup timing distinguishes native visibility, frame submission, and loop
     try t.expect(std.mem.startsWith(u8, w.buffered(), "autocode.startup.timing unit=us shown=30 presented=40 ready=50 gpu_init=12 renderer=warp "));
     try t.expect(std.mem.indexOf(u8, w.buffered(), " window_init=20 ") != null);
     try t.expect(std.mem.indexOf(u8, w.buffered(), " place_window=7 place_window_frames=1 place_window_view_us=2 place_window_cpu_us=3 ") != null);
+    try t.expect(std.mem.indexOf(u8, w.buffered(), " gpu_shader_compile=5 ") != null);
 }
 
 test "startup timing is opt-in even when the environment contains an empty value" {

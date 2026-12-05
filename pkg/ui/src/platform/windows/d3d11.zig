@@ -12,6 +12,7 @@ const Com = api.Com;
 
 /// `.auto` prefers hardware, then retries device creation with software WARP.
 pub const Driver = enum { auto, hardware, warp };
+pub const InitObserver = api.InitObserver;
 
 /// `DeviceLost` means discard the renderer and recreate it. `D3DUnavailable` means no requested
 /// feature-level 11 device could be opened. Shader and other D3D errors allow CPU fallback.
@@ -36,27 +37,32 @@ pub const Renderer = struct {
 
     /// Opens a device and compiles the built-in HLSL. No HWND or allocator is required.
     pub fn init(driver: Driver) Error!Renderer {
+        return initRenderer(driver, null);
+    }
+
+    fn initRenderer(driver: Driver, observer: ?InitObserver) Error!Renderer {
         var device = try api.Device.init(switch (driver) {
             .auto => null,
             .hardware => .hardware,
             .warp => .warp,
-        });
+        }, observer);
         errdefer device.deinit();
-        var compiler = try api.Compiler.init();
-        defer compiler.deinit();
+        var compiler = try InitObserver.measure(observer, .gpu_compiler_load, api.Compiler.init, .{});
+        defer InitObserver.measure(observer, .gpu_compiler_unload, api.Compiler.deinit, .{&compiler});
         const source = @embedFile("d3d11.hlsl");
         const dev = device.object;
-        const vs = try compiler.shader(dev, source, "vertex", "vs_5_0", true);
+        const vs = try compiler.shader(dev, source, "vertex", "vs_5_0", true, observer);
         errdefer api.release(vs);
-        const ps = try compiler.shader(dev, source, "pixel", "ps_5_0", false);
+        const ps = try compiler.shader(dev, source, "pixel", "ps_5_0", false, observer);
         errdefer api.release(ps);
-        const blend = try api.premulBlend(dev);
+        const blend = try InitObserver.measure(observer, .gpu_pipeline_state, api.premulBlend, .{dev});
         errdefer api.release(blend);
-        const ps_subpixel = try compiler.shader(dev, source, "pixelSubpixel", "ps_5_0", false);
+        const ps_subpixel = try compiler.shader(dev, source, "pixelSubpixel", "ps_5_0", false, observer);
         errdefer api.release(ps_subpixel);
-        const blend_subpixel = try api.subpixelBlend(dev);
+        const blend_subpixel = try InitObserver.measure(observer, .gpu_pipeline_state, api.subpixelBlend, .{dev});
         errdefer api.release(blend_subpixel);
-        const frame = try api.buffer(dev, &.{ .bytes = 16, .bind = 0x4 }); // CONSTANT_BUFFER
+        const frame_desc: api.BufferDesc = .{ .bytes = 16, .bind = 0x4 }; // CONSTANT_BUFFER
+        const frame = try InitObserver.measure(observer, .gpu_pipeline_state, api.buffer, .{ dev, &frame_desc });
         return .{
             .device = device,
             .vs = vs,
@@ -70,13 +76,13 @@ pub const Renderer = struct {
 
     /// As `init`, plus a vsynced flip-discard swapchain. The HWND must outlive this renderer.
     /// Sizes are physical client pixels; a minimized window may pass zero here or to `present`.
-    pub fn initForWindow(driver: Driver, hwnd: HWND, width: u32, height: u32) Error!Renderer {
+    pub fn initForWindow(driver: Driver, hwnd: HWND, width: u32, height: u32, observer: ?InitObserver) Error!Renderer {
         const w = @max(1, width);
         const h = @max(1, height);
         try validateSize(w, h);
-        var self = try init(driver);
+        var self = try initRenderer(driver, observer);
         errdefer self.deinit();
-        self.swap = try SwapChain.init(self.device.object, hwnd, w, h);
+        self.swap = try InitObserver.measure(observer, .gpu_swapchain, SwapChain.init, .{ self.device.object, hwnd, w, h });
         return self;
     }
 

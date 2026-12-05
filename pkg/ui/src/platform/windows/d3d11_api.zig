@@ -15,6 +15,30 @@ pub const Error = error{
     DeviceLost,
 };
 
+/// Optional UI-thread timings for a single startup attempt. Repeated phases are additive.
+pub const InitObserver = struct {
+    pub const Phase = enum {
+        gpu_runtime_load,
+        gpu_device_create,
+        gpu_compiler_load,
+        gpu_shader_compile,
+        gpu_shader_create,
+        gpu_pipeline_state,
+        gpu_compiler_unload,
+        gpu_swapchain,
+    };
+    pub const Event = struct { phase: Phase, edge: enum { begin, end } };
+
+    ptr: *anyopaque,
+    notify: *const fn (*anyopaque, Event) void,
+
+    pub inline fn measure(observer: ?InitObserver, phase: Phase, comptime func: anytype, args: anytype) @typeInfo(@TypeOf(func)).@"fn".return_type.? {
+        if (observer) |o| o.notify(o.ptr, .{ .phase = phase, .edge = .begin });
+        defer if (observer) |o| o.notify(o.ptr, .{ .phase = phase, .edge = .end });
+        return @call(.auto, func, args);
+    }
+};
+
 pub fn check(hr: HResult) Error!void {
     if (hr >= 0) return;
     return switch (@as(u32, @bitCast(hr))) {
@@ -73,13 +97,14 @@ pub const Device = struct {
     driver: Driver,
 
     /// Null tries hardware and then WARP; both require feature level 11.0 or higher.
-    pub fn init(driver: ?Driver) Error!Device {
-        const dll = loadSystem("d3d11.dll") orelse return error.D3DUnavailable;
+    pub fn init(driver: ?Driver, observer: ?InitObserver) Error!Device {
+        const dll = InitObserver.measure(observer, .gpu_runtime_load, loadSystem, .{"d3d11.dll"}) orelse return error.D3DUnavailable;
         errdefer _ = FreeLibrary(dll);
         const proc = GetProcAddress(dll, "D3D11CreateDevice") orelse return error.D3DUnavailable;
         const create: CreateDevice = @ptrCast(@alignCast(proc));
-        if (driver) |kind| return createOn(dll, create, kind);
-        return createOn(dll, create, .hardware) catch createOn(dll, create, .warp);
+        if (driver) |kind| return InitObserver.measure(observer, .gpu_device_create, createOn, .{ dll, create, kind });
+        return InitObserver.measure(observer, .gpu_device_create, createOn, .{ dll, create, Driver.hardware }) catch
+            InitObserver.measure(observer, .gpu_device_create, createOn, .{ dll, create, Driver.warp });
     }
 
     fn createOn(dll: Module, create: CreateDevice, driver: Driver) Error!Device {
@@ -167,32 +192,32 @@ pub const Compiler = struct {
         entry: [*:0]const u8,
         profile: [*:0]const u8,
         comptime vertex: bool,
+        observer: ?InitObserver,
     ) Error!*Com {
         const ieee_strictness = 0x2000;
         var code: ?*Com = null;
         defer release(code);
         var messages: ?*Com = null;
         defer release(messages);
-        const hr = self.compile(
-            source.ptr,
-            source.len,
-            "d3d11.hlsl",
-            null,
-            null,
-            entry,
-            profile,
-            ieee_strictness,
-            0,
-            &code,
-            &messages,
-        );
+        const hr = InitObserver.measure(observer, .gpu_shader_compile, callCompile, .{
+            self.compile, source, entry, profile, ieee_strictness, &code, &messages,
+        });
         if (hr < 0) return error.ShaderCompileFailed;
         const blob = code orelse return error.ShaderCompileFailed;
         const bytes = blob.slot(3, *const fn (*Com) callconv(.winapi) [*]const u8)(blob);
         const len = blob.slot(4, *const fn (*Com) callconv(.winapi) usize)(blob);
         const F = *const fn (*Com, [*]const u8, usize, ?*Com, *?*Com) callconv(.winapi) HResult;
         var out: ?*Com = null;
-        return created(dev.slot(if (vertex) 12 else 15, F)(dev, bytes, len, null, &out), &out);
+        const create = dev.slot(if (vertex) 12 else 15, F);
+        return created(InitObserver.measure(observer, .gpu_shader_create, callCreateShader, .{ create, dev, bytes, len, &out }), &out);
+    }
+
+    fn callCompile(compile: Compile, source: []const u8, entry: [*:0]const u8, profile: [*:0]const u8, flags: u32, code: *?*Com, messages: *?*Com) HResult {
+        return compile(source.ptr, source.len, "d3d11.hlsl", null, null, entry, profile, flags, 0, code, messages);
+    }
+
+    fn callCreateShader(create: *const fn (*Com, [*]const u8, usize, ?*Com, *?*Com) callconv(.winapi) HResult, dev: *Com, bytes: [*]const u8, len: usize, out: *?*Com) HResult {
+        return create(dev, bytes, len, null, out);
     }
 };
 

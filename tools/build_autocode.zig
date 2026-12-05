@@ -180,7 +180,7 @@ pub fn addWorkbench(
     b.step("test-autocode-shell", "Test the shell without backend implementations").dependOn(&shell_tests.step);
     const logging_tests = b.step("test-autocode-logging", "Test Autocode logging preferences, traces, and viewer");
     logging_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shell, .filters = &.{"log viewer"} })).step);
-    logging_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = settings, .filters = &.{"log level persists"} })).step);
+    logging_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = settings, .filters = &.{"log preferences persist"} })).step);
     logging_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = project, .filters = &.{"workspace worker"} })).step);
     b.step("test-autocode-manage-menu", "Check the activity rail menu and its targets").dependOn(&b.addRunArtifact(b.addTest(.{
         .root_module = shell,

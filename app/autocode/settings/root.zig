@@ -154,6 +154,25 @@ pub const Config = struct {
         return saveSelection(gpa, io, dir, .{ .general = change }, null);
     }
 
+    pub const LogEdit = union(enum) { log_level: General.LogLevel, log_visible: bool };
+
+    /// Persist user-scoped logging without rebuilding the active extension/config snapshot.
+    pub fn saveLogPreferences(gpa: Allocator, io: Io, dir: Io.Dir, edit: LogEdit) SaveError!struct { level: General.LogLevel, visible: bool } {
+        var scratch: std.heap.ArenaAllocator = .init(gpa);
+        defer scratch.deinit();
+        const arena = scratch.allocator();
+        const before = try readOptional(arena, io, dir, settings_file);
+        const change: General.Change = switch (edit) {
+            inline else => |value, tag| @unionInit(General.Change, @tagName(tag), value),
+        };
+        const patch = try theme_save.patchGeneral(arena, before orelse "{}\n", change);
+        const root = try json.parse(arena, gpa, patch);
+        var general: General = .{};
+        try general_settings.apply(&general, arena, root);
+        try writeSettings(arena, io, dir, before, patch);
+        return .{ .level = general.log_level, .visible = general.log_visible };
+    }
+
     pub fn saveBaseKeymap(gpa: Allocator, io: Io, dir: Io.Dir, preset: BaseKeymap, profile: ?[]const u8) SaveError!Config {
         return saveSelection(gpa, io, dir, .{ .base_keymap = preset }, profile);
     }
@@ -224,20 +243,24 @@ pub const Config = struct {
             .appearance => |edit| try next.validateAppearanceSelection(edit),
             .terminal, .general, .base_keymap, .editor => {},
         }
-        if (before) |bytes| if (std.mem.eql(u8, bytes, patch)) return next;
+        try writeSettings(arena, io, dir, before, patch);
+        return next;
+    }
+
+    fn writeSettings(arena: Allocator, io: Io, dir: Io.Dir, before: ?[]const u8, patch: []const u8) SaveError!void {
+        if (before) |bytes| if (std.mem.eql(u8, bytes, patch)) return;
 
         var atomic = try dir.createFileAtomic(io, settings_file, .{ .replace = true });
         defer atomic.deinit(io);
         try atomic.file.writeStreamingAll(io, patch);
         try atomic.file.sync(io);
-        // Do not overwrite an edit made while building the snapshot or writing the temp file.
+        // Do not overwrite an edit made while preparing or writing the replacement.
         const current = try readOptional(arena, io, dir, settings_file);
         if (before) |bytes| {
             if (!std.mem.eql(u8, bytes, current orelse return error.SettingsChanged))
                 return error.SettingsChanged;
         } else if (current != null) return error.SettingsChanged;
         try atomic.replace(io);
-        return next;
     }
 
     /// Prepares a complete replacement before publishing the inventory. On failure neither
