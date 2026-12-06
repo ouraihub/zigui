@@ -14,6 +14,19 @@ const Com = api.Com;
 pub const Driver = enum { auto, hardware, warp };
 pub const InitObserver = api.InitObserver;
 
+const shader_dir = "d3d11_shaders/";
+const vertex_code = @embedFile(shader_dir ++ "vertex.dxbc");
+const pixel_code = @embedFile(shader_dir ++ "pixel.dxbc");
+const subpixel_code = @embedFile(shader_dir ++ "pixel_subpixel.dxbc");
+
+comptime {
+    @setEvalBranchQuota(2_000_000);
+    var hash: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(@embedFile("d3d11.hlsl"), &hash, .{});
+    if (!std.mem.eql(u8, &std.fmt.bytesToHex(hash, .lower), @embedFile(shader_dir ++ "source.sha256")))
+        @compileError("Stale D3D11 bytecode: run `zig build regen-d3d11-shaders` on Windows");
+}
+
 /// `DeviceLost` means discard the renderer and recreate it. `D3DUnavailable` means no requested
 /// feature-level 11 device could be opened. Shader and other D3D errors allow CPU fallback.
 /// `InvalidSize` covers malformed or oversized surfaces; `TooManyInstances` bounds buffer size.
@@ -35,7 +48,7 @@ pub const Renderer = struct {
     image_texture: ?ImageTexture = null,
     buffer: ?InstanceBuffer = null,
 
-    /// Opens a device and compiles the built-in HLSL. No HWND or allocator is required.
+    /// Opens a device and creates shaders from embedded bytecode; no HWND is required.
     pub fn init(driver: Driver) Error!Renderer {
         return initRenderer(driver, null);
     }
@@ -47,17 +60,14 @@ pub const Renderer = struct {
             .warp => .warp,
         }, observer);
         errdefer device.deinit();
-        var compiler = try InitObserver.measure(observer, .gpu_compiler_load, api.Compiler.init, .{});
-        defer InitObserver.measure(observer, .gpu_compiler_unload, api.Compiler.deinit, .{&compiler});
-        const source = @embedFile("d3d11.hlsl");
         const dev = device.object;
-        const vs = try compiler.shader(dev, source, "vertex", "vs_5_0", true, observer);
+        const vs = try InitObserver.measure(observer, .gpu_shader_create, api.createShader, .{ dev, vertex_code, true });
         errdefer api.release(vs);
-        const ps = try compiler.shader(dev, source, "pixel", "ps_5_0", false, observer);
+        const ps = try InitObserver.measure(observer, .gpu_shader_create, api.createShader, .{ dev, pixel_code, false });
         errdefer api.release(ps);
         const blend = try InitObserver.measure(observer, .gpu_pipeline_state, api.premulBlend, .{dev});
         errdefer api.release(blend);
-        const ps_subpixel = try compiler.shader(dev, source, "pixelSubpixel", "ps_5_0", false, observer);
+        const ps_subpixel = try InitObserver.measure(observer, .gpu_shader_create, api.createShader, .{ dev, subpixel_code, false });
         errdefer api.release(ps_subpixel);
         const blend_subpixel = try InitObserver.measure(observer, .gpu_pipeline_state, api.subpixelBlend, .{dev});
         errdefer api.release(blend_subpixel);

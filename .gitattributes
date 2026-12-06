@@ -1,6 +1,9 @@
 # Zig sources use LF regardless of core.autocrlf; zig fmt rejects CRLF.
 *.zig text eol=lf
 *.zon text eol=lf
+# The D3D11 bytecode tracks the exact HLSL source bytes.
+*.hlsl text eol=lf
+*.dxbc binary
 # cmd.exe misparses labels and goto in LF batch files.
 *.bat text eol=crlf
 # Bundled extensions are verified against checksums of their original bytes.

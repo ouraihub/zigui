@@ -148,10 +148,10 @@ test "startup timing distinguishes native visibility, frame submission, and loop
     timing.recordWindowEvent(.cpu_begin, 3000);
     timing.recordWindowEvent(.cpu_end, 6000);
     timing.recordWindowEvent(.{ .phase = .gpu_init }, 7000);
-    timing.recordWindowEvent(.{ .gpu = .{ .phase = .gpu_shader_compile, .edge = .begin } }, 8000);
-    timing.recordWindowEvent(.{ .gpu = .{ .phase = .gpu_shader_compile, .edge = .end } }, 10000);
-    timing.recordWindowEvent(.{ .gpu = .{ .phase = .gpu_shader_compile, .edge = .begin } }, 13000);
-    timing.recordWindowEvent(.{ .gpu = .{ .phase = .gpu_shader_compile, .edge = .end } }, 16000);
+    timing.recordWindowEvent(.{ .gpu = .{ .phase = .gpu_shader_create, .edge = .begin } }, 8000);
+    timing.recordWindowEvent(.{ .gpu = .{ .phase = .gpu_shader_create, .edge = .end } }, 10000);
+    timing.recordWindowEvent(.{ .gpu = .{ .phase = .gpu_shader_create, .edge = .begin } }, 13000);
+    timing.recordWindowEvent(.{ .gpu = .{ .phase = .gpu_shader_create, .edge = .end } }, 16000);
     timing.recordWindowEvent(.init_done, 19000);
     var buf: [2048]u8 = undefined;
     var w: Writer = .fixed(&buf);
@@ -159,7 +159,7 @@ test "startup timing distinguishes native visibility, frame submission, and loop
     try t.expect(std.mem.startsWith(u8, w.buffered(), "autocode.startup.timing unit=us shown=30 presented=40 ready=50 gpu_init=12 renderer=warp "));
     try t.expect(std.mem.indexOf(u8, w.buffered(), " window_init=20 ") != null);
     try t.expect(std.mem.indexOf(u8, w.buffered(), " place_window=7 place_window_frames=1 place_window_view_us=2 place_window_cpu_us=3 ") != null);
-    try t.expect(std.mem.indexOf(u8, w.buffered(), " gpu_shader_compile=5 ") != null);
+    try t.expect(std.mem.indexOf(u8, w.buffered(), " gpu_shader_create=5 ") != null);
 }
 
 test "startup timing is opt-in even when the environment contains an empty value" {

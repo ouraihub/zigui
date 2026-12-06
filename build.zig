@@ -25,6 +25,24 @@ pub fn build(b: *std.Build) void {
             .{ .name = "zigui_svg", .module = svg },
         },
     });
+    const regen_shaders = b.step("regen-d3d11-shaders", "Regenerate embedded Shader Model 5.0 bytecode (Windows host)");
+    if (b.graph.host.result.os.tag == .windows) {
+        const compiler = b.addExecutable(.{ .name = "compile-d3d11-shaders", .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/compile_d3d11_shaders.zig"),
+            .target = b.graph.host,
+        }) });
+        const compile = b.addRunArtifact(compiler);
+        const source_dir = "pkg/ui/src/platform/windows/";
+        compile.addFileArg2(b.path(source_dir ++ "d3d11.hlsl"), .{});
+        const out = compile.addOutputDirectoryArg2("d3d11-shaders", .{});
+        const update = b.addUpdateSourceFiles();
+        inline for ([_][]const u8{ "vertex.dxbc", "pixel.dxbc", "pixel_subpixel.dxbc", "source.sha256" }) |name| {
+            update.addCopyFileToSource(out.path(b, name), source_dir ++ "d3d11_shaders/" ++ name);
+        }
+        regen_shaders.dependOn(&update.step);
+    } else {
+        regen_shaders.dependOn(&b.addFail("Regenerating DXBC requires a Windows build host").step);
+    }
     const model_services_view = b.addModule("zigui_model_services_view", .{
         .root_source_file = b.path("pkg/components/model_services_view/src/root.zig"),
         .target = target,

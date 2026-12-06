@@ -1,6 +1,5 @@
-//! Windows-only D3D11/FXC ABI. Layouts and vtable slots follow d3d11.h, d3dcommon.h and
-//! d3dcompiler.h from the installed Zig Windows headers. Native calls are synchronous on the
-//! owning UI thread; object results carry one COM reference unless explicitly borrowed.
+//! Windows-only D3D11 ABI. Layouts and vtable slots follow d3d11.h from Zig's Windows headers.
+//! Calls are synchronous on the owning UI thread; results carry one COM reference unless borrowed.
 const std = @import("std");
 
 pub const HResult = i32;
@@ -9,8 +8,6 @@ const Module = *opaque {};
 
 pub const Error = error{
     D3DUnavailable,
-    ShaderCompilerUnavailable,
-    ShaderCompileFailed,
     D3DCallFailed,
     DeviceLost,
 };
@@ -20,11 +17,8 @@ pub const InitObserver = struct {
     pub const Phase = enum {
         gpu_runtime_load,
         gpu_device_create,
-        gpu_compiler_load,
-        gpu_shader_compile,
         gpu_shader_create,
         gpu_pipeline_state,
-        gpu_compiler_unload,
         gpu_swapchain,
     };
     pub const Event = struct { phase: Phase, edge: enum { begin, end } };
@@ -153,73 +147,11 @@ pub const Device = struct {
     }
 };
 
-const Compile = *const fn (
-    [*]const u8,
-    usize,
-    [*:0]const u8,
-    ?*const anyopaque,
-    ?*anyopaque,
-    [*:0]const u8,
-    [*:0]const u8,
-    u32,
-    u32,
-    *?*Com,
-    *?*Com,
-) callconv(.winapi) HResult;
-
-/// Only shader creation needs the compiler DLL; no returned object belongs to FXC.
-pub const Compiler = struct {
-    module: Module,
-    compile: Compile,
-
-    pub fn init() Error!Compiler {
-        const dll = loadSystem("d3dcompiler_47.dll") orelse return error.ShaderCompilerUnavailable;
-        errdefer _ = FreeLibrary(dll);
-        const proc = GetProcAddress(dll, "D3DCompile") orelse
-            return error.ShaderCompilerUnavailable;
-        return .{ .module = dll, .compile = @ptrCast(@alignCast(proc)) };
-    }
-
-    pub fn deinit(self: *Compiler) void {
-        _ = FreeLibrary(self.module);
-        self.* = undefined;
-    }
-
-    pub fn shader(
-        self: *const Compiler,
-        dev: *Com,
-        source: []const u8,
-        entry: [*:0]const u8,
-        profile: [*:0]const u8,
-        comptime vertex: bool,
-        observer: ?InitObserver,
-    ) Error!*Com {
-        const ieee_strictness = 0x2000;
-        var code: ?*Com = null;
-        defer release(code);
-        var messages: ?*Com = null;
-        defer release(messages);
-        const hr = InitObserver.measure(observer, .gpu_shader_compile, callCompile, .{
-            self.compile, source, entry, profile, ieee_strictness, &code, &messages,
-        });
-        if (hr < 0) return error.ShaderCompileFailed;
-        const blob = code orelse return error.ShaderCompileFailed;
-        const bytes = blob.slot(3, *const fn (*Com) callconv(.winapi) [*]const u8)(blob);
-        const len = blob.slot(4, *const fn (*Com) callconv(.winapi) usize)(blob);
-        const F = *const fn (*Com, [*]const u8, usize, ?*Com, *?*Com) callconv(.winapi) HResult;
-        var out: ?*Com = null;
-        const create = dev.slot(if (vertex) 12 else 15, F);
-        return created(InitObserver.measure(observer, .gpu_shader_create, callCreateShader, .{ create, dev, bytes, len, &out }), &out);
-    }
-
-    fn callCompile(compile: Compile, source: []const u8, entry: [*:0]const u8, profile: [*:0]const u8, flags: u32, code: *?*Com, messages: *?*Com) HResult {
-        return compile(source.ptr, source.len, "d3d11.hlsl", null, null, entry, profile, flags, 0, code, messages);
-    }
-
-    fn callCreateShader(create: *const fn (*Com, [*]const u8, usize, ?*Com, *?*Com) callconv(.winapi) HResult, dev: *Com, bytes: [*]const u8, len: usize, out: *?*Com) HResult {
-        return create(dev, bytes, len, null, out);
-    }
-};
+pub fn createShader(dev: *Com, code: []const u8, comptime vertex: bool) Error!*Com {
+    const Create = *const fn (*Com, [*]const u8, usize, ?*Com, *?*Com) callconv(.winapi) HResult;
+    var out: ?*Com = null;
+    return created(dev.slot(if (vertex) 12 else 15, Create)(dev, code.ptr, code.len, null, &out), &out);
+}
 
 pub const format_bgra8 = 87;
 pub const format_r8 = 61;

@@ -36,7 +36,7 @@ Remove-Item Env:AUTOCODE_LOG_CONSOLE
 
 `window_init` 可拆为建窗（`create_hwnd`）、DPI/句柄绑定（`bind_hwnd`）、定位（`place_window`）、GPU、计时器、显示（`show_window`）及前后开销。某段如果同步构建了帧，还会输出 `*_frames`、`*_view_us`（视图、布局和绘制准备）与 `*_cpu_us`（CPU 光栅化）；后两项已经包含在该段耗时内。
 
-`gpu_init` 还细分为 D3D11 运行库加载、设备创建、编译器加载和卸载、HLSL 编译、着色器对象创建、管线状态和交换链。`gpu_shader_compile` 是三个着色器的编译累计耗时，不含驱动创建设色器对象的耗时。
+`gpu_init` 还细分为 D3D11 运行库加载、设备创建、着色器对象创建、管线状态和交换链。`gpu_shader_create` 是驱动创建三个着色器对象的累计耗时；应用启动不再编译 HLSL。
 
 测完运行 `Remove-Item Env:AUTOCODE_STARTUP_TIMING` 恢复默认行为。比较多次启动时保持同一 EXE 和配置，分别记录首次运行和后续运行。
 
