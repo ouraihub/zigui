@@ -16,6 +16,38 @@ fn row(snapshot: project.Snapshot, path: []const u8) ?project.Entry {
     return null;
 }
 
+test "scan policy batches visit filtered entries and preserve the final snapshot" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    for (0..128) |i| {
+        var name: [32]u8 = undefined;
+        try tmp.dir.writeFile(t.io, .{ .sub_path = try std.fmt.bufPrint(&name, "ignored-{d}.txt", .{i}), .data = "" });
+    }
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "visible.txt", .data = "preview" });
+    var model = try modelIn(tmp.dir);
+    defer model.deinit();
+    try model.configure(.{ .exclusions = &.{"ignored-*.txt"} });
+    const Consumer = struct {
+        calls: usize = 0,
+        found: bool = false,
+
+        fn run(ptr: *anyopaque, active: *Model) void {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            self.calls += 1;
+            if (self.calls != 2) return;
+            const text = active.readPreview("visible.txt", 64) catch return;
+            defer active.allocator.free(text);
+            self.found = std.mem.eql(u8, "preview", text);
+        }
+    };
+    var consumer: Consumer = .{};
+    var snapshot = try model.scan(.{ .between_batches = .{ .context = &consumer, .run = Consumer.run } });
+    defer snapshot.deinit();
+    try t.expect(consumer.found);
+    try t.expectEqual(@as(usize, 2), snapshot.items().len);
+    try t.expectEqualStrings("visible.txt", snapshot.items()[1].relative_path);
+}
+
 test "scan policy bounds indexed depth; expansion and complete snapshots stay separate" {
     // On Windows the user's TEMP may itself belong to a Git worktree.
     const temp = if (builtin.os.tag == .windows)

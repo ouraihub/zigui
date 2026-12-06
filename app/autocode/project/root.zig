@@ -92,6 +92,14 @@ pub const ScanOptions = struct {
     /// It still honors exclusions and the configured symlink policy.
     complete: bool = false,
     cancel: ?*const std.atomic.Value(bool) = null,
+    /// Called between batches of visited entries, including filtered rows.
+    /// The callback may read the model without changing its policy or expansions.
+    between_batches: ?BatchCallback = null,
+
+    pub const BatchCallback = struct {
+        context: *anyopaque,
+        run: *const fn (*anyopaque, *Model) void,
+    };
 };
 
 /// Owned, immutable scan result. Entry slices and their backing paths remain valid until deinit.

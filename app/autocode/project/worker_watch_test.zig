@@ -12,8 +12,17 @@ const Wake = struct {
     }
 
     fn take(worker: *Worker, signal: Handle) !Update {
-        if (events.wait(&.{signal}, 5000) == null) return error.WorkspaceUpdateTimedOut;
-        return worker.take();
+        const deadline = std.Io.Timestamp.now(worker.io, .awake).addDuration(.fromSeconds(5));
+        while (std.Io.Timestamp.now(worker.io, .awake).nanoseconds < deadline.nanoseconds) {
+            if (events.wait(&.{signal}, 5000) == null) break;
+            const update = worker.take();
+            // A wake posted during a take can refer to results already consumed by that take.
+            if (update.preview != null or update.git != null or update.tree != null or update.branch != null or
+                update.search != null or update.watch_failed) return update;
+            var empty = update;
+            empty.deinit(worker.allocator);
+        }
+        return error.WorkspaceUpdateTimedOut;
     }
 };
 
@@ -55,18 +64,21 @@ test "workspace worker refreshes the tree and selected preview on nested changes
         try t.expectEqualStrings("before", opened.preview.?.bytes);
     }
     try worker.search("BEfoRe", 11, .{});
-    {
+    for (0..8) |attempt| {
         var found = try Wake.take(&worker, ready);
         defer found.deinit(t.allocator);
-        try t.expectEqual(@as(u64, 11), found.search_generation);
-        var result = try (found.search orelse return error.WorkspaceSearchMissing);
-        found.search = null; // Transfer just as the UI does.
-        found.deinit(t.allocator);
-        defer result.deinit();
-        try t.expectEqual(@as(usize, 1), result.hits.len);
-        try t.expectEqualStrings("src/note.txt", result.hits[0].path);
-        try t.expectEqual(@as(usize, 0), result.hits[0].line);
-        try t.expectEqualStrings("before", result.hits[0].excerpt);
+        if (found.search) |search| {
+            try t.expectEqual(@as(u64, 11), found.search_generation);
+            var result = try search;
+            found.search = null;
+            defer result.deinit();
+            try t.expectEqual(@as(usize, 1), result.hits.len);
+            try t.expectEqualStrings("src/note.txt", result.hits[0].path);
+            try t.expectEqual(@as(usize, 0), result.hits[0].line);
+            try t.expectEqualStrings("before", result.hits[0].excerpt);
+            break;
+        }
+        if (attempt == 7) return error.WorkspaceSearchMissing;
     }
     try tmp.dir.writeFile(io, .{ .sub_path = "src/note.txt", .data = "updated text" });
     try tmp.dir.writeFile(io, .{ .sub_path = "src/added.txt", .data = "new file" });
@@ -136,6 +148,7 @@ test "workspace worker restores a preview before tree and Git and recovers from 
     try tmp.dir.writeFile(io, .{ .sub_path = ".git/HEAD", .data = "ref: refs/heads/main\n" });
     try tmp.dir.writeFile(io, .{ .sub_path = "note.txt", .data = "restored text" });
     try tmp.dir.writeFile(io, .{ .sub_path = "excluded.txt", .data = "must not be previewed" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "next.txt", .data = "next selection" });
     var storage: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const root = storage[0..try tmp.dir.realPath(io, &storage)];
     const ready = try events.create(true);
@@ -153,7 +166,7 @@ test "workspace worker restores a preview before tree and Git and recovers from 
         {
             var preview = try Wake.take(&worker, ready);
             defer preview.deinit(t.allocator);
-            try t.expect(preview.tree == null and preview.branch == null and preview.git == null);
+            try t.expect(preview.tree == null and preview.branch == null);
             try t.expectEqual(@as(u64, generation), preview.generation);
             switch (generation) {
                 1 => try t.expectEqualStrings("restored text", preview.preview.?.bytes),
@@ -162,7 +175,7 @@ test "workspace worker restores a preview before tree and Git and recovers from 
             }
         }
         // Select again before acknowledging. The initial preview must not be replayed.
-        try worker.select("note.txt", 9);
+        try worker.select("next.txt", 9);
         worker.releaseStartupScan();
         var tree = false;
         var branch = false;
@@ -174,6 +187,7 @@ test "workspace worker restores a preview before tree and Git and recovers from 
                 var snapshot = try result.accept();
                 update.tree = null;
                 defer snapshot.deinit();
+                try t.expect(latest or (update.preview != null and update.generation == 9));
                 tree = true;
             }
             if (update.branch) |value| {
@@ -182,7 +196,7 @@ test "workspace worker restores a preview before tree and Git and recovers from 
             }
             if (update.preview) |preview| {
                 try t.expectEqual(@as(u64, 9), update.generation);
-                try t.expectEqualStrings("restored text", preview.bytes);
+                try t.expectEqualStrings("next selection", preview.bytes);
                 latest = true;
             }
             if (tree and branch and latest) break;

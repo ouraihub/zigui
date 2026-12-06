@@ -44,6 +44,8 @@ Remove-Item Env:AUTOCODE_LOG_CONSOLE
 
 恢复可见的文件标签时，正常情况下先提交文件内容，再加载目录树和 Git；窗口不可见或渲染迟迟未完成时，不会一直等待。`autocode.startup.workspace` 分别记录文件帧提交（`document_presented`）、目录树就绪（`tree`）、分支显示（`git_branch`）和行标记结果（`git_markers`）；无对应结果时不输出该项。
 
+目录树或文件查找索引正在扫描时，切换文件会优先读取最新选中的文件。目录扫描继续进行，Git 行标记随后更新。
+
 测完运行 `Remove-Item Env:AUTOCODE_STARTUP_TIMING` 恢复默认行为。比较多次启动时保持同一 EXE 和配置，分别记录首次运行和后续运行。
 
 ## 参考与来源

@@ -32,6 +32,8 @@ const Scanner = struct {
         _ = try builder.addOwned(path, .directory, 0);
         var arena: std.heap.ArenaAllocator = .init(self.allocator);
         defer arena.deinit();
+        if (isCanceled(options)) return error.Canceled;
+        if (options.between_batches) |batch| batch.run(batch.context, self);
         const enclosing = try containingRepo(self, &builder, arena.allocator(), options);
         builder.entries.items[0].ignored = enclosing.ignored;
         builder.entries.items[0].lazy = options.max_depth == 0;
@@ -93,6 +95,7 @@ const Scanner = struct {
             const entry = (iterator.next(self.io) catch return error.ScanFailed) orelse break;
             if (builder.visits_left == 0) return error.EntryLimitExceeded;
             builder.visits_left -= 1;
+            if (options.between_batches) |batch| builder.visit(self, batch);
             if (!links.validComponent(entry.name) or Model.isHardExcluded(self.ignore_names, entry.name)) continue;
             if (entry.kind != .directory and entry.kind != .file and entry.kind != .sym_link and entry.kind != .unknown) continue;
             const kind = if (entry.kind == .unknown)
@@ -292,6 +295,17 @@ const Builder = struct {
     ignored_left: usize,
     ignore_bytes_left: usize,
     limited: bool = false,
+    batch_remaining: u8 = batch_entries,
+
+    const batch_entries = 64;
+
+    fn visit(self: *Builder, model: *Model, batch: ScanOptions.BatchCallback) void {
+        self.batch_remaining -= 1;
+        if (self.batch_remaining == 0) {
+            self.batch_remaining = batch_entries;
+            batch.run(batch.context, model);
+        }
+    }
 
     fn addOwned(
         self: *Builder,

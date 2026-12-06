@@ -48,6 +48,47 @@ pub const Worker = struct {
     pending: Update = .{},
 
     const Request = struct { path: []u8, generation: u64 };
+    const Selection = struct {
+        worker: *Worker,
+        current: ?Request = null,
+        marker_version: ?project.editor_file.Digest = null,
+
+        fn publishPreview(self: *Selection, model: *project.Model, item: Request, defer_markers: bool) void {
+            if (self.current) |old| self.worker.allocator.free(old.path);
+            self.current = item;
+            self.publishRefresh(model, item, defer_markers);
+        }
+
+        fn publishRefresh(self: *Selection, model: *project.Model, item: Request, defer_markers: bool) void {
+            var update = readPreview(model, item);
+            const policy = model.scanPolicy();
+            const has_markers = update.preview.? == .bytes and !update.preview_linked and policy.git_enabled and (policy.git_diff or policy.git_status);
+            self.marker_version = null;
+            if (has_markers and defer_markers) {
+                self.marker_version = project.editor_file.digest(update.preview.?.bytes);
+            } else {
+                update.git = if (has_markers) self.worker.markers(model, item.path, update.preview.?.bytes) else error.Unsupported;
+                update.git_generation = item.generation;
+            }
+            self.worker.publish(update);
+        }
+
+        fn service(self: *Selection, model: *project.Model, defer_markers: bool) void {
+            const item = self.worker.takeRequestDuringScan() orelse return;
+            self.publishPreview(model, item, defer_markers);
+        }
+
+        fn betweenBatches(context: *anyopaque, model: *project.Model) void {
+            const self: *Selection = @ptrCast(@alignCast(context));
+            self.service(model, true);
+        }
+
+        fn publishMarkers(self: *Selection, model: *project.Model) void {
+            const version = self.marker_version orelse return;
+            self.marker_version = null;
+            self.worker.publishDeferredMarkers(model, self.current.?, version);
+        }
+    };
     const Startup = enum(u8) { collecting, preview, released };
     const ScanRequest = @import("worker_scan_request.zig").ScanRequest;
     const ScanJob = @import("worker_scan_request.zig").Job;
@@ -370,6 +411,10 @@ pub const Worker = struct {
                     self.pending.preview = p;
                     self.pending.generation = update.generation;
                     self.pending.preview_linked = update.preview_linked;
+                    if (update.git == null) {
+                        old.git = self.pending.git;
+                        self.pending.git = null;
+                    }
                 }
                 if (update.git) |marks| {
                     old.git = self.pending.git;
@@ -390,6 +435,16 @@ pub const Worker = struct {
     fn takeRequest(self: *Worker) ?Request {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
+        const request = self.request;
+        self.request = null;
+        return request;
+    }
+
+    fn takeRequestDuringScan(self: *Worker) ?Request {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        // Leave the request queued until the newly submitted read policy is installed.
+        if (self.canceled.load(.acquire) or self.scan_request.policy != null) return null;
         const request = self.request;
         self.request = null;
         return request;
@@ -448,8 +503,8 @@ pub const Worker = struct {
 
     fn run(self: *Worker) void {
         if (!self.waitStartup(.collecting)) return;
-        var selected: ?Request = null;
-        defer if (selected) |item| self.allocator.free(item.path);
+        var selected: Selection = .{ .worker = self };
+        defer if (selected.current) |item| self.allocator.free(item.path);
         var model: project.Model = undefined;
         var watcher: ?native.Watcher = null;
         defer if (watcher) |*watch| watch.deinit();
@@ -473,14 +528,10 @@ pub const Worker = struct {
             };
             defer model.deinit();
             const applied = applyScanRequest(&initial, &model, job);
-            var early_version: ?project.editor_file.Digest = null;
-            if (self.startup.load(.acquire) == .preview) {
-                selected = self.takeRequest();
-                if (selected) |item| {
-                    const update = readPreview(&model, item);
-                    if (update.preview.? == .bytes and !update.preview_linked and model.scanPolicy().git_enabled)
-                        early_version = project.editor_file.digest(update.preview.?.bytes);
-                    self.publish(update);
+            const document_first = self.startup.load(.acquire) == .preview;
+            if (document_first) {
+                if (self.takeRequest()) |item| {
+                    selected.publishPreview(&model, item, true);
                     if (!self.waitStartup(.preview)) {
                         var stopped = job;
                         stopped.operation.discard(.canceled);
@@ -489,17 +540,19 @@ pub const Worker = struct {
                 }
                 self.startup.store(.released, .release);
             }
-            const tree = self.scan(job, &model, applied, false);
+            const tree = scan(job, &model, applied, &selected, false);
+            selected.service(&model, true);
             const policy = model.scanPolicy();
-            if (selected != null) self.publish(.{ .tree = tree, .watch_failed = watcher == null });
+            if (document_first) self.publish(.{ .tree = tree, .watch_failed = watcher == null });
             const branch: git.Branch = if (policy.git_enabled) git.branch(self.allocator, self.io, model.root) else .{};
-            if (selected != null) {
+            if (document_first) {
                 self.publish(.{ .branch = branch });
             } else {
                 self.publish(.{ .tree = tree, .branch = branch, .watch_failed = watcher == null });
             }
-            if (early_version) |version| self.publishInitialMarkers(&model, selected.?, version);
-            if (ScanJob.take(&initial.finder)) |finder| self.publishFinder(self.scan(finder, &model, applied, true));
+            if (ScanJob.take(&initial.finder)) |finder| self.publishFinder(scan(finder, &model, applied, &selected, true));
+            selected.service(&model, false);
+            selected.publishMarkers(&model);
             // The presentation acknowledgement may have consumed a request wake.
             // Inspect the normal queues once even if no event remains signaled.
             _ = events.signal(self.request_event);
@@ -507,7 +560,7 @@ pub const Worker = struct {
         }
     }
 
-    fn runUpdates(self: *Worker, model: *project.Model, watcher: *?native.Watcher, selected: *?Request) void {
+    fn runUpdates(self: *Worker, model: *project.Model, watcher: *?native.Watcher, selected: *Selection) void {
         while (!self.canceled.load(.acquire)) {
             const handles = [2]Handle{
                 self.request_event,
@@ -547,32 +600,24 @@ pub const Worker = struct {
                 };
             }
             const applied: project.Error!void = if (tree) |job| applyScanRequest(&scan_request, model, job) else {};
-            if (tree) |job| update.tree = self.scan(job, model, applied, false);
+            const previous_generation = if (selected.current) |item| @as(?u64, item.generation) else null;
+            if (tree) |job| update.tree = scan(job, model, applied, selected, false);
+            selected.service(model, tree != null or scan_request.finder != null);
             const policy = model.scanPolicy();
             if (watch_ready or configured) update.branch = if (policy.git_enabled) git.branch(self.allocator, self.io, model.root) else .{};
-            var refresh_preview = watch_ready or configured;
-            if (self.takeRequest()) |request| {
-                if (selected.*) |old| self.allocator.free(old.path);
-                selected.* = request;
-                refresh_preview = true;
+            const current_generation = if (selected.current) |item| @as(?u64, item.generation) else null;
+            const refresh_preview = watch_ready or configured;
+            if (refresh_preview and previous_generation == current_generation) {
+                if (selected.current) |item| selected.publishRefresh(model, item, false);
             }
-            if (refresh_preview and selected.* != null) {
-                const item = selected.*.?;
-                const result = readPreview(model, item);
-                update.preview = result.preview;
-                update.generation = item.generation;
-                update.preview_linked = result.preview_linked;
-                update.git_generation = item.generation;
-                update.git = if (result.preview.? == .bytes and !result.preview_linked)
-                    self.markers(model, item.path, result.preview.?.bytes)
-                else
-                    error.Unsupported;
-            }
-            if (update.tree != null or update.preview != null or update.git != null or update.branch != null or update.watch_failed) self.publish(update);
-            if (ScanJob.take(&scan_request.finder)) |finder| self.publishFinder(self.scan(finder, model, applied, true));
+            if (update.tree != null or update.branch != null or update.watch_failed) self.publish(update);
+            if (ScanJob.take(&scan_request.finder)) |finder| self.publishFinder(scan(finder, model, applied, selected, true));
+            selected.service(model, false);
+            selected.publishMarkers(model);
             self.refreshSearch(model);
             if (policy.git_enabled and policy.git_status) self.refreshGitPanel(model, watch_ready);
-            self.history.refresh(self, model, if (selected.*) |item| item.path else null, refresh_preview);
+            self.history.refresh(self, model, if (selected.current) |item| item.path else null, refresh_preview or
+                (if (selected.current) |item| @as(?u64, item.generation) else null) != previous_generation);
             self.commit_files.refresh(self, model);
         }
     }
@@ -599,14 +644,14 @@ pub const Worker = struct {
         return error.Unsupported;
     }
 
-    fn publishInitialMarkers(self: *Worker, model: *project.Model, item: Request, version: project.editor_file.Digest) void {
+    fn publishDeferredMarkers(self: *Worker, model: *project.Model, item: Request, version: project.editor_file.Digest) void {
         {
             self.mutex.lockUncancelable(self.io);
             defer self.mutex.unlock(self.io);
             if (self.request != null or self.scan_request.policy != null or self.canceled.load(.acquire)) return;
         }
         // Re-read rather than retain an extra copy of the published document.
-        // A watcher refresh handles changes made while the initial tree was scanning.
+        // A watcher refresh handles changes made while the tree was scanning.
         const preview = model.readCheckedPreview(item.path, project.editor_file.max_bytes, true) catch return;
         defer self.allocator.free(preview.bytes);
         if (preview.linked or !std.mem.eql(u8, &version, &project.editor_file.digest(preview.bytes))) return;
@@ -632,7 +677,7 @@ pub const Worker = struct {
         try request.apply(model);
     }
 
-    fn scan(self: *Worker, job: ScanJob, model: *project.Model, applied: project.Error!void, finder: bool) project.ScanResult {
+    fn scan(job: ScanJob, model: *project.Model, applied: project.Error!void, selected: *Selection, finder: bool) project.ScanResult {
         const guard = job.operation.span.trace.associatePanic();
         defer guard.restore();
         applied catch |err| return job.result(err, .apply);
@@ -640,8 +685,12 @@ pub const Worker = struct {
             .complete = true,
             .max_visited_entries = 40_000,
             .max_path_bytes = 8 * 1024 * 1024,
-            .cancel = &self.finder_canceled,
-        } else .{ .cancel = &self.canceled }), .scan);
+            .cancel = &selected.worker.finder_canceled,
+            .between_batches = .{ .context = selected, .run = Selection.betweenBatches },
+        } else .{
+            .cancel = &selected.worker.canceled,
+            .between_batches = .{ .context = selected, .run = Selection.betweenBatches },
+        }), .scan);
     }
 
     fn rearm(watch: *native.Watcher) error{WatchFailed}!void {
