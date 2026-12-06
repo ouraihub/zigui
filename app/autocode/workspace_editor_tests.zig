@@ -339,6 +339,76 @@ test "reopening restores a selection and deletion closes only clean documents" {
     try t.expectEqualStrings("unsaved", space.edit.?.text());
 }
 
+test "restoring a session skips an identical write but persists a changed selection and close" {
+    const t = std.testing;
+    const io = t.io;
+    const gpa = t.allocator;
+    const session = @import("workspace_editor_session.zig");
+    const locations = @import("workspace_locations.zig");
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "project");
+    const dir = try tmp.dir.openDir(io, "project", .{});
+    defer dir.close(io);
+    try dir.writeFile(io, .{ .sub_path = "first.txt", .data = "first" });
+    try dir.writeFile(io, .{ .sub_path = "second.txt", .data = "second" });
+    var root_bytes: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const root = root_bytes[0..try dir.realPath(io, &root_bytes)];
+    const startup_file = "workspace-startup.json";
+    const initial: recovery.Startup = .{
+        .last_workspace = root,
+        .session_root = root,
+        .selected = "first.txt",
+        .document_open = true,
+        .pane = .document,
+    };
+    const json = try std.json.Stringify.valueAlloc(gpa, initial, .{ .whitespace = .indent_2 });
+    defer gpa.free(json);
+    try tmp.dir.writeFile(io, .{ .sub_path = startup_file, .data = json });
+
+    var cfg = try @import("autocode_settings").Config.load(gpa, io, null);
+    defer cfg.deinit();
+    cfg.general.restore_on_startup = .last_session;
+    var text = try ui.FakeText.init(gpa);
+    defer text.deinit();
+    var window: ui.platform.Window = undefined;
+    var app: Workbench = .{ .allocator = gpa, .config = &cfg, .config_dir = tmp.dir, .window = &window, .io = io, .log = .disabled };
+    try window.init(gpa, text.system(), ui.View.init(&app.shell, @TypeOf(app.shell).view), .{ .visible = false, .gpu = null });
+    defer window.deinit();
+    defer app.deinit();
+
+    session.restore(&app);
+    try t.expectEqualStrings("first.txt", app.selected.?);
+    try t.expect(app.shell.workspace_open);
+    afterFrame(&app);
+    const unchanged = try tmp.dir.readFileAlloc(io, startup_file, gpa, .limited(64 * 1024));
+    defer gpa.free(unchanged);
+    try t.expectEqualStrings(json, unchanged);
+
+    app.openPreview("second.txt", null);
+    const changed = (try recovery.loadStartup(gpa, io, tmp.dir)).?;
+    defer changed.deinit();
+    try t.expectEqualStrings("second.txt", changed.value.selected.?);
+    try t.expect(changed.value.document_open);
+
+    locations.close(&app);
+    editor.closed(&app);
+    const closed = (try recovery.loadStartup(gpa, io, tmp.dir)).?;
+    defer closed.deinit();
+    try t.expectEqualStrings(root, closed.value.last_workspace.?);
+    try t.expect(closed.value.session_root == null and closed.value.selected == null and !closed.value.document_open);
+
+    // Switching restore mode does change the session: reopen the project only.
+    try recovery.saveStartup(io, tmp.dir, initial);
+    cfg.general.restore_on_startup = .last_workspace;
+    session.restore(&app);
+    afterFrame(&app);
+    const project_only = (try recovery.loadStartup(gpa, io, tmp.dir)).?;
+    defer project_only.deinit();
+    try t.expectEqualStrings(root, project_only.value.session_root.?);
+    try t.expect(project_only.value.selected == null and !project_only.value.document_open);
+}
+
 fn waitForDelete(app: *Workbench, dirty: bool) !void {
     const deadline = std.Io.Timestamp.now(app.io, .awake).addDuration(.fromSeconds(3));
     while (true) {

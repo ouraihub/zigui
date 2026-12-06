@@ -38,6 +38,10 @@ Remove-Item Env:AUTOCODE_LOG_CONSOLE
 
 `gpu_init` 还细分为 D3D11 运行库加载、设备创建、着色器对象创建、管线状态和交换链。`gpu_shader_create` 是驱动创建三个着色器对象的累计耗时；应用启动不再编译 HLSL。
 
+`restore_session` 下可看会话状态读取（`session_read`）、工作区打开（`workspace_open`，含目录校验、工作线程启动、信任检查、草稿读取和最近项目登记）与文件预览请求（`preview_request`）。`session_write` 记录启动期间实际发生的会话状态写入，可能落在首帧回调内。`first_frame_*` 拆分显式首帧的前置回调、视图构建、CPU 光栅化和后置回调；这些数字是总耗时的子项，不重复求和。
+
+恢复到可见的文本标签时，另外输出一条 `autocode.startup.document`：`frame_built` 是内容就绪并完成视图构建的时刻（从 `main` 起算，不是提交或上屏时间），`editable` 表示该帧是否装入了可编辑缓冲区，`index`、`highlight`、`editor` 是各自耗时。窗口的第一帧可能只有加载状态。
+
 测完运行 `Remove-Item Env:AUTOCODE_STARTUP_TIMING` 恢复默认行为。比较多次启动时保持同一 EXE 和配置，分别记录首次运行和后续运行。
 
 ## 参考与来源

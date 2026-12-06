@@ -263,14 +263,25 @@ fn openResolved(app: *Workbench, kind: Kind, location: []const u8, span: *const 
         }
     };
     if (!editor.canLeave(app)) return false;
-    const dir = try std.Io.Dir.openDirAbsolute(app.io, root, .{ .follow_symlinks = false, .iterate = true });
+    const Timing = @import("startup_timing.zig").Timing;
+    const dir = dir: {
+        const sample = Timing.measure(app.startup_timing, .root_check);
+        defer sample.end();
+        const opened = try std.Io.Dir.openDirAbsolute(app.io, root, .{ .follow_symlinks = false, .iterate = true });
+        errdefer opened.close(app.io);
+        if ((try opened.stat(app.io)).kind != .directory) return error.InvalidLocation;
+        break :dir opened;
+    };
     defer dir.close(app.io);
-    if ((try dir.stat(app.io)).kind != .directory) return error.InvalidLocation;
     const owned = try app.allocator.dupe(u8, root);
     errdefer app.allocator.free(owned);
     const worker = try app.allocator.create(project.Worker);
     errdefer app.allocator.destroy(worker);
-    try @import("workspace_scan_host.zig").start(app, worker, owned);
+    {
+        const sample = Timing.measure(app.startup_timing, .worker_start);
+        defer sample.end();
+        try @import("workspace_scan_host.zig").start(app, worker, owned);
+    }
     close(app);
     app.workspace_path = owned;
     app.worker = worker;
@@ -279,10 +290,16 @@ fn openResolved(app: *Workbench, kind: Kind, location: []const u8, span: *const 
     app.shell.absolute_root = owned;
     app.shell.workspace.status = .loading;
     app.shell.showStartupPanel();
-    trust.opened(app, dir);
+    {
+        const sample = Timing.measure(app.startup_timing, .trust_setup);
+        defer sample.end();
+        trust.opened(app, dir);
+    }
     editor.opened(app);
     if (kind == .file) app.openPreview(path.basename(location), null);
     if (app.recent) |recent| {
+        const sample = Timing.measure(app.startup_timing, .recent_record);
+        defer sample.end();
         recent.history.record(app.allocator, app.io, recent.dir, owned) catch {
             app.shell.path_notice = .recent_save_failed;
             span.event(.warn, "app.projects.recent_save_failed", .{ .code = base.Code.storage });

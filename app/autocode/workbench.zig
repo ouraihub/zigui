@@ -27,6 +27,7 @@ const file_scan = @import("workspace_scan_host.zig");
 const definitions = @import("workspace_definition.zig");
 const definition_position = @import("definition_position.zig");
 const update_check = @import("autocode_update");
+const StartupTiming = @import("startup_timing.zig").Timing;
 
 pub const Workbench = struct {
     allocator: std.mem.Allocator,
@@ -72,6 +73,7 @@ pub const Workbench = struct {
     icons: ?*file_icons.Provider = null,
     recent: ?struct { history: *@import("recent_projects.zig").History, dir: std.Io.Dir } = null,
     worker: ?*project.Worker = null,
+    startup_timing: ?*StartupTiming = null,
     generation: base.Generation = .{},
     search_generation: base.Generation = .{},
     snapshot: ?project.Snapshot = null,
@@ -277,7 +279,11 @@ pub const Workbench = struct {
                     } };
                 },
                 .bytes => |bytes| {
-                    const lines = self.indexLines(bytes) catch {
+                    const lines = lines: {
+                        const sample = StartupTiming.measureDocument(self.startup_timing, update.generation, .index);
+                        defer sample.end();
+                        break :lines self.indexLines(bytes);
+                    } catch {
                         space.preview = .failed;
                         self.language.deselect(&space.lsp);
                         self.definition_target = null;
@@ -287,7 +293,11 @@ pub const Workbench = struct {
                     self.lines = lines;
                     update.preview = null;
                     space.preview = .{ .lines = lines };
-                    self.refreshHighlights();
+                    {
+                        const sample = StartupTiming.measureDocument(self.startup_timing, update.generation, .highlight);
+                        defer sample.end();
+                        self.refreshHighlights();
+                    }
                     if (self.selected) |path| if (!editor.protected(self, path)) {
                         const ext = std.Io.Dir.path.extension(path);
                         if (std.ascii.eqlIgnoreCase(ext, ".md") or
@@ -303,7 +313,11 @@ pub const Workbench = struct {
                             }
                         }
                     };
-                    editor.openSelected(self);
+                    {
+                        const sample = StartupTiming.measureDocument(self.startup_timing, update.generation, .editor);
+                        defer sample.end();
+                        editor.openSelected(self);
+                    }
                     self.draft_syntax.update(self);
                     if (position) |point| {
                         space.jumpToWithCenter(point.line, point.column, point.center);
@@ -315,6 +329,12 @@ pub const Workbench = struct {
 
     pub fn afterFrame(ptr: *anyopaque) void {
         const self: *Workbench = @ptrCast(@alignCast(ptr));
+        if (self.startup_timing) |t| {
+            const space = &self.shell.workspace;
+            if (space.preview == .lines and self.shell.workspace_open and self.shell.active_tab == .workspace) {
+                t.documentFrame(self.generation.value, space.edit != null and space.edit_enabled and !space.edit_read_only);
+            }
+        }
         defer self.shell.git_actions.request = null; // Consume snapshot and editor borrows in this frame.
         defer self.shell.terminal_tabs.action = null;
         defer self.shell.outline.picked = null;
@@ -488,6 +508,8 @@ pub const Workbench = struct {
     pub fn openPreviewFrom(self: *Workbench, requested: []const u8, target: ?definitions.Pending, source: @import("autocode_shell").PreviewSource) void {
         const space = &self.shell.workspace;
         const worker = self.worker orelse return;
+        const sample = StartupTiming.measure(self.startup_timing, .preview_request);
+        defer sample.end();
         file_view.remember(self);
         if (target == null) {
             space.clearDefinitionResults();

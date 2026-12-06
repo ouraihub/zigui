@@ -70,10 +70,12 @@ const frame_timer = 1;
 pub const Window = struct {
     pub const Presentation = enum { hardware, warp, gdi };
     pub const StartupPhase = enum { window_setup, create_hwnd, bind_hwnd, place_window, gpu_init, first_gdi_frame, start_ticker, show_window, window_created_log };
+    pub const FramePart = enum { before, view, cpu, after };
     pub const StartupEvent = union(enum) {
         phase: StartupPhase,
         gpu: d3d.InitObserver.Event,
         init_done,
+        frame_part: struct { part: FramePart, edge: enum { begin, end } },
         frame,
         view_begin,
         view_end,
@@ -230,9 +232,11 @@ pub const Window = struct {
         self.startupEvent(.{ .gpu = event });
     }
 
-    fn buildView(self: *Window) void {
+    fn buildView(self: *Window, observer: ?StartupObserver) void {
         if (self.startup_initializing) self.startupEvent(.view_begin);
+        if (observer) |o| o.notify(o.ptr, .{ .frame_part = .{ .part = .view, .edge = .begin } });
         self.ctx.runFrame(self.view);
+        if (observer) |o| o.notify(o.ptr, .{ .frame_part = .{ .part = .view, .edge = .end } });
         if (self.startup_initializing) self.startupEvent(.view_end);
     }
 
@@ -317,14 +321,23 @@ pub const Window = struct {
 
     /// Runs a frame now and repaints the window.
     pub fn frame(self: *Window) void {
+        self.frameMeasured(null);
+    }
+
+    /// Measures the caller's explicit frame, independently of native startup visibility.
+    pub fn frameMeasured(self: *Window, observer: ?StartupObserver) void {
         if (self.closed or self.building or self.waiting_for_renderer) return;
         if (self.startup_initializing) self.startupEvent(.frame);
         self.wake_pending.store(false, .release);
         self.building = true;
         self.ctx.time_ms = w.GetTickCount64();
         self.ctx.window_active = w.GetFocus() == self.hwnd;
-        if (self.frame_hooks) |hooks| hooks.before(hooks.ptr);
-        self.buildView();
+        if (self.frame_hooks) |hooks| {
+            if (observer) |o| o.notify(o.ptr, .{ .frame_part = .{ .part = .before, .edge = .begin } });
+            hooks.before(hooks.ptr);
+            if (observer) |o| o.notify(o.ptr, .{ .frame_part = .{ .part = .before, .edge = .end } });
+        }
+        self.buildView(observer);
         const c = &self.ctx;
         if (c.pointer_hidden_owner != c.focus or !c.window_active or !c.hasNode(c.pointer_hidden_owner)) c.pointer_hidden_owner = 0;
         if (c.pointer_hidden_owner != 0 or self.pointer_hidden) self.syncPointer();
@@ -332,7 +345,7 @@ pub const Window = struct {
             if (w.SetTimer(self.hwnd, frame_timer, delay, null) == 0) {
                 // Do not present time-limited content if its expiry frame cannot be armed.
                 self.ctx.window_active = false;
-                self.buildView();
+                self.buildView(observer);
             }
         } else _ = w.KillTimer(self.hwnd, frame_timer);
         self.building = false;
@@ -341,7 +354,9 @@ pub const Window = struct {
         self.ime.afterFrame(self.hwnd, &self.ctx);
         if (self.gpu == null) {
             if (self.startup_initializing) self.startupEvent(.cpu_begin);
+            if (observer) |o| o.notify(o.ptr, .{ .frame_part = .{ .part = .cpu, .edge = .begin } });
             rendering.renderCpu(self);
+            if (observer) |o| o.notify(o.ptr, .{ .frame_part = .{ .part = .cpu, .edge = .end } });
             if (self.startup_initializing) self.startupEvent(.cpu_end);
         }
         _ = w.InvalidateRect(self.hwnd, null, 0);
@@ -351,7 +366,11 @@ pub const Window = struct {
         };
         if (self.ctx.action) |a| self.act(a);
         if (self.automation) |bridge| bridge.afterFrame(self.ctx.focus);
-        if (!self.closed and !self.picking_path) if (self.frame_hooks) |hooks| hooks.after(hooks.ptr);
+        if (!self.closed and !self.picking_path) if (self.frame_hooks) |hooks| {
+            if (observer) |o| o.notify(o.ptr, .{ .frame_part = .{ .part = .after, .edge = .begin } });
+            hooks.after(hooks.ptr);
+            if (observer) |o| o.notify(o.ptr, .{ .frame_part = .{ .part = .after, .edge = .end } });
+        };
     }
 
     /// Adds a deadline after frame callbacks, without postponing a timer requested by the view.

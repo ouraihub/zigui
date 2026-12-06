@@ -86,8 +86,10 @@ pub const History = struct {
     /// Copies and promotes a previously validated directory path, dropping the
     /// oldest entry when full. Errors leave this instance and the published file
     /// unchanged. Independent instances do not merge (last writer wins).
+    /// An exact match at the head needs neither a new copy nor publication.
     pub fn record(self: *History, gpa: Allocator, io: Io, dir: Dir, path: []const u8) !void {
         if (!validPath(windows, path)) return error.InvalidPath;
+        if (self.len != 0 and std.mem.eql(u8, self.paths[0], path)) return;
         const owned = try gpa.dupe(u8, path);
         errdefer gpa.free(owned);
 
@@ -185,6 +187,23 @@ test "missing history, bounded MRU and persistence" {
     defer loaded.deinit(gpa);
     try testing.expectEqual(history.items().len, loaded.items().len);
     for (history.items(), loaded.items()) |expected, actual| try testing.expectEqualStrings(expected, actual);
+}
+
+test "recording the first recent project leaves the published file untouched" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const gpa = testing.allocator;
+    const io = testing.io;
+    const json = try std.json.Stringify.valueAlloc(gpa, &[_][]const u8{test_a}, .{ .whitespace = .indent_2 });
+    defer gpa.free(json);
+    try tmp.dir.writeFile(io, .{ .sub_path = file_name, .data = json });
+    var history = try History.load(gpa, io, tmp.dir);
+    defer history.deinit(gpa);
+
+    try history.record(gpa, io, tmp.dir, test_a);
+    const published = try tmp.dir.readFileAlloc(io, file_name, gpa, .limited(max_file_bytes));
+    defer gpa.free(published);
+    try testing.expectEqualStrings(json, published);
 }
 
 test "bad input, corrupt history and failed replace preserve live state" {

@@ -224,7 +224,7 @@ pub fn main(init: std.process.Init) !void {
         .gpu = if (smoke) null else .auto,
         .io = io,
         .log = log,
-        .startup_observer = if (timing) |*t| .{ .ptr = t, .notify = StartupTiming.windowEvent } else null,
+        .startup_observer = if (timing) |*t| t.observer() else null,
         .frame_hooks = .{
             .ptr = &app,
             .before = Workbench.beforeFrame,
@@ -259,19 +259,25 @@ pub fn main(init: std.process.Init) !void {
     } else |_| log.warn("app.window.routing_unavailable", .{});
     app.updates = @import("autocode_update").Checker.init(init.gpa, io);
     StartupTiming.mark(&timing, .routing);
+    app.startup_timing = if (timing) |*t| t else null;
     if (target) |value| {
         locations.apply(&app, value.kind, value.path);
     } else if (options.openPath() != null) {
         locations.invalid(&app);
     } else if (options.replay == null and options.theme_pack == null and options.open_behavior != .new_window) {
         editor_session.restore(&app);
+        if (app.startup_timing) |t| {
+            if (app.selected != null and app.shell.workspace_open and app.shell.active_tab == .workspace) {
+                t.trackDocument(app.generation.value);
+            }
+        }
     }
     if (config.editor.flag(.terminal_starts_open, null)) {
         app.shell.terminal_open = true;
         if (@import("workspace_trust.zig").executionAllowed(&app)) terminal.status = .starting;
     }
     StartupTiming.mark(&timing, .restore_session);
-    window.frame();
+    window.frameMeasured(if (app.startup_timing) |t| t.observer() else null);
     StartupTiming.mark(&timing, .first_frame);
     log.info("app.workbench.started", .{});
     StartupTiming.mark(&timing, .message_loop);

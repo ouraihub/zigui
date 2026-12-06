@@ -380,8 +380,10 @@ pub fn addWorkbench(
     const location_test = b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module }));
     test_workbench.dependOn(&location_test.step);
     b.step("test-autocode-integration", "Run desktop composition and adapter tests").dependOn(&location_test.step);
-    const timing_tests = b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{"startup timing"} }));
-    b.step("test-autocode-startup-timing", "Test the Autocode startup timing report").dependOn(&timing_tests.step);
+    const startup_tests = b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{
+        "startup timing", "recording the first recent project", "restoring a session skips", "last workspace remains",
+    } }));
+    b.step("test-autocode-startup-timing", "Test startup timing and session persistence").dependOn(&startup_tests.step);
     const icon_tests = b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{"embedded default icons"} }));
     const test_icons = b.step("test-autocode-icons", "Test the shipped default icons and themed tree rendering");
     test_icons.dependOn(&icon_tests.step);
