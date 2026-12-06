@@ -381,7 +381,9 @@ pub fn addWorkbench(
     test_workbench.dependOn(&location_test.step);
     b.step("test-autocode-integration", "Run desktop composition and adapter tests").dependOn(&location_test.step);
     const startup_tests = b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{
-        "startup timing", "recording the first recent project", "restoring a session skips", "last workspace remains",
+        "startup timing",                      "recording the first recent project",  "restoring a session skips",                     "last workspace remains",
+        "workspace worker restores a preview", "workspace worker refreshes the tree", "workspace worker reports a real model failure", "file selection reuses a project",
+        "workspace drafts survive",
     } }));
     b.step("test-autocode-startup-timing", "Test startup timing and session persistence").dependOn(&startup_tests.step);
     const icon_tests = b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{"embedded default icons"} }));

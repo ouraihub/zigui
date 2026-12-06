@@ -173,6 +173,12 @@ pub fn restore(app: *Workbench) void {
     const state = &app.editor;
     state.startup_loading = true;
     defer state.startup_loading = false;
+    defer if (app.worker) |worker| {
+        const visible = app.shell.workspace_open and app.shell.active_tab == .workspace;
+        if (worker.finishStartupSelection(visible and app.selected != null and app.shell.workspace.preview == .loading)) {
+            app.startup_preview_generation = app.generation.value;
+        }
+    };
     const saved = read: {
         const sample = Timing.measure(app.startup_timing, .session_read);
         defer sample.end();

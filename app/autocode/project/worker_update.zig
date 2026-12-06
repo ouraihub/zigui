@@ -30,6 +30,7 @@ pub const Update = struct {
     generation: u64 = 0,
     git: ?git.Error![]git.Mark = null,
     git_generation: u64 = 0,
+    git_version: ?project.editor_file.Digest = null,
     branch: ?git.Branch = null,
     git_panel: ?contract.GitPanelResult = null,
     git_panel_generation: u64 = 0,

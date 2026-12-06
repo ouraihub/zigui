@@ -8,7 +8,7 @@ pub fn start(app: *Workbench, worker: *project.Worker, path: []const u8) !void {
     var scan = project.ScanOperation.start(app.log, &app.io, .initial);
     const guard = scan.span.trace.associatePanic();
     defer guard.restore();
-    worker.start(app.allocator, app.io, path, app.window.waker(), policy(app), scan) catch |err| {
+    worker.start(app.allocator, app.io, path, app.window.waker(), policy(app), scan, app.editor.startup_loading) catch |err| {
         scan.fail(.submit, err);
         return err;
     };

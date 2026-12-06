@@ -9,7 +9,7 @@ pub fn updateTitle(app: *Workbench) void {
     app.linked_title = null;
     shell.git_branch = null;
     shell.git_worktree = null;
-    if (app.config.editor.flag(.git_disable_git, null)) return;
+    if (app.startup_title_pending or app.config.editor.flag(.git_disable_git, null)) return;
     if (app.git_branch.name()) |branch| {
         shell.git_branch = branch;
         shell.git_worktree = "main";

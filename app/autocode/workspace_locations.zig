@@ -285,6 +285,7 @@ fn openResolved(app: *Workbench, kind: Kind, location: []const u8, span: *const 
     close(app);
     app.workspace_path = owned;
     app.worker = worker;
+    app.startup_title_pending = app.editor.startup_loading;
     app.shell.project_name = path.basename(owned);
     app.shell.workspace.tree_root_name = app.shell.project_name;
     app.shell.absolute_root = owned;
@@ -340,6 +341,8 @@ pub fn close(app: *Workbench) void {
         app.allocator.destroy(worker);
     }
     app.worker = null;
+    app.startup_preview_generation = null;
+    app.startup_title_pending = false;
     app.git_history_request.reset(app);
     app.git_remote.deinit(app);
     @import("workspace_scan_host.zig").clearFinder(app);

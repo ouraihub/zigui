@@ -42,6 +42,8 @@ Remove-Item Env:AUTOCODE_LOG_CONSOLE
 
 恢复到可见的文本标签时，另外输出一条 `autocode.startup.document`：`frame_built` 是内容就绪并完成视图构建的时刻（从 `main` 起算，不是提交或上屏时间），`editable` 表示该帧是否装入了可编辑缓冲区，`index`、`highlight`、`editor` 是各自耗时。窗口的第一帧可能只有加载状态。
 
+恢复可见的文件标签时，正常情况下先提交文件内容，再加载目录树和 Git；窗口不可见或渲染迟迟未完成时，不会一直等待。`autocode.startup.workspace` 分别记录文件帧提交（`document_presented`）、目录树就绪（`tree`）、分支显示（`git_branch`）和行标记结果（`git_markers`）；无对应结果时不输出该项。
+
 测完运行 `Remove-Item Env:AUTOCODE_STARTUP_TIMING` 恢复默认行为。比较多次启动时保持同一 EXE 和配置，分别记录首次运行和后续运行。
 
 ## 参考与来源

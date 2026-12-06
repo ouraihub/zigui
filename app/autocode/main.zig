@@ -229,6 +229,7 @@ pub fn main(init: std.process.Init) !void {
             .ptr = &app,
             .before = Workbench.beforeFrame,
             .after = Workbench.afterFrame,
+            .painted = Workbench.painted,
             .settings_changed = settings_window.settingsChanged,
             .allow_close = Workbench.allowClose,
             .before_destroy = Workbench.beforeDestroy,

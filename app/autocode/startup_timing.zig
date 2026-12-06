@@ -48,6 +48,7 @@ pub const Detail = enum {
 };
 
 pub const DocumentPart = enum { index, highlight, editor };
+pub const WorkspacePart = enum { document_presented, tree, git_branch, git_markers };
 
 const Sample = struct {
     target: ?*i128 = null,
@@ -80,6 +81,8 @@ pub const Timing = struct {
     frame_part_started: i128 = 0,
     frame_part_ns: [frame_parts.len]i128 = @splat(0),
     document: ?Document = null,
+    workspace_generation: ?u64 = null,
+    workspace_ready: std.EnumSet(WorkspacePart) = .empty,
     reported: bool = false,
     window_phase: ?Window.StartupPhase = null,
     phase_started: i128 = 0,
@@ -111,6 +114,20 @@ pub const Timing = struct {
 
     pub fn trackDocument(self: *Timing, generation: u64) void {
         self.document = .{ .generation = generation };
+        self.workspace_generation = generation;
+    }
+
+    pub fn documentPresented(self: *Timing, generation: u64) void {
+        if (self.workspace_generation == generation) self.workspaceReady(.document_presented);
+    }
+
+    pub fn workspaceReady(self: *Timing, part: WorkspacePart) void {
+        if (self.workspace_generation == null or self.workspace_ready.contains(part)) return;
+        self.workspace_ready.insert(part);
+        var buf: [128]u8 = undefined;
+        var w: Writer = .fixed(&buf);
+        w.print("autocode.startup.workspace unit=us {s}={d}\n", .{ @tagName(part), micros(nowNs(self.io) - self.started) }) catch return;
+        emit(w.buffered());
     }
 
     pub fn measureDocument(timing: ?*Timing, generation: u64, part: DocumentPart) Sample {

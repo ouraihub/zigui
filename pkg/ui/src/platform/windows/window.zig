@@ -54,6 +54,8 @@ pub const FrameHooks = struct {
     ptr: *anyopaque,
     before: *const fn (*anyopaque) void,
     after: *const fn (*anyopaque) void,
+    /// Called after a paint attempt; `visible` means a frame was submitted to a visible HWND.
+    painted: ?*const fn (*anyopaque, bool) void = null,
     settings_changed: ?*const fn (*anyopaque) void = null,
     /// Return false to defer a user close request. Programmatic teardown is unaffected.
     allow_close: ?*const fn (*anyopaque) bool = null,
@@ -373,6 +375,10 @@ pub const Window = struct {
         };
     }
 
+    pub fn canPresent(self: *const Window) bool {
+        return w.IsWindowVisible(self.hwnd) != 0 and w.IsIconic(self.hwnd) == 0;
+    }
+
     /// Adds a deadline after frame callbacks, without postponing a timer requested by the view.
     pub fn requestFrameAfter(self: *Window, delay_ms: u32) void {
         if (self.closed) return;
@@ -489,9 +495,12 @@ pub const Window = struct {
                 self.log.info("ui.window.dpi_changed", .{ .dpi = w.hiword(wp) });
             },
             w.WM_PAINT => {
-                const renderer = rendering.present(self) orelse return 0;
+                const result = rendering.present(self);
+                const visible = self.frames != 0 and self.canPresent();
+                if (self.frame_hooks) |hooks| if (hooks.painted) |painted| painted(hooks.ptr, result != null and visible);
+                const renderer = result orelse return 0;
                 if (self.startup_observer) |observer| {
-                    if (!self.startup_presented and self.frames != 0 and w.IsWindowVisible(self.hwnd) != 0 and w.IsIconic(self.hwnd) == 0) {
+                    if (!self.startup_presented and visible) {
                         self.startup_presented = true;
                         if (!self.startup_initializing) self.startup_observer = null;
                         observer.notify(observer.ptr, .{ .presented = renderer });

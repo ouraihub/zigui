@@ -74,6 +74,8 @@ pub const Workbench = struct {
     recent: ?struct { history: *@import("recent_projects.zig").History, dir: std.Io.Dir } = null,
     worker: ?*project.Worker = null,
     startup_timing: ?*StartupTiming = null,
+    startup_preview_generation: ?u64 = null,
+    startup_title_pending: bool = false,
     generation: base.Generation = .{},
     search_generation: base.Generation = .{},
     snapshot: ?project.Snapshot = null,
@@ -202,16 +204,26 @@ pub const Workbench = struct {
                 update.git_panel = null;
             }
         }
+        const received_tree = update.tree != null;
+        file_scan.receiveTree(self, &update.tree);
+        const tracked = if (self.startup_timing) |t| if (t.workspace_generation == self.generation.value) t else null else null;
+        if (received_tree and self.shell.workspace.status == .ready) if (tracked) |t| t.workspaceReady(.tree);
         if (update.branch) |branch| {
             self.git_branch = branch;
+            self.startup_title_pending = false;
             @import("title_worktree_host.zig").updateTitle(self);
+            if (self.shell.git_branch != null) if (tracked) |t| t.workspaceReady(.git_branch);
         }
-        file_scan.receiveTree(self, &update.tree);
         const space = &self.shell.workspace;
         defer if (update.git) |markers| {
-            if (space.selection != null and self.generation.isCurrent(update.git_generation)) {
+            const matches = if (update.git_version) |version|
+                self.bytes != null and std.mem.eql(u8, &version, &project.editor_file.digest(self.bytes.?))
+            else
+                true;
+            if (space.selection != null and self.generation.isCurrent(update.git_generation) and matches) {
                 if (self.git_marks) |old| self.allocator.free(old);
                 self.git_marks = markers catch null;
+                if (self.git_marks != null) if (tracked) |t| t.workspaceReady(.git_markers);
                 update.git = null;
                 space.git_markers = self.git_marks;
                 space.git_markers_due = self.window.ctx.time_ms +| @as(u64, @intFromFloat(self.config.editor.number(.git_gutter_debounce, null)));
@@ -329,6 +341,10 @@ pub const Workbench = struct {
 
     pub fn afterFrame(ptr: *anyopaque) void {
         const self: *Workbench = @ptrCast(@alignCast(ptr));
+        if (self.startup_preview_generation) |generation| {
+            if (!self.generation.isCurrent(generation) or !self.shell.workspace_open or
+                self.shell.active_tab != .workspace or !self.window.canPresent()) self.releaseStartupScan();
+        }
         if (self.startup_timing) |t| {
             const space = &self.shell.workspace;
             if (space.preview == .lines and self.shell.workspace_open and self.shell.active_tab == .workspace) {
@@ -503,6 +519,22 @@ pub const Workbench = struct {
     /// Queues a workspace-relative preview on the current worker; copies the path.
     pub fn openPreview(self: *Workbench, requested: []const u8, target: ?definitions.Pending) void {
         self.openPreviewFrom(requested, target, .direct);
+    }
+
+    pub fn painted(ptr: *anyopaque, visible: bool) void {
+        const self: *Workbench = @ptrCast(@alignCast(ptr));
+        const space = &self.shell.workspace;
+        if (self.shell.workspace_open and self.shell.active_tab == .workspace and space.preview == .lines and visible) {
+            if (self.startup_timing) |t| t.documentPresented(self.generation.value);
+        }
+        if (self.startup_preview_generation) |generation| {
+            if (!self.generation.isCurrent(generation) or (visible and space.preview != .loading)) self.releaseStartupScan();
+        }
+    }
+
+    fn releaseStartupScan(self: *Workbench) void {
+        self.startup_preview_generation = null;
+        if (self.worker) |worker| worker.releaseStartupScan();
     }
 
     pub fn openPreviewFrom(self: *Workbench, requested: []const u8, target: ?definitions.Pending, source: @import("autocode_shell").PreviewSource) void {
