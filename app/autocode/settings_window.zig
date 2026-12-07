@@ -20,7 +20,13 @@ pub const LogMemorySink = @import("log_viewer_memory.zig").Sink;
 
 /// Borrows the startup logs directory and memory mirror until the workbench is deinitialized.
 pub fn installLogViewer(self: *Workbench, folder: ?std.Io.Dir, memory: *LogMemorySink) void {
-    self.shell.preferences.logs.source = .{ .io = self.io, .folder = folder, .memory = memory, .recent = LogMemorySink.recent };
+    self.shell.preferences.logs.source = .{
+        .io = self.io,
+        .folder = folder,
+        .memory = memory,
+        .recent = LogMemorySink.recent,
+        .local_seconds = @import("platform/windows/log_viewer_time.zig").localSeconds,
+    };
 }
 
 pub fn displayLocale(config: *const settings.Config, override: ?Locale) Locale {

@@ -27,13 +27,21 @@ const Fixture = struct {
             .{ .raw = begin, .order_time = 1, .ts = 1, .level = .info, .event = "app.search.started", .trace = 0xabcdef0000000001, .layer = "app" },
         });
     }
+
+    fn localSeconds(ts: i64) ?u32 {
+        return switch (ts) {
+            3 => 23 * 3600 + 59 * 60 + 59,
+            1 => 0,
+            else => null,
+        };
+    }
 };
 
 test "log viewer shows preferences when hidden and exposes structured rows when enabled" {
     const t = std.testing;
     var fixture: Fixture = .{};
     defer fixture.page.deinit();
-    fixture.page.logs.source = .{ .io = t.io, .folder = null, .memory = &fixture, .recent = Fixture.recent };
+    fixture.page.logs.source = .{ .io = t.io, .folder = null, .memory = &fixture, .recent = Fixture.recent, .local_seconds = Fixture.localSeconds };
     var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 900, .h = 680 } });
     defer tester.deinit();
     const view = ui.View.init(&fixture, Fixture.draw);
@@ -52,6 +60,8 @@ test "log viewer shows preferences when hidden and exposes structured rows when 
     try tester.expectText("app.search.started");
     try tester.expectText("app.search.failed");
     try tester.expectText("Failed 67 ms · E0009");
+    try tester.expectText("23:59:59");
+    try tester.expectText("00:00:00");
     try tester.expectText("ui.search.step");
     try t.expect(!tester.has(begin));
     try tester.click("Filter by event");
@@ -126,7 +136,7 @@ test "log viewer refresh reads disk without appending and preserves filters" {
     defer fixture.page.deinit();
     fixture.page.showLogs();
     fixture.page.logs.visible = true;
-    fixture.page.logs.source = .{ .io = t.io, .folder = temp.dir, .memory = &fixture, .recent = Fixture.recent };
+    fixture.page.logs.source = .{ .io = t.io, .folder = temp.dir, .memory = &fixture, .recent = Fixture.recent, .local_seconds = Fixture.localSeconds };
     fixture.page.logs.refresh(t.allocator);
     var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 850, .h = 670 } });
     defer tester.deinit();

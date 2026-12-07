@@ -14,6 +14,7 @@ pub const State = struct {
         folder: ?std.Io.Dir,
         memory: *anyopaque,
         recent: *const fn (*anyopaque, std.mem.Allocator) std.mem.Allocator.Error![]const Row,
+        local_seconds: *const fn (i64) ?u32,
     };
 
     visible: bool = false,
@@ -182,7 +183,7 @@ pub const State = struct {
         ui.textf(c, .{ .size = rowFont(c), .color = c.theme.muted, .wrap = true }, "{s}{d}{s}", .{
             tr(l, "Recent ", "最近 "),
             count,
-            tr(l, " records · refreshes every 2 s", " 条 · 每 2 秒刷新"),
+            tr(l, " records · Local time · refreshes every 2 s", " 条 · 本地时间 · 每 2 秒刷新"),
         });
         heading.end();
         const controls = ui.div(c).gap(m.gap).shrink(0).itemsStart();
@@ -334,7 +335,8 @@ pub const State = struct {
         if (expanded) _ = box.row().gap(2 * gap).itemsCenter();
         const meta = ui.div(c).row().gap(gap).itemsCenter().shrink(0);
         var time: [8]u8 = undefined;
-        const time_text = if (row.ts) |ts| own(c, logTime(&time, ts)) else "—";
+        const seconds = if (row.ts) |ts| if (self.source) |source| source.local_seconds(ts) else null else null;
+        const time_text = if (seconds) |value| own(c, logTime(&time, value)) else "—";
         column(c, time_text, "00:00:00", c.theme.muted);
         const level = if (row.level) |value| switch (value) {
             .debug => "DEBUG",
@@ -448,8 +450,7 @@ fn traceHex(buf: *[16]u8, id: data.Trace) []const u8 {
     return std.fmt.bufPrint(buf, "{x:0>16}", .{id}) catch unreachable;
 }
 
-fn logTime(buf: *[8]u8, ts_ms: i64) []const u8 {
-    const seconds: u32 = @intCast(@mod(@divFloor(ts_ms, 1000), 86400));
+fn logTime(buf: *[8]u8, seconds: u32) []const u8 {
     const parts = [_]u32{ seconds / 3600, seconds / 60 % 60, seconds % 60 };
     buf.* = "00:00:00".*;
     for (parts, [_]usize{ 0, 3, 6 }) |part, offset| {
@@ -489,11 +490,4 @@ fn summary(c: *ui.Context, l: Locale, row: data.Row) []const u8 {
         c.alloc().print("{s} · {s}", .{ title, code }) catch title
     else
         title;
-}
-
-test "log viewer shows fixed-width UTC time for all clock values" {
-    var time: [8]u8 = undefined;
-    try std.testing.expectEqualStrings("23:59:59", logTime(&time, 86_399_999));
-    try std.testing.expectEqualStrings("00:00:00", logTime(&time, 86_400_000));
-    try std.testing.expectEqualStrings("23:59:59", logTime(&time, -1));
 }
