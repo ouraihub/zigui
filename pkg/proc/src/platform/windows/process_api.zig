@@ -79,3 +79,5 @@ pub extern "kernel32" fn DeleteProcThreadAttributeList(*AttributeList) callconv(
 pub extern "kernel32" fn WaitForSingleObject(w.HANDLE, timeout_ms: u32) callconv(.winapi) u32;
 pub extern "kernel32" fn GetExitCodeProcess(w.HANDLE, code: *u32) callconv(.winapi) w.BOOL;
 pub extern "kernel32" fn GetProcessId(w.HANDLE) callconv(.winapi) u32;
+pub extern "kernel32" fn OpenProcess(access: u32, inherit: w.BOOL, pid: u32) callconv(.winapi) ?w.HANDLE;
+pub extern "kernel32" fn IsProcessInJob(w.HANDLE, w.HANDLE, *w.BOOL) callconv(.winapi) w.BOOL;

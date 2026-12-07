@@ -115,6 +115,25 @@ fn validateBrowserUrl(url: []const u8) !void {
         return error.InvalidInput;
 }
 
+/// Managed servers are observed on IPv4 loopback; avoid localhost's IPv6 fallback.
+pub fn serverPort(url: []const u8) !u16 {
+    validateBrowserUrl(url) catch return error.ServerUrlInvalid;
+    const parsed = std.Uri.parse(url) catch return error.InvalidInput;
+    const host = switch (parsed.host orelse return error.InvalidInput) {
+        .raw, .percent_encoded => |value| value,
+    };
+    if (!std.mem.eql(u8, host, "127.0.0.1")) return error.ServerUrlInvalid;
+    const port = parsed.port orelse return error.ServerUrlInvalid;
+    return if (port != 0) port else error.ServerUrlInvalid;
+}
+
+test "attach browser requires an explicit IPv4 loopback port for a managed server" {
+    const t = std.testing;
+    try t.expectEqual(@as(u16, 5173), try serverPort("http://127.0.0.1:5173/app"));
+    for ([_][]const u8{ "http://localhost:5173/", "http://127.0.0.1/", "http://127.0.0.1:0/" }) |url|
+        try t.expectError(error.ServerUrlInvalid, serverPort(url));
+}
+
 test "attach browser rejects ambiguous or nonlocal page URLs" {
     try validateBrowserUrl("http://127.0.0.1:3000/index.html");
     try validateBrowserUrl("https://localhost:8443/");

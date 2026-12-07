@@ -61,7 +61,7 @@ pub fn drawBody(s: *Shell, c: *ui.Context) ui.Id {
         s.terminal_frame_dock = dock;
         s.terminal_below_debugger = debugger_terminal;
     }
-    s.debugger.build_in_terminal = open and side == .debugger and dock != null and s.debugger.show_build;
+    s.debugger.build_in_terminal = open and side == .debugger and dock != null and s.debugger.show_build and !s.debugger.server_output;
     s.terminal_focus = 0;
 
     // Reserve space for the center and the invoked terminal before other side docks.

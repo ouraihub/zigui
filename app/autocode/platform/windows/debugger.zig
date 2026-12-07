@@ -8,7 +8,6 @@ const files = @import("autocode_project").editor_file;
 const store = @import("debugger_breakpoints.zig");
 const E = @import("autocode_settings_contract").editor;
 
-const Session = @import("debugger_session.zig").Session;
 const Slot = @import("debugger_slot.zig").Slot;
 const picker = @import("debugger_picker.zig");
 const paths = @import("debugger_paths.zig");
@@ -68,6 +67,7 @@ pub const Host = struct {
         view.selected = self.active;
         view.can_create = !pending and self.available() != null;
         view.can_rerun = !pending and if (slot) |s| s.session == null and s.prep.attach == null and currentSource(app, s) else false;
+        view.server_output = if (slot) |s| s.server != null else false;
         if (view.open and !pending) self.restoreLine(app, if (choices.preferred != null) source else null);
         if (slot) |s| {
             view.status = s.status;
@@ -79,10 +79,15 @@ pub const Host = struct {
 
     fn refresh(_: *Host, app: *Workbench, slot: *Slot, active: bool) void {
         const view = &app.shell.debugger;
-        if (slot.task != null and slot.refreshTask() and slot.standalone == null and currentSource(app, slot)) {
-            slot.checkLaunch(app.language.runtime.?) catch {
-                slot.status = .failed;
-            };
+        if (slot.task != null) {
+            if (slot.refreshTask() and slot.standalone == null and currentSource(app, slot)) {
+                slot.checkLaunch(app.language.runtime.?) catch {
+                    slot.status = .failed;
+                };
+            } else if (slot.server != null and slot.task == null) {
+                slot.release();
+                return;
+            }
         }
         if (slot.session) |*session| {
             const state = session.snapshot();
@@ -211,28 +216,19 @@ pub const Host = struct {
             slot.status = .changed;
             return;
         }
-        slot.ready = false;
-        if (slot.task) |task| {
-            task.begin();
-            slot.status = .building;
+        slot.advance(app.language.runtime.?, view.trace.enabled) catch |err| {
+            slot.release();
+            slot.status = failureForSession(err);
+            return;
+        };
+        if (slot.status == .building) {
             view.show_build = true;
             view.take_terminal = slot.standalone == null;
-            return;
         }
         const p = &slot.prep;
-        const plan = p.result catch return;
-        slot.session = .{ .p = p, .plan = plan };
-        const session = &slot.session.?;
-        session.log.setEnabled(app.io, view.trace.enabled);
-        session.thread = std.Thread.spawn(.{}, Session.run, .{session}) catch {
-            slot.session = null;
-            slot.status = .failed;
-            return;
-        };
-        if (p.line != 0) store.save(app, p.source, p.line) catch {
+        if (slot.session != null and p.line != 0) store.save(app, p.source, p.line) catch {
             view.breakpoint_store_failed = true;
         };
-        slot.status = .starting;
     }
 
     pub fn stop(self: *Host, app: *Workbench) void {
@@ -352,6 +348,10 @@ pub const Host = struct {
             else => "",
         };
         const task = if (previous) |s| s.standalone else if (input == .task) input.task else null;
+        const server = if (previous) |s| s.server else if (input == .manual and adapter == .browser)
+            try self.launcher.selectedServer(app)
+        else
+            null;
         const configured = if (previous) |s| s.configured else input != .manual or source.len == 0;
         const policy: picker.Policy = .{ .app = app };
         const cwd = if (previous) |s| s.prep.cwd else switch (input) {
@@ -427,12 +427,11 @@ pub const Host = struct {
         slot.prep.cwd = try a.dupe(u8, cwd);
         const args = if (previous) |s| s.prep.args else if (input == .scenario) input.scenario.args else &.{};
         slot.prep.args = try cloneArgs(a, args);
-        if (task) |spec| slot.standalone = .{
-            .label = try a.dupe(u8, spec.label),
-            .command = try a.dupe(u8, spec.command),
-            .args = try cloneArgs(a, spec.args),
-            .cwd = if (spec.cwd) |dir| try a.dupe(u8, dir) else null,
-        };
+        if (task) |spec| slot.standalone = try spec.clone(a);
+        if (server) |spec| {
+            slot.server_port = try paths.serverPort(slot.prep.page_url.?);
+            slot.server = try spec.clone(a);
+        }
         if (input == .attach) {
             const relative = try picker.workspaceRelative(a, root, input.attach.path);
             if (relative) |path| if (!policy.permits(path)) return error.Restricted;
@@ -473,7 +472,8 @@ fn valid(app: *const Workbench, slot: *const Slot) bool {
     return app.language.runtime != null and app.workspace_trust.inode == p.inode and std.mem.eql(u8, root, p.root) and
         (p.source.len == 0 or adapter_policy.allows(app.config, p.source, p.adapter)) and
         policy.permits(p.source) and ((p.adapter == .browser and p.attach == null) or policy.permits(p.target)) and
-        policy.permits(p.cwd) and (slot.standalone == null or policy.permits(slot.standalone.?.cwd orelse ""));
+        policy.permits(p.cwd) and (slot.standalone == null or policy.permits(slot.standalone.?.cwd orelse "")) and
+        (slot.server == null or (policy.permits(catalog.tasks_path) and policy.permits(slot.server.?.cwd orelse "")));
 }
 
 fn currentSource(app: *const Workbench, slot: *const Slot) bool {

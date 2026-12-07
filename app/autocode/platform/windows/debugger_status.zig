@@ -18,6 +18,7 @@ pub fn failureForSession(err: anyerror) Status {
         error.AttachFailed => .attach_failed,
         error.AttachDetachFailed => .detach_failed,
         error.UnverifiedBreakpoint => .unverified,
+        error.ServerUrlInvalid => .server_url_invalid,
         error.TcpTimeout => .tcp_timed_out,
         error.TcpUnavailable, error.TcpWrongProcess => .incompatible,
         else => .failed,

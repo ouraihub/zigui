@@ -198,6 +198,16 @@ pub fn processId(self: *const Child) u32 {
     return api.GetProcessId(self.process);
 }
 
+/// True only for a live process in this child's job, including descendants.
+pub fn ownsProcess(self: *const Child, pid: u32) bool {
+    const job = self.job orelse return false;
+    const process = api.OpenProcess(0x00101000, .FALSE, pid) orelse return false;
+    defer w.CloseHandle(process);
+    var member: w.BOOL = .FALSE;
+    return api.IsProcessInJob(process, job, &member).toBool() and member.toBool() and
+        api.WaitForSingleObject(process, 0) == api.wait_timeout;
+}
+
 /// Requests termination of the entire job, even if the root process has already exited.
 /// Idempotent. Does not close the pipes or wait for exit.
 pub fn terminate(self: *Child) void {

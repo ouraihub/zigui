@@ -45,6 +45,8 @@ pub const State = struct {
     allowed: bool = false,
     notice: ?View.Status = null,
     attach_adapter: ?View.Adapter = null,
+    server_tasks: []const []const u8 = &.{},
+    server_task: ?usize = null,
 
     pub fn reset(self: *State, mode: Mode) void {
         self.mode = mode;
@@ -374,6 +376,7 @@ fn drawNodeFields(view: *View, c: *ui.Context, l: Locale, attach: bool, adapter:
         }
         const url = tr(l, "Local page URL", "本机页面 URL");
         _ = ui.textField(c, url, &view.browser_url.?, .{ .key = "browser-url", .placeholder = "http://127.0.0.1:3000/" });
+        if (!attach) drawServerTask(view, c, l);
     }
     if (!attach) return;
     const port = if (browser) &view.browser_port else &view.inspector_port;
@@ -388,6 +391,25 @@ fn drawNodeFields(view: *View, c: *ui.Context, l: Locale, attach: bool, adapter:
     const field = ui.div(c).w(80);
     defer field.end();
     _ = ui.textField(c, label, &port.*.?, .{ .key = "inspector-port", .placeholder = if (browser) "9222" else "9229" });
+}
+
+fn drawServerTask(view: *View, c: *ui.Context, l: Locale) void {
+    const state = &view.launcher;
+    const label = tr(l, "Development server task", "开发服务器任务");
+    ui.text(c, label, .{});
+    const names = c.alloc().alloc([]const u8, state.server_tasks.len + 1) catch @panic("debugger task labels");
+    names[0] = tr(l, "Do not start a server", "不启动服务器");
+    @memcpy(names[1..], state.server_tasks);
+    const selected = if (state.server_task) |i| i + 1 else 0;
+    const choice = ui.select(c, label, names, selected, .{ .key = "server-task", .width = 280, .disabled = names.len == 1 });
+    if (choice.picked) |i| {
+        state.server_task = if (i > 0) i - 1 else null;
+        state.notice = null;
+    }
+    if (state.failed) ui.text(c, tr(l, "Could not read tasks.json.", "无法读取 tasks.json。"), .{ .color = c.theme.muted });
+    if (state.server_task != null) ui.text(c, tr(l, "Use http://127.0.0.1:<port>/ with the task’s fixed port.", "请在页面 URL 中填写 127.0.0.1 和任务监听的固定端口。"), .{ .wrap = true, .color = c.theme.muted });
+    if (ui.button(c, tr(l, "Edit tasks.json", "编辑 tasks.json"), .{ .key = "server-edit-tasks", .disabled = !state.allowed }).clicked)
+        view.request = .edit_tasks;
 }
 
 fn browseField(c: *ui.Context, l: Locale, key: []const u8, label: []const u8, hint: []const u8, browse: []const u8, value: *ui.EditBuffer, disabled: bool) bool {

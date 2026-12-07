@@ -36,6 +36,17 @@ pub const Task = struct {
     command: []const u8,
     args: []const []const u8 = &.{},
     cwd: ?[]const u8 = null,
+
+    pub fn clone(self: Task, a: Allocator) !Task {
+        const args = try a.alloc([]const u8, self.args.len);
+        for (args, self.args) |*out, arg| out.* = try a.dupe(u8, arg);
+        return .{
+            .label = try a.dupe(u8, self.label),
+            .command = try a.dupe(u8, self.command),
+            .args = args,
+            .cwd = if (self.cwd) |dir| try a.dupe(u8, dir) else null,
+        };
+    }
 };
 
 pub const Catalog = struct {

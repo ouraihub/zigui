@@ -157,12 +157,16 @@ test "debugger panel browser launch asks for a local page and browser instead of
     scene.state.launcher.allowed = true;
     scene.state.setLaunchChoices(State.Adapter.Set.initMany(&.{ .node, .browser }), .node);
     scene.state.source = "main.ts";
+    scene.state.launcher.server_tasks = &.{"Start local site"};
     var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 900, .h = 650 } });
     defer tester.deinit();
     tester.frame(ui.View.init(&scene, Harness.draw));
     try tester.click("Choose debug adapter");
     try tester.click("Browser (Chrome / Edge)");
     try tester.expectText("Local page URL");
+    try tester.click("Development server task");
+    try tester.click("Start local site");
+    try t.expectEqual(@as(?usize, 0), scene.state.launcher.server_task);
     try tester.expectText("Browse for Chrome or Edge");
     try tester.expectText("Breakpoint line (optional)");
     try t.expect(!tester.has("Browser debug port"));

@@ -35,6 +35,8 @@ pub const State = struct {
     pub fn clear(self: *State, app: *App) void {
         const launcher = &app.shell.debugger.launcher;
         launcher.rows = &.{};
+        launcher.server_tasks = &.{};
+        launcher.server_task = null;
         launcher.failed = false;
         launcher.has_history = false;
         if (self.rows) |*a| a.deinit();
@@ -46,7 +48,7 @@ pub const State = struct {
     pub fn sync(self: *State, app: *App, history: ?[]const u8) void {
         const view = &app.shell.debugger;
         const launcher = &view.launcher;
-        if (!view.setup or !launcher.allowed or launcher.mode == .launch) {
+        if (!view.setup or !launcher.allowed) {
             if (self.mode != null) self.clear(app);
             return;
         }
@@ -57,6 +59,17 @@ pub const State = struct {
             launcher.failed = true;
         };
         app.window.waker().wake();
+    }
+
+    pub fn selectedServer(self: *const State, app: *const App) !?catalog.Task {
+        const index = app.shell.debugger.launcher.server_task orelse return null;
+        if (self.mode != .launch) return error.InvalidInput;
+        const entries = self.entries orelse return error.InvalidInput;
+        if (index >= entries.tasks.len) return error.InvalidInput;
+        const task = entries.tasks[index];
+        const policy: Policy = .{ .app = app };
+        if (!policy.permits(catalog.tasks_path) or !policy.permits(task.cwd orelse "")) return error.Restricted;
+        return task;
     }
 
     fn populate(self: *State, app: *App, history: ?[]const u8) !void {
@@ -101,7 +114,14 @@ pub const State = struct {
                 }
                 std.mem.sort(Row, rows.items, {}, attachLessThan);
             },
-            .launch => unreachable,
+            .launch => {
+                self.entries = try catalog.load(app.allocator, app.io, root, policy);
+                const entries = &self.entries.?;
+                launcher.failed = entries.tasks_error != null;
+                const labels = try a.alloc([]const u8, entries.tasks.len);
+                for (labels, entries.tasks) |*label, task| label.* = task.label;
+                launcher.server_tasks = labels;
+            },
         }
         launcher.rows = rows.items;
     }

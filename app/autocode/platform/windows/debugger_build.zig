@@ -5,6 +5,7 @@ const base = @import("zigui_base");
 const View = @import("autocode_shell").Debugger;
 const launch = @import("../../lsp/launch.zig");
 const uri = @import("../../lsp/uri.zig");
+const tcp = @import("debugger_tcp.zig");
 
 const Io = std.Io;
 const Dir = Io.Dir;
@@ -16,14 +17,16 @@ pub const Kind = View.Build;
 pub const max_error = 192;
 const build_deadline_ms: u64 = 15 * 60 * 1000;
 const poll_ms: u64 = 50;
+const server_deadline_ms = 30_000;
 
-pub const Status = enum { checking, ready, running, succeeded, failed, canceled, missing, changed };
+pub const Status = enum { checking, ready, running, serving, succeeded, failed, canceled, missing, changed };
 
 pub const Snapshot = struct {
     status: Status = .checking,
     inspection: View.Inspection.Snapshot = .{},
     exit_code: ?u32 = null,
     deadline: u64 = 0,
+    failure: ?anyerror = null,
     error_text: [max_error]u8 = undefined,
     error_len: usize = 0,
 
@@ -43,6 +46,7 @@ pub const Options = struct {
     root_inode: Io.File.INode,
     kind: Kind,
     task: ?@import("debugger_catalog.zig").Task = null,
+    server_port: ?u16 = null,
     waker: ?base.Waker = null,
 };
 
@@ -61,6 +65,7 @@ pub const Run = struct {
     cwd: []const u8,
     env: Map,
     waker: ?base.Waker,
+    server_port: ?u16,
     thread: std.Thread = undefined,
     canceled: std.atomic.Value(bool) = .init(false),
     started: std.atomic.Value(bool) = .init(false),
@@ -88,6 +93,7 @@ pub const Run = struct {
             .cwd = undefined,
             .env = undefined,
             .waker = options.waker,
+            .server_port = options.server_port,
         };
         errdefer self.arena.deinit();
         const a = self.arena.allocator();
@@ -116,7 +122,7 @@ pub const Run = struct {
         self.mutex.lockUncancelable(self.io);
         if (self.result.status == .ready and !self.canceled.load(.acquire)) {
             self.result.status = .running;
-            self.result.deadline = GetTickCount64() + build_deadline_ms;
+            self.result.deadline = GetTickCount64() + if (self.server_port != null) @as(u64, server_deadline_ms) else build_deadline_ms;
             self.started.store(true, .release);
             if (self.waker) |waker| waker.wake();
         }
@@ -174,7 +180,7 @@ pub const Run = struct {
         const code = self.execute() catch |err| return self.setFailure(err);
         self.mutex.lockUncancelable(self.io);
         self.result.exit_code = code;
-        self.result.status = if (code == 0) .succeeded else .failed;
+        self.result.status = if (code == 0 and self.server_port == null) .succeeded else .failed;
         self.result.deadline = 0;
         self.mutex.unlock(self.io);
     }
@@ -193,6 +199,7 @@ pub const Run = struct {
         if (self.args.len >= argv.len) return error.InvalidInput;
         argv[0] = candidate.path;
         @memcpy(argv[1..][0..self.args.len], self.args);
+        if (self.server_port) |port| _ = try tcp.serviceListening(self.gpa, port, null);
         var child = try proc.Child.spawn(self.gpa, .{ .argv = argv[0 .. self.args.len + 1], .env = &self.env, .cwd = self.cwd });
         defer child.deinit();
         child.closeStdin();
@@ -206,8 +213,21 @@ pub const Run = struct {
             child.terminate();
             stderr.join();
         }
+        const deadline = self.snapshot().deadline;
+        var listening = false;
         while (!self.canceled.load(.acquire)) {
-            if (GetTickCount64() >= self.snapshot().deadline) return error.BuildTimedOut;
+            if (self.server_port) |port| {
+                const ready = try tcp.serviceListening(self.gpa, port, &child);
+                if (ready and !listening) {
+                    listening = true;
+                    self.mutex.lockUncancelable(self.io);
+                    self.result.status = .serving;
+                    self.result.deadline = 0;
+                    self.mutex.unlock(self.io);
+                    if (self.waker) |waker| waker.wake();
+                }
+                if (!listening and GetTickCount64() >= deadline) return error.ServerTimedOut;
+            } else if (GetTickCount64() >= deadline) return error.BuildTimedOut;
             if (try child.waitTimeout(poll_ms)) |code| return code;
         }
         child.terminate();
@@ -235,6 +255,7 @@ pub const Run = struct {
             error.WorkspaceChanged, error.ExecutableChanged => .changed,
             else => .failed,
         };
+        self.result.failure = err;
         const name = @errorName(err);
         self.result.error_len = @min(name.len, self.result.error_text.len);
         @memcpy(self.result.error_text[0..self.result.error_len], name[0..self.result.error_len]);

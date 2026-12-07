@@ -30,6 +30,7 @@ pub const State = struct {
     preferred_adapter: ?Adapter = null,
     build: Build = .none,
     build_output: ?*const Inspection.Snapshot = null,
+    server_output: bool = false,
     build_in_terminal: bool = false,
     show_build: bool = true,
     icons: ?*ui.SvgCache = null,
@@ -64,82 +65,7 @@ pub const State = struct {
         status: Status = .idle,
     };
 
-    pub const Status = enum {
-        idle,
-        restricted,
-        no_source,
-        disabled,
-        invalid,
-        preparing,
-        building,
-        build_failed,
-        build_missing,
-        adapter_missing,
-        missing,
-        changed,
-        incompatible,
-        unverified,
-        starting,
-        running,
-        breakpoint,
-        paused,
-        stopped,
-        ended,
-        timed_out,
-        tcp_timed_out,
-        failed,
-        docs_failed,
-        picker_failed,
-        invalid_target_selection,
-        invalid_tool_selection,
-        invalid_directory_selection,
-        config_failed,
-        attach_failed,
-        detach_failed,
-
-        fn label(self: Status, l: Locale) []const u8 {
-            return switch (self) {
-                .idle => tr(l, "Select a debug target and breakpoint line.", "请选择调试目标和断点行。"),
-                .restricted => tr(l, "Open and trust a local workspace to debug.", "请打开并信任本地工作区后再调试。"),
-                .no_source => tr(l, "Select a saved source file in a registered language.", "请选择已保存的已注册语言源文件。"),
-                .disabled => tr(l, "This adapter is not selected in Debuggers for the language.", "此语言的「调试器」设置未选择该适配器。"),
-                .invalid => tr(l, "Check the target path and breakpoint line.", "请检查目标路径和断点行。"),
-                .preparing => tr(l, "Checking the adapter and target…", "正在检查调试适配器和目标…"),
-                .building => tr(l, "Building debug target…", "正在构建调试目标…"),
-                .build_failed => tr(l, "Error: Build failed", "错误：构建失败"),
-                .build_missing => tr(l, "Build tool not found outside this workspace.", "未在工作区外找到构建工具。"),
-                .adapter_missing => tr(l, "Debug adapter not found. Check its installation or executable path.", "未找到调试适配器，请检查安装或可执行文件路径。"),
-                .missing => tr(l, "Target or runtime not found. Check the path and build compiled targets first.", "未找到目标或运行时。请检查路径，并先构建需要编译的目标。"),
-                .changed => tr(l, "Workspace, adapter or target changed. Start a new session.", "工作区、适配器或目标已更改，请重新启动调试。"),
-                .incompatible => tr(l, "The adapter does not support this DAP profile.", "此适配器不支持当前 DAP 配置。"),
-                .unverified => tr(l, "Breakpoint not verified. Check the source line and debug symbols.", "断点未验证，请检查源码行与调试符号。"),
-                .starting => tr(l, "Starting the debugger and setting the breakpoint…", "正在启动调试器并设置断点…"),
-                .running => tr(l, "Running", "运行中"),
-                .breakpoint => tr(l, "Breakpoint hit", "已命中断点"),
-                .paused => tr(l, "Paused by the debugger", "调试器已暂停"),
-                .stopped => tr(l, "Stopped", "已停止"),
-                .ended => tr(l, "Debug target exited", "调试目标已退出"),
-                .timed_out => tr(l, "The adapter did not respond in time.", "调试适配器响应超时。"),
-                .tcp_timed_out => tr(l, "Could not connect to the local TCP adapter before the deadline.", "连接本地 TCP 调试适配器超时。"),
-                .failed => tr(l, "The debugger could not start or the session failed.", "调试器无法启动或调试会话失败。"),
-                .docs_failed => tr(l, "Could not open the debugger documentation.", "无法打开调试文档。"),
-                .picker_failed => tr(l, "Could not open the file picker. Enter the path instead.", "无法打开文件选择器，可手动输入路径。"),
-                .invalid_target_selection => tr(l, "Choose a supported target inside the workspace.", "请选择工作区内受支持的调试目标。"),
-                .invalid_tool_selection => tr(l, "Choose an executable outside the workspace.", "请选择工作区外的可执行文件。"),
-                .invalid_directory_selection => tr(l, "Choose a directory inside the workspace.", "请选择工作区内的目录。"),
-                .config_failed => tr(l, "Could not use this configuration. Check the paths and settings in the JSON file.", "无法使用此配置，请检查 JSON 文件中的路径和设置。"),
-                .attach_failed => tr(l, "The adapter could not attach. Check that the process is still running and accessible.", "调试器未能附加，请检查进程是否仍在运行且允许附加。"),
-                .detach_failed => tr(l, "The adapter did not confirm detach. The process may still be attached.", "调试器未确认分离，进程可能仍处于附加状态。"),
-            };
-        }
-
-        fn finished(self: Status) bool {
-            return switch (self) {
-                .missing, .adapter_missing, .build_missing, .build_failed, .changed, .incompatible, .unverified, .stopped, .ended, .timed_out, .tcp_timed_out, .failed, .attach_failed, .detach_failed => true,
-                else => false,
-            };
-        }
-    };
+    pub const Status = @import("debugger_view_status.zig").Status;
 
     /// Switch profiles without reusing a target for a different executable format.
     pub fn setAdapter(self: *State, adapter: Adapter) void {
@@ -343,8 +269,8 @@ pub const State = struct {
         if (it.clicked and self.selected != null) self.openPicker(it.id);
         const dot = ui.div(c).size(6, 6).shrink(0).rounded(3).bg(switch (status) {
             .running => c.theme.accent,
-            .breakpoint, .paused, .building => c.theme.focus,
-            .build_failed, .failed, .unverified, .incompatible, .adapter_missing => .hex(0xf38ba8),
+            .breakpoint, .paused, .building, .server_waiting => c.theme.focus,
+            .build_failed, .failed, .unverified, .incompatible, .adapter_missing, .server_timeout, .server_port_in_use, .server_failed, .server_missing => .hex(0xf38ba8),
             else => c.theme.muted,
         });
         dot.end();
@@ -460,7 +386,7 @@ pub const State = struct {
 
     fn busy(self: *const State) bool {
         return switch (self.status) {
-            .preparing, .building, .starting, .running, .breakpoint, .paused => true,
+            .preparing, .building, .server_waiting, .starting, .running, .breakpoint, .paused => true,
             else => false,
         };
     }
