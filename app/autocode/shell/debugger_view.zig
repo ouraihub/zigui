@@ -152,6 +152,7 @@ pub const State = struct {
         if (self.browser_port) |*buffer| buffer.deinit();
         if (self.browser_url) |*buffer| buffer.deinit();
         if (self.launcher.query) |*buffer| buffer.deinit();
+        self.launcher.clearProfile();
         self.* = .{};
     }
 

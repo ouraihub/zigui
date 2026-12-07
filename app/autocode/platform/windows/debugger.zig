@@ -144,6 +144,7 @@ pub const Host = struct {
         }
         self.notice = null;
         view.launcher.notice = null;
+        if (profiles.handle(app, &self.launcher, request)) return app.window.waker().wake();
         defer app.window.waker().wake();
         switch (request) {
             .pick_target, .pick_runtime, .pick_cwd, .pick_node_adapter => {
@@ -163,10 +164,6 @@ pub const Host = struct {
                     return;
                 };
                 view.setup = false;
-                return;
-            },
-            .save_browser_profile => {
-                view.launcher.notice = if (profiles.save(app, &self.launcher)) |_| .profile_saved else |err| failureForSession(err);
                 return;
             },
             .refresh_processes => {
@@ -314,7 +311,7 @@ pub const Host = struct {
         if (index >= state.rows.len) return error.InvalidInput;
         switch (state.mode) {
             .debug => if (state.has_history and index == 0) try self.prepare(app, true, .manual) else {
-                const scenario = self.launcher.entries.?.scenarios[index - @intFromBool(state.has_history)];
+                const scenario = self.launcher.entries.?.scenarios[state.rows[index].index orelse return error.InvalidInput];
                 try self.prepare(app, false, .{ .scenario = scenario });
             },
             .run => try self.prepare(app, false, .{ .task = self.launcher.entries.?.tasks[index] }),

@@ -9,8 +9,12 @@ const files = @import("autocode_project").editor_file;
 
 pub fn pick(app: *App, field: enum { target, runtime, cwd, node_adapter }) !void {
     const view = &app.shell.debugger;
+    const editing = if (view.launcher.profile) |profile| profile.form != null else false;
     const tool = field == .runtime or field == .node_adapter;
-    const adapter = if (tool) view.runtimePickerAdapter() orelse return else blk: {
+    const adapter = if (editing) blk: {
+        if (!view.setup or !view.launcher.allowed or field == .cwd) return;
+        break :blk View.Adapter.browser;
+    } else if (tool) view.runtimePickerAdapter() orelse return else blk: {
         if (!view.setup or !view.eligible or view.launcher.mode != .launch) return;
         break :blk view.adapter;
     };
@@ -49,7 +53,26 @@ pub fn pick(app: *App, field: enum { target, runtime, cwd, node_adapter }) !void
         .{ .filtered = .{ .pattern = pattern, .folder = if (field == .target and adapter != .browser) folder else null } }) orelse return;
     defer app.allocator.free(picked);
     if (app.window.closed or !view.open or !view.setup or app.workspace_trust.inode != inode) return;
-    if (tool) {
+    if (editing) {
+        const profile = if (view.launcher.profile) |*profile| profile else return;
+        const form = if (profile.form) |*form| form else return;
+        const current = trust.executionRoot(app) orelse return;
+        if (!std.mem.eql(u8, current, root)) return;
+        const valid = switch (field) {
+            .target => validTarget(.browser, picked),
+            .runtime => paths.absolute(picked) and std.ascii.endsWithIgnoreCase(picked, ".exe"),
+            .node_adapter => paths.absolute(picked) and std.ascii.eqlIgnoreCase(std.Io.Dir.path.basename(picked), "dapDebugServer.js"),
+            .cwd => unreachable,
+        };
+        if (!valid or paths.within(folder, picked)) return error.InvalidToolSelection;
+        try form.fields.getPtr(switch (field) {
+            .target => .target,
+            .runtime => .runtime,
+            .node_adapter => .node_adapter,
+            .cwd => unreachable,
+        }).setText(picked);
+        return;
+    } else if (tool) {
         if (view.runtimePickerAdapter() != adapter) return;
     } else if (!view.eligible or view.adapter != adapter or view.launcher.mode != .launch) return;
     const current = trust.executionRoot(app) orelse return;
@@ -107,6 +130,10 @@ pub fn validateBrowserProfile(program: []const u8, url: []const u8, runtime: ?[]
 pub fn breakpointLine(view: *const View) !u31 {
     const field = if (view.line) |*value| value else return 0;
     const text = field.text();
+    return parseBreakpoint(text);
+}
+
+pub fn parseBreakpoint(text: []const u8) !u31 {
     if (text.len == 0) return 0;
     for (text) |ch| if (!std.ascii.isDigit(ch)) return error.InvalidInput;
     return std.fmt.parseInt(u31, text, 10) catch error.InvalidInput;

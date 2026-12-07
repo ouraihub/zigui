@@ -57,6 +57,7 @@ pub const Catalog = struct {
     arena: std.heap.ArenaAllocator,
     scenarios: []const Scenario = &.{},
     tasks: []const Task = &.{},
+    debug_version: ?files.Version = null,
     debug_error: ?anyerror = null,
     tasks_error: ?anyerror = null,
 
@@ -72,12 +73,12 @@ pub fn load(gpa: Allocator, io: std.Io, root: []const u8, policy: anytype) !Cata
     var result: Catalog = .{ .arena = .init(gpa) };
     errdefer result.deinit();
     const a = result.arena.allocator();
-    result.scenarios = readItems(Scenario, a, gpa, io, root, debug_path, policy) catch |err| blk: {
+    result.scenarios = readItems(Scenario, a, gpa, io, root, debug_path, policy, &result.debug_version) catch |err| blk: {
         if (err == error.OutOfMemory or err == error.Canceled) return err;
         result.debug_error = err;
         break :blk &.{};
     };
-    result.tasks = readItems(Task, a, gpa, io, root, tasks_path, policy) catch |err| blk: {
+    result.tasks = readItems(Task, a, gpa, io, root, tasks_path, policy, null) catch |err| blk: {
         if (err == error.OutOfMemory or err == error.Canceled) return err;
         result.tasks_error = err;
         break :blk &.{};
@@ -85,14 +86,16 @@ pub fn load(gpa: Allocator, io: std.Io, root: []const u8, policy: anytype) !Cata
     return result;
 }
 
-fn readItems(comptime T: type, a: Allocator, scratch: Allocator, io: std.Io, root: []const u8, path: []const u8, policy: anytype) anyerror![]const T {
+fn readItems(comptime T: type, a: Allocator, scratch: Allocator, io: std.Io, root: []const u8, path: []const u8, policy: anytype, version: ?*?files.Version) anyerror![]const T {
     if (!policy.permits(path)) return error.RestrictedPath;
     const snapshot = files.read(scratch, io, root, path) catch |err| switch (err) {
         error.FileNotFound => return &.{},
         else => return err,
     };
     defer scratch.free(snapshot.bytes);
-    return parseItems(T, a, scratch, snapshot.bytes);
+    const items = try parseItems(T, a, scratch, snapshot.bytes);
+    if (version) |out| out.* = snapshot.version;
+    return items;
 }
 
 fn parseItems(comptime T: type, a: Allocator, scratch: Allocator, source: []const u8) ![]const T {

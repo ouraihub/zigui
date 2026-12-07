@@ -4,11 +4,16 @@ const ui = @import("zigui_ui");
 const Locale = @import("autocode_i18n").Locale;
 const tr = @import("settings_content.zig").localized;
 const View = @import("debugger_view.zig").State;
+const profile_ui = @import("debugger_profile_form.zig");
 
 /// Actions handled by the workbench after the debugger UI finishes its frame.
 pub const Intent = enum {
     prepare,
     save_browser_profile,
+    edit_browser_profile,
+    request_profile_delete,
+    delete_browser_profile,
+    cancel_browser_profile,
     pause,
     continue_target,
     next,
@@ -33,6 +38,7 @@ pub const Row = struct {
     detail: []const u8 = "",
     command_line: ?[]const u8 = null,
     index: ?usize = null,
+    browser_profile: bool = false,
 };
 pub const State = struct {
     mode: Mode = .debug,
@@ -48,6 +54,12 @@ pub const State = struct {
     attach_adapter: ?View.Adapter = null,
     server_tasks: []const []const u8 = &.{},
     server_task: ?usize = null,
+    profile: ?struct { row: usize, title: []const u8, form: ?profile_ui.Form = null } = null,
+
+    pub fn clearProfile(self: *State) void {
+        if (self.profile) |*profile| if (profile.form) |*form| form.deinit();
+        self.profile = null;
+    }
 
     pub fn reset(self: *State, mode: Mode) void {
         self.mode = mode;
@@ -84,10 +96,16 @@ pub fn tabs(state: *State, c: *ui.Context, l: Locale) void {
 /// Draws the launcher dialog; the host processes the resulting intent after the frame.
 pub fn dialog(view: *View, c: *ui.Context, l: Locale, notice: ?[]const u8, status: []const u8) void {
     const mode = view.launcher.mode;
-    const size: ui.Size = .{ .w = 550, .h = if (mode == .launch or mode == .attach) 480 else 270 };
+    const editing = if (view.launcher.profile) |profile| profile.form != null else false;
+    const size: ui.Size = .{ .w = 550, .h = if (editing or mode == .launch or mode == .attach) 480 else 270 };
     const form = ui.commandDialog(c, "debugger-setup-dialog", &view.setup, size) orelse return;
     defer form.end();
     form.setName(tr(l, "Debug launcher", "调试启动器"));
+    if (view.launcher.profile) |*profile| {
+        profile_ui.dialog(view, profile.title, &profile.form, c, l, notice);
+        if (c.focus == 0) c.setFocus(c.preferredFocusWithin(form.panel.id()) orelse 0);
+        return;
+    }
     tabs(&view.launcher, c, l);
     if (view.launcher.mode == .launch) {
         const fields = ui.div(c).wFull().h(0).grow(1).gap(c.theme.controls.inset).scrollY();
@@ -180,7 +198,9 @@ pub fn draw(view: *View, c: *ui.Context, l: Locale) void {
         for (matches[list.first..list.stop], list.first..) |at, i| {
             const row = s.rows[at];
             c.keyInt(at);
-            const box = ui.div(c).wFull().h(row_height).shrink(0).px(8).py(4).rounded(c.theme.radius);
+            const row_box = ui.div(c).row().wFull().h(row_height).shrink(0).itemsCenter().gap(4);
+            c.key("launch");
+            const box = ui.div(c).w(0).grow(1).h(row_height).px(8).py(4).rounded(c.theme.radius).clip();
             const hit = box.interact(.{ .name = row.title, .focusable = s.allowed, .cursor = if (s.allowed) .hand else .arrow });
             c.node(box.index).semantic = .{ .button = .{ .selected = i == s.cursor, .disabled = !s.allowed } };
             if (i == s.cursor or hit.hovered) _ = box.bg(c.theme.surface_hover);
@@ -193,6 +213,8 @@ pub fn draw(view: *View, c: *ui.Context, l: Locale) void {
                 s.cursor = i;
                 if (can_submit) s.choice = at else focus_adapter = true;
             }
+            if (s.mode == .debug and row.browser_profile and s.allowed) profile_ui.actions(view, c, l, row.title, at);
+            row_box.end();
         }
         list.end();
     }
@@ -402,12 +424,7 @@ fn drawServerTask(view: *View, c: *ui.Context, l: Locale) void {
     const state = &view.launcher;
     const label = tr(l, "Development server task", "开发服务器任务");
     ui.text(c, label, .{});
-    const names = c.alloc().alloc([]const u8, state.server_tasks.len + 1) catch @panic("debugger task labels");
-    names[0] = tr(l, "Do not start a server", "不启动服务器");
-    @memcpy(names[1..], state.server_tasks);
-    const selected = if (state.server_task) |i| i + 1 else 0;
-    const choice = ui.select(c, label, names, selected, .{ .key = "server-task", .width = 280, .disabled = names.len == 1 });
-    if (choice.picked) |i| {
+    if (profile_ui.serverSelect(c, l, label, state.server_tasks, state.server_task, null)) |i| {
         state.server_task = if (i > 0) i - 1 else null;
         state.notice = null;
     }
@@ -417,13 +434,4 @@ fn drawServerTask(view: *View, c: *ui.Context, l: Locale) void {
         view.request = .edit_tasks;
 }
 
-fn browseField(c: *ui.Context, l: Locale, key: []const u8, label: []const u8, hint: []const u8, browse: []const u8, value: *ui.EditBuffer, disabled: bool) bool {
-    ui.text(c, label, .{ .wrap = true });
-    c.key(key);
-    const row = ui.div(c).row().wFull().itemsCenter().gap(c.theme.controls.gap);
-    defer row.end();
-    const field = ui.div(c).w(0).grow(1);
-    _ = ui.textField(c, label, value, .{ .key = "value", .placeholder = hint });
-    field.end();
-    return ui.button(c, tr(l, "Browse…", "浏览…"), .{ .key = "browse", .accessible_name = browse, .disabled = disabled }).clicked;
-}
+const browseField = profile_ui.browseField;

@@ -34,6 +34,7 @@ pub const State = struct {
 
     pub fn clear(self: *State, app: *App) void {
         const launcher = &app.shell.debugger.launcher;
+        launcher.clearProfile();
         launcher.rows = &.{};
         launcher.server_tasks = &.{};
         launcher.server_task = null;
@@ -102,7 +103,12 @@ pub const State = struct {
                         launcher.has_history = true;
                     }
                     launcher.failed = entries.debug_error != null;
-                    for (entries.scenarios) |scenario| try rows.append(a, .{ .title = scenario.label, .detail = catalog.debug_path });
+                    for (entries.scenarios, 0..) |scenario, i| try rows.append(a, .{
+                        .title = scenario.label,
+                        .detail = catalog.debug_path,
+                        .index = i,
+                        .browser_profile = scenario.browser != null,
+                    });
                 } else {
                     launcher.failed = entries.tasks_error != null;
                     for (entries.tasks) |task| try rows.append(a, .{ .title = task.label, .detail = catalog.tasks_path });

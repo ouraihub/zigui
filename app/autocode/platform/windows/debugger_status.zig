@@ -22,6 +22,8 @@ pub fn failureForSession(err: anyerror) Status {
         error.ProfileDraft => .profile_draft,
         error.ProfileServerMissing => .profile_server_missing,
         error.ProfileSaveFailed => .profile_save_failed,
+        error.ProfileChanged => .profile_changed,
+        error.ProfileNameTaken => .profile_name_taken,
         error.TcpTimeout => .tcp_timed_out,
         error.TcpUnavailable, error.TcpWrongProcess => .incompatible,
         else => .failed,
