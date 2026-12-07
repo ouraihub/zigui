@@ -120,3 +120,52 @@ fn everything(gpa: std.mem.Allocator) !void {
 test "a script touching every supported path leaks nothing on allocation failure" {
     try @import("alloc_check.zig").check(everything);
 }
+
+test "profile solids and spatial query results are usable in a script" {
+    const gpa = testing.allocator;
+    var scene: Scene = .{ .strict_manifold = true };
+    defer scene.deinit(gpa);
+    var diag: Diagnostic = .empty;
+    defer diag.deinit(gpa);
+    const text = try evalText(gpa, &scene,
+        \\a = box(2)
+        \\b = box(2,at=(3,0,0))
+        \\area = section(a,0)
+        \\gap = clearance(a,b)
+        \\screw = helix(r_minor=0.01,r_major=0.012,pitch=0.005,turns=2.5)
+        \\taper = loft([(0,[(0,0),(1,0),(1,1),(0,1)]),(1,[(0,0),(0.5,0),(0.5,0.5),(0,0.5)])],segs=16)
+        \\derived = box(area,gap,1)
+    , &diag);
+    defer gpa.free(text);
+    try testing.expectEqual(@as(usize, 5), scene.partList().len);
+    const derived = scene.getPart("derived") orelse return error.MissingPart;
+    try testing.expectEqual([3]f64{ 4, 1, 1 }, derived.aabb().size().toArray());
+    try testing.expect(std.mem.indexOf(u8, text, "loops=1 area=4.0000") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "CLEAR min_dist=1.0000") != null);
+}
+
+test "failed host import rolls the script back" {
+    const gpa = testing.allocator;
+    const Mesh = @import("zigui_forma_mesh").Mesh;
+    const TestLoader = struct {
+        fn load(_: *anyopaque, _: std.mem.Allocator, _: []const u8, _: ?bool, _: u32) !Mesh {
+            return error.FileNotFound;
+        }
+    };
+    var context: u8 = 0;
+    var scene: Scene = .{ .strict_manifold = true };
+    defer scene.deinit(gpa);
+    var diag: Diagnostic = .empty;
+    defer diag.deinit(gpa);
+    try lang.run(gpa, &scene, "a = box(1)", &diag);
+    try testing.expectError(error.ImportFailed, lang.evalWithLoader(
+        gpa,
+        &scene,
+        "a = box(2); missing = load('missing.obj')",
+        &diag,
+        .{ .context = &context, .load = TestLoader.load },
+    ));
+    const a = scene.getPart("a") orelse return error.MissingPart;
+    try testing.expectEqual([3]f64{ 1, 1, 1 }, a.aabb().size().toArray());
+    try testing.expect(scene.getPart("missing") == null);
+}

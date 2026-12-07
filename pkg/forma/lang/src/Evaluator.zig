@@ -30,6 +30,7 @@ gpa: Allocator,
 scene: *Scene,
 diag: *Diagnostic,
 toks: []const Token,
+loader: ?value.Loader = null,
 pos: usize = 0,
 depth: usize = 0,
 stmts: usize = 0,
@@ -298,6 +299,7 @@ const selector_words = [_][]const u8{
     "vertical", "horizontal", "top_rim", "bottom_rim", "outer_rim", "rim",    "sharp", "boundary",
     "all",      "top",        "bottom",  "front",      "back",      "left",   "right", "sides",
     "side",     "x",          "y",       "z",          "min",       "center", "mid",   "max",
+    "vert", "horiz", "top_edges", "bot_rim", "rims", "top_and_bottom",
 };
 
 fn resolve(self: *Evaluator, id: []const u8, ln: usize) Error!Value {

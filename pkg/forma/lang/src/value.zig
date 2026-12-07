@@ -24,7 +24,17 @@ pub const Error = error{
     InvalidValue,
     /// 超出嵌套深度、语句数或批量点数上限。
     LimitExceeded,
-} || forma_scene.Scene.Error || forma_modeling.primitives.Error;
+    /// The host could not supply or decode the requested asset.
+    ImportFailed,
+} || forma_scene.Scene.Error || forma_modeling.primitives.Error ||
+    forma_modeling.boolean.Error || forma_modeling.bevel.Error ||
+    forma_modeling.shell.Error || forma_modeling.pattern.Error;
+
+/// Host-owned asset lookup. The returned mesh is owned by the caller.
+pub const Loader = struct {
+    context: *anyopaque,
+    load: *const fn (*anyopaque, Allocator, []const u8, ?bool, u32) anyerror!Mesh,
+};
 
 /// 值。`str` 借用源码；`list` 和 `mesh` 归值所有，用 `deinit` 释放。
 pub const Value = union(enum) {

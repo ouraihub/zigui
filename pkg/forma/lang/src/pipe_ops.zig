@@ -6,6 +6,7 @@ const forma_modeling = @import("zigui_forma_modeling");
 const Evaluator = @import("Evaluator.zig");
 const value = @import("value.zig");
 const kwargs = @import("kwargs.zig");
+const solid_ops = @import("solid_ops.zig");
 
 const Mesh = forma_mesh.Mesh;
 const Vec3 = forma_mesh.Vec3;
@@ -14,14 +15,6 @@ const placement = forma_modeling.placement;
 const Args = value.Args;
 const Ctx = value.Ctx;
 const Error = value.Error;
-
-/// 已知但还没有移植的操作。
-const unsupported = [_][]const u8{
-    "add",      "union",          "cut",    "sub",      "diff",   "intersect", "bevel",
-    "shell",    "extrude",        "inset",  "subsurf",  "subdiv", "mirror",    "pattern_linear",
-    "array",    "pattern_radial", "radial", "decimate", "lod",    "smooth",    "flat",
-    "solidify", "deform",         "unwrap", "uv",       "remesh", "bisect",
-};
 
 pub fn apply(
     ev: *Evaluator,
@@ -35,7 +28,11 @@ pub fn apply(
     defer gpa.free(text);
     const ctx: Ctx = .{ .gpa = gpa, .diag = ev.diag, .text = text };
     if (kwargs.pipe(name)) |allowed| try kwargs.check(args, allowed, ctx);
-    _ = ev.scene.nextOp();
+    const op_id = ev.scene.nextOp();
+    if (try solid_ops.apply(mesh, name, args, ctx, op_id)) return;
+    if (try @import("face_feature_calls.zig").apply(mesh, name, args, ctx, op_id)) return;
+    if (try @import("mesh_transform_calls.zig").apply(mesh, name, args, ctx, op_id)) return;
+    if (try @import("surface_feature_calls.zig").apply(mesh, name, args, ctx, op_id)) return;
     const eq = std.mem.eql;
     const pos = args.pos.items;
 
@@ -82,16 +79,9 @@ pub fn apply(
         try matOp(gpa, mesh, args, ctx);
     } else if (eq(u8, name, "color")) {
         try colorOp(gpa, mesh, args, ctx);
-    } else if (member(&unsupported, name)) {
-        return ctx.fail(error.Unsupported, "not available yet in this build", .{});
     } else {
         return ctx.fail(error.Unknown, "unknown pipeline op '{s}'", .{name});
     }
-}
-
-fn member(list: []const []const u8, name: []const u8) bool {
-    for (list) |n| if (std.mem.eql(u8, n, name)) return true;
-    return false;
 }
 
 fn optNum(ctx: Ctx, args: *const Args, i: usize, def: f64) Error!f64 {

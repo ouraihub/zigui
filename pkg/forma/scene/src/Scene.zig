@@ -30,6 +30,7 @@ pub const Error = error{
 pub const Snapshot = struct {
     parts: []*Part,
     op_counter: u32,
+    latest: ?*Part,
 
     pub fn deinit(self: *Snapshot, gpa: Allocator) void {
         for (self.parts) |p| p.release(gpa);
@@ -40,7 +41,7 @@ pub const Snapshot = struct {
     fn clone(self: *const Snapshot, gpa: Allocator) Allocator.Error!Snapshot {
         const parts = try gpa.dupe(*Part, self.parts);
         for (parts) |p| _ = p.retain();
-        return .{ .parts = parts, .op_counter = self.op_counter };
+        return .{ .parts = parts, .op_counter = self.op_counter, .latest = self.latest };
     }
 };
 
@@ -51,6 +52,8 @@ pub const max_checkpoints = 64;
 
 /// 内部字段：零件，按名字字节序排列，名字唯一。
 parts: std.ArrayList(*Part) = .empty,
+/// Borrows an entry from parts; snapshots borrow from their own retained entries.
+latest: ?*Part = null,
 /// 内部字段：检查点，按名字字节序排列。
 checkpoints: std.ArrayList(Checkpoint) = .empty,
 /// 内部字段：撤销栈，最早的在前，最多 `max_undo` 项。
@@ -118,6 +121,18 @@ pub fn getPart(self: *const Scene, name: []const u8) ?*const Mesh {
     return if (r.found) &self.parts.items[r.index].mesh else null;
 }
 
+/// Borrow a named or last-modified mesh. If no latest part survives, append the
+/// remaining meshes into the caller's empty `merged` buffer without a union.
+pub fn exportMesh(self: *const Scene, gpa: Allocator, name: ?[]const u8, merged: *Mesh) (Mesh.Error || error{ UnknownPart, NoParts })!*const Mesh {
+    if (name) |n| return self.getPart(n) orelse error.UnknownPart;
+    if (self.latest) |latest| return &latest.mesh;
+    const parts = self.partList();
+    if (parts.len == 0) return error.NoParts;
+    if (parts.len == 1) return &parts[0].mesh;
+    for (parts) |p| try merged.appendMesh(gpa, &p.mesh);
+    return merged;
+}
+
 /// 复制 `mesh` 写入名为 `name` 的零件（已有则替换）。没有开放边而体积为负时翻转环绕方向。
 /// strict 模式下网格不合格时拒绝，场景不变。
 pub fn setPart(
@@ -156,6 +171,7 @@ pub fn setPart(
     } else {
         self.parts.insertAssumeCapacity(r.index, part);
     }
+    self.latest = part;
 }
 
 fn checkStrict(
@@ -185,13 +201,10 @@ fn checkStrict(
         });
         return error.InvariantViolation;
     }
-    if (inv.components > 1 and
-        try forma_mesh.components.shellOverlap(gpa, mesh) == .boxes_overlap)
-    {
-        const fmt = "part '{s}': {d} shells have intersecting bounding boxes; " ++
-            "the exact shell overlap test is not available yet in this build";
-        try diag.set(gpa, fmt, .{ name, inv.components });
-        return error.Unsupported;
+    if (inv.components > 1 and try forma_mesh.components.shellOverlap(gpa, mesh) == .overlap) {
+        try diag.set(gpa, pre ++ "overlapping shells; use a union or separate the parts" ++ post,
+            .{name});
+        return error.InvariantViolation;
     }
 }
 
@@ -199,7 +212,9 @@ fn checkStrict(
 pub fn removePart(self: *Scene, gpa: Allocator, name: []const u8, diag: *Diagnostic) Error!void {
     const r = self.findPart(name);
     if (!r.found) return self.unknownPart(gpa, name, diag);
-    self.parts.orderedRemove(r.index).release(gpa);
+    const part = self.parts.orderedRemove(r.index);
+    if (self.latest == part) self.latest = null;
+    part.release(gpa);
 }
 
 fn unknownPart(self: *const Scene, gpa: Allocator, name: []const u8, diag: *Diagnostic) Error {
@@ -218,7 +233,7 @@ fn unknownPart(self: *const Scene, gpa: Allocator, name: []const u8, diag: *Diag
 fn snapshot(self: *const Scene, gpa: Allocator) Allocator.Error!Snapshot {
     const parts = try gpa.dupe(*Part, self.parts.items);
     for (parts) |p| _ = p.retain();
-    return .{ .parts = parts, .op_counter = self.op_counter };
+    return .{ .parts = parts, .op_counter = self.op_counter, .latest = self.latest };
 }
 
 /// A separate scene for one script, sharing immutable meshes but not history lists.
@@ -250,6 +265,7 @@ fn restore(self: *Scene, gpa: Allocator, snap: Snapshot) void {
     self.parts.deinit(gpa);
     self.parts = .fromOwnedSlice(snap.parts);
     self.op_counter = snap.op_counter;
+    self.latest = snap.latest;
 }
 
 /// 保存或覆盖检查点。已满且是新名字时，先丢掉字节序最小的检查点。

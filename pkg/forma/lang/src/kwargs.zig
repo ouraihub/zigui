@@ -131,7 +131,7 @@ pub fn pipe(name: []const u8) ?L {
         },
         .{ &[_][]const u8{ "unwrap", "uv" }, &[_][]const u8{ "angle", "margin" } },
         .{ &[_][]const u8{"remesh"}, &[_][]const u8{ "voxel_size", "size" } },
-        .{ &[_][]const u8{"bisect"}, &[_][]const u8{ "normal", "offset", "clear_inner" } },
+        .{ &[_][]const u8{"bisect"}, &[_][]const u8{ "normal", "offset", "clear_inner", "cap" } },
     };
     inline for (groups) |g| for (g[0]) |n| if (eq(u8, n, name)) return g[1];
     return null;

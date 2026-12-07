@@ -165,3 +165,28 @@ fn cycle(gpa: std.mem.Allocator) !void {
 test "scene paths leak nothing on allocation failure" {
     try @import("alloc_check.zig").check(cycle);
 }
+
+test "export borrows latest or named part and merges after latest is deleted" {
+    const gpa = testing.allocator;
+    var scene: Scene = .{};
+    defer scene.deinit(gpa);
+    var diag: Diagnostic = .empty;
+    defer diag.deinit(gpa);
+    var shape = try box(gpa, false);
+    defer shape.deinit(gpa);
+    var merged: Mesh = .empty;
+    defer merged.deinit(gpa);
+    try scene.setPart(gpa, "c", &shape, &diag);
+    shape.translate(.init(2, 0, 0));
+    try scene.setPart(gpa, "b", &shape, &diag);
+    try scene.setPart(gpa, "a", &shape, &diag);
+    try scene.checkpoint(gpa, "latest");
+    try testing.expectEqual(scene.getPart("a").?, try scene.exportMesh(gpa, null, &merged));
+    try scene.removePart(gpa, "a", &diag);
+    try testing.expectEqual(scene.getPart("b").?, try scene.exportMesh(gpa, "b", &merged));
+    const result = try scene.exportMesh(gpa, null, &merged);
+    try testing.expectEqual(@as(usize, 12), result.faces.items.len);
+    try testing.expectApproxEqAbs(@as(f64, 3), result.aabb().size().x, 1e-12);
+    try scene.rollback(gpa, "latest", &diag);
+    try testing.expectEqual(scene.getPart("a").?, try scene.exportMesh(gpa, null, &merged));
+}

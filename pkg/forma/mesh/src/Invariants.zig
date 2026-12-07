@@ -108,7 +108,10 @@ pub fn compute(gpa: Allocator, mesh: *const Mesh) Allocator.Error!Invariants {
             }
             const f_area = 0.5 * area_vec.len();
             surface_area += f_area;
-            if (f_area < 1e-12) degenerate_faces += 1;
+            // Area has squared length units; small faces are not necessarily degenerate.
+            var scale_sq: f64 = 0;
+            for (fv[1..]) |id| scale_sq = @max(scale_sq, verts[id].sub(v0).lenSq());
+            if (!std.math.isFinite(f_area) or f_area <= scale_sq * 1e-12) degenerate_faces += 1;
         } else {
             degenerate_faces += 1;
         }
