@@ -147,17 +147,22 @@ pub const State = struct {
         const focus = c.preferredFocusWithin(display.id());
         display.end();
         ui.divider(c);
+        const select_width = @min(width, @max(100, c.theme.font_size * 7));
+        const level_label = tr(l, "Log level", "日志级别");
         const level = preferenceRow(c, stacked);
-        preferenceText(c, if (stacked) width else width - c.theme.font_size * 10 - m.gap, tr(l, "Log level", "日志级别"), if (self.level_pinned)
+        preferenceText(c, if (stacked) width else width - select_width - m.gap, level_label, if (self.level_pinned)
             tr(l, "Controlled by AUTOCODE_LOG.", "已由环境变量 AUTOCODE_LOG 指定，此处设置不生效。")
         else
             tr(l, "Use Debug for troubleshooting. Changes apply immediately.", "排查问题时打开调试级别，立即生效。"));
         if (!stacked) ui.spacer(c);
-        const choices = ui.div(c).row().gap(m.inset).shrink(0).rounded(c.theme.radius);
-        for ([_]General.LogLevel{ .info, .debug }, [_][]const u8{ tr(l, "Info", "信息"), tr(l, "Debug", "调试") }) |value, label| {
-            if (ui.button(c, label, .{ .key = @tagName(value), .selected = self.level == value, .disabled = self.level_pinned or self.source == null, .variant = if (self.level == value) .secondary else .ghost }).clicked and self.level != value) self.requested = .{ .log_level = value };
+        const picked = ui.select(c, level_label, &.{ tr(l, "Info", "信息"), tr(l, "Debug", "调试") }, switch (self.level) {
+            .info => 0,
+            .debug => 1,
+        }, .{ .key = "log-level", .width = select_width, .disabled = self.level_pinned or self.source == null });
+        if (picked.picked) |index| {
+            const value: General.LogLevel = if (index == 0) .info else .debug;
+            if (value != self.level) self.requested = .{ .log_level = value };
         }
-        choices.end();
         level.end();
         ui.divider(c);
         return focus;
