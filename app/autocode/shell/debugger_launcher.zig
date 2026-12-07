@@ -5,6 +5,27 @@ const Locale = @import("autocode_i18n").Locale;
 const tr = @import("settings_content.zig").localized;
 const View = @import("debugger_view.zig").State;
 
+/// Actions handled by the workbench after the debugger UI finishes its frame.
+pub const Intent = enum {
+    prepare,
+    pause,
+    continue_target,
+    next,
+    step_in,
+    step_out,
+    stop,
+    docs,
+    rerun,
+    pick_target,
+    pick_runtime,
+    pick_cwd,
+    pick_node_adapter,
+    launcher_choice,
+    edit_scenarios,
+    edit_tasks,
+    refresh_processes,
+};
+
 pub const Mode = enum { run, debug, attach, launch };
 pub const Row = struct {
     title: []const u8,
@@ -249,12 +270,18 @@ pub fn drawFields(self: *View, c: *ui.Context, l: Locale, status: ?[]const u8) v
     }
     if (self.runtimeField(self.adapter)) |slot| {
         if (drawRuntime(c, l, self.adapter, slot, !self.eligible)) self.request = .pick_runtime;
-        if (self.adapter == .node) drawNodeFields(self, c, l, false, .node);
+        if (self.adapter == .node or self.adapter == .browser)
+            drawNodeFields(self, c, l, false, self.adapter);
     }
     if (self.target == null) {
         self.target = .init(c.gpa);
         self.target.?.max_bytes = 4096;
         self.target.?.reject_nul = true;
+    }
+    if (self.adapter == .browser) {
+        if (browseField(c, l, "browser-exe", tr(l, "Browser executable", "浏览器可执行文件"), "chrome.exe / msedge.exe", tr(l, "Browse for Chrome or Edge", "浏览 Chrome 或 Edge"), &self.target.?, !self.eligible)) self.request = .pick_target;
+        if (self.source != null and self.launch_adapters.contains(.browser)) drawBreakpoint(self, c, l);
+        return;
     }
     const target = tr(l, "Target path relative to workspace", "目标的工作区相对路径");
     if (browseField(c, l, "target", target, switch (self.adapter) {
@@ -337,7 +364,7 @@ fn drawNodeFields(view: *View, c: *ui.Context, l: Locale, attach: bool, adapter:
     }
     if (browseField(c, l, "node-adapter", tr(l, "js-debug entry script", "js-debug 入口脚本"), "dapDebugServer.js", tr(l, "Browse for js-debug", "浏览 js-debug"), &view.node_adapter_script.?, if (attach) !view.launcher.allowed else !view.eligible))
         view.request = .pick_node_adapter;
-    if (!attach) return;
+    if (!attach and adapter != .browser) return;
     const browser = adapter == .browser;
     if (browser) {
         if (view.browser_url == null) {
@@ -348,6 +375,7 @@ fn drawNodeFields(view: *View, c: *ui.Context, l: Locale, attach: bool, adapter:
         const url = tr(l, "Local page URL", "本机页面 URL");
         _ = ui.textField(c, url, &view.browser_url.?, .{ .key = "browser-url", .placeholder = "http://127.0.0.1:3000/" });
     }
+    if (!attach) return;
     const port = if (browser) &view.browser_port else &view.inspector_port;
     if (port.* == null) {
         port.* = .init(c.gpa);

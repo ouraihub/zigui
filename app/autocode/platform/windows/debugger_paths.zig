@@ -20,7 +20,10 @@ pub fn pick(app: *App, field: enum { target, runtime, cwd, node_adapter }) !void
     const inode = app.workspace_trust.inode;
     const zh = app.shell.locale == .zh_cn;
     const title = switch (field) {
-        .target => if (zh) "选择调试目标" else "Select debug target",
+        .target => if (adapter == .browser)
+            (if (zh) "选择 Chrome 或 Edge" else "Select Chrome or Edge")
+        else
+            (if (zh) "选择调试目标" else "Select debug target"),
         .cwd => if (zh) "选择工作目录" else "Select working directory",
         .node_adapter => if (zh) "选择 js-debug 入口脚本" else "Select js-debug entry script",
         .runtime => switch (adapter) {
@@ -43,7 +46,7 @@ pub fn pick(app: *App, field: enum { target, runtime, cwd, node_adapter }) !void
     const picked = try app.window.pickPath(app.allocator, title, if (field == .cwd)
         .{ .folder_at = folder }
     else
-        .{ .filtered = .{ .pattern = pattern, .folder = if (field == .target) folder else null } }) orelse return;
+        .{ .filtered = .{ .pattern = pattern, .folder = if (field == .target and adapter != .browser) folder else null } }) orelse return;
     defer app.allocator.free(picked);
     if (app.window.closed or !view.open or !view.setup or app.workspace_trust.inode != inode) return;
     if (tool) {
@@ -54,6 +57,11 @@ pub fn pick(app: *App, field: enum { target, runtime, cwd, node_adapter }) !void
     const policy: @import("debugger_picker.zig").Policy = .{ .app = app };
     switch (field) {
         .target => {
+            if (adapter == .browser) {
+                if (!validTarget(adapter, picked) or paths.within(folder, picked)) return error.InvalidToolSelection;
+                if (view.target) |*buffer| try buffer.setText(picked);
+                return;
+            }
             const rel = workspaceRelative(current, picked) orelse return error.InvalidTargetSelection;
             if (!validTarget(adapter, rel) or !policy.permits(rel)) return error.InvalidTargetSelection;
             if (view.target) |*buffer| try buffer.setText(rel);
@@ -80,15 +88,18 @@ pub fn pick(app: *App, field: enum { target, runtime, cwd, node_adapter }) !void
     }
 }
 
-/// Accept one explicitly selected Chromium process and one local page, never URL globs.
-pub fn browserUrl(a: std.mem.Allocator, view: *const View, image: []const u8) ![]const u8 {
-    const name = std.Io.Dir.path.basename(image);
-    if (!std.ascii.eqlIgnoreCase(name, "chrome.exe") and !std.ascii.eqlIgnoreCase(name, "msedge.exe"))
-        return error.AttachUnsupported;
+/// Validate the page URL for either browser request. Attach also checks the selected image name.
+pub fn browserUrl(a: std.mem.Allocator, view: *const View, image: ?[]const u8) ![]const u8 {
+    if (image) |path| if (!chromiumImage(path)) return error.AttachUnsupported;
     const field = if (view.browser_url) |*value| value else return error.InvalidInput;
     const url = std.mem.trim(u8, field.text(), " \t");
     try validateBrowserUrl(url);
     return a.dupe(u8, url);
+}
+
+fn chromiumImage(image: []const u8) bool {
+    const name = std.Io.Dir.path.basename(image);
+    return std.ascii.eqlIgnoreCase(name, "chrome.exe") or std.ascii.eqlIgnoreCase(name, "msedge.exe");
 }
 
 fn validateBrowserUrl(url: []const u8) !void {
@@ -127,6 +138,7 @@ pub fn workspaceRelative(root: []const u8, picked: []u8) ?[]const u8 {
 }
 
 pub fn validTarget(adapter: View.Adapter, path: []const u8) bool {
+    if (adapter == .browser) return paths.absolute(path) and chromiumImage(path);
     if (adapter == .node) return files.validRelative(path) and
         (std.ascii.endsWithIgnoreCase(path, ".js") or std.ascii.endsWithIgnoreCase(path, ".mjs") or
             std.ascii.endsWithIgnoreCase(path, ".cjs"));
@@ -153,6 +165,10 @@ test "debug target accepts only ordinary workspace-relative executables" {
     try expect(validTarget(.llvm, "bin/test app.exe"));
     try expect(validTarget(.python, "examples/test app.py"));
     try expect(validTarget(.dotnet, "bin/Debug/net8.0/Demo.dll"));
+    try expect(validTarget(.browser, "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"));
+    try expect(validTarget(.browser, "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"));
+    try expect(!validTarget(.browser, "chrome.exe"));
+    try expect(!validTarget(.browser, "C:\\tools\\node.exe"));
     for ([_][]const u8{ "../app.exe", "C:/app.exe", "bin\\app.exe", "app.cmd", "app.exe:payload", "NUL.exe" }) |path|
         try expect(!validTarget(.llvm, path));
     try expect(!validTarget(.python, "../outside.py"));

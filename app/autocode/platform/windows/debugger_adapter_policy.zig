@@ -8,7 +8,10 @@ pub const Choices = struct {
 
     fn add(self: *Choices, adapter: Adapter, required: ?Adapter) void {
         if (!adapter.supports(.launch) or
-            (if (required) |profile| adapter != profile else !adapter.native() or adapter == .delve)) return;
+            (if (required) |profile|
+                adapter != profile and !(adapter == .browser and profile == .node)
+            else
+                !adapter.native() or adapter == .delve)) return;
         self.allowed.insert(adapter);
         if (self.preferred == null) self.preferred = adapter;
     }

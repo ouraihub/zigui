@@ -38,7 +38,7 @@ pub const Adapter = enum {
     /// Whether this profile implements the requested session flow.
     pub fn supports(self: Adapter, request: Request) bool {
         return switch (request) {
-            .launch => self != .browser,
+            .launch => true,
             .attach => registry.get(self).attach,
         };
     }

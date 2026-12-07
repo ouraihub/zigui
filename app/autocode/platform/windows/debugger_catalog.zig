@@ -147,7 +147,8 @@ fn parseItem(comptime T: type, a: Allocator, value: Value) !T {
         if (!eq(try text(object.get("request"), false), "launch")) return error.UnsupportedRequest;
         item.adapter = Adapter.byName(try text(object.get("adapter"), false)) orelse
             return error.UnsupportedAdapter;
-        if (!item.adapter.supports(.launch)) return error.UnsupportedRequest;
+        // Only the interactive launch form can select a local browser executable.
+        if (item.adapter == .browser) return error.UnsupportedRequest;
         item.program = try relative(a, try text(object.get("program"), false), false);
         item.source = try optionalPath(a, object.get("source"), false);
         item.breakpoint = null;

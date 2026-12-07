@@ -33,7 +33,7 @@ pub const Host = struct {
         const choices = if (view.launcher.allowed and source != null)
             adapter_policy.launchChoices(app.config, source.?)
         else
-            adapter_policy.Choices{};
+            adapter_policy.Choices{ .allowed = if (view.launcher.allowed) View.Adapter.Set.initOne(.browser) else .empty };
         view.setLaunchChoices(choices.allowed, choices.preferred);
         view.source = source;
         view.deadline = null;
@@ -334,7 +334,7 @@ pub const Host = struct {
         if (previous) |slot| if (slot.session != null or !currentSource(app, slot)) return error.Restricted;
         const at = if (rerun) self.active.? else self.available() orelse return error.Restricted;
         const source = if (previous) |s| s.prep.source else switch (input) {
-            .manual => sourcePath(app) orelse return error.InvalidInput,
+            .manual => sourcePath(app) orelse if (view.adapter == .browser) "" else return error.InvalidInput,
             .scenario => |scenario| scenario.source orelse if (scenario.adapter == .python) scenario.program else "",
             .attach => view.attachSource() orelse "",
             else => "",
@@ -352,21 +352,21 @@ pub const Host = struct {
             else => "",
         };
         const task = if (previous) |s| s.standalone else if (input == .task) input.task else null;
-        const configured = if (previous) |s| s.configured else input != .manual;
+        const configured = if (previous) |s| s.configured else input != .manual or source.len == 0;
         const policy: picker.Policy = .{ .app = app };
         const cwd = if (previous) |s| s.prep.cwd else switch (input) {
             .scenario => |scenario| scenario.cwd orelse "",
-            .manual => if (view.cwd) |*field| std.mem.trim(u8, field.text(), " \t") else "",
+            .manual => if (adapter == .browser) "" else if (view.cwd) |*field| std.mem.trim(u8, field.text(), " \t") else "",
             else => "",
         };
-        if (!policy.permits(source) or !policy.permits(target) or !policy.permits(cwd) or
+        if (!policy.permits(source) or (adapter != .browser and !policy.permits(target)) or !policy.permits(cwd) or
             (task != null and !policy.permits(task.?.cwd orelse ""))) return error.Restricted;
         if (source.len != 0 and !adapter_policy.allows(app.config, source, adapter))
             return error.AdapterDisabled;
         const executable = if (previous) |s| s.prep.executable else view.runtimeExecutable(adapter);
         const line = if (previous) |s| s.prep.line else blk: {
             if (input == .scenario) break :blk input.scenario.breakpoint orelse 0;
-            if (input != .manual and (input != .attach or source.len == 0)) break :blk 0;
+            if (source.len == 0 or (input != .manual and input != .attach)) break :blk 0;
             const text = if (view.line) |*field| field.text() else "";
             if (text.len == 0) break :blk 0;
             for (text) |ch| if (!std.ascii.isDigit(ch)) return error.InvalidInput;
@@ -420,7 +420,10 @@ pub const Host = struct {
             s.prep.adapter_script
         else
             view.nodeAdapterScript());
-        if (adapter == .browser) slot.prep.page_url = try paths.browserUrl(a, view, input.attach.path);
+        if (adapter == .browser) slot.prep.page_url = if (previous) |s|
+            try a.dupe(u8, s.prep.page_url.?)
+        else
+            try paths.browserUrl(a, view, if (input == .attach) input.attach.path else null);
         slot.prep.cwd = try a.dupe(u8, cwd);
         const args = if (previous) |s| s.prep.args else if (input == .scenario) input.scenario.args else &.{};
         slot.prep.args = try cloneArgs(a, args);
@@ -469,7 +472,7 @@ fn valid(app: *const Workbench, slot: *const Slot) bool {
     const policy: picker.Policy = .{ .app = app };
     return app.language.runtime != null and app.workspace_trust.inode == p.inode and std.mem.eql(u8, root, p.root) and
         (p.source.len == 0 or adapter_policy.allows(app.config, p.source, p.adapter)) and
-        policy.permits(p.source) and policy.permits(p.target) and
+        policy.permits(p.source) and ((p.adapter == .browser and p.attach == null) or policy.permits(p.target)) and
         policy.permits(p.cwd) and (slot.standalone == null or policy.permits(slot.standalone.?.cwd orelse ""));
 }
 

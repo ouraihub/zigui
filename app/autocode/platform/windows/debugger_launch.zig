@@ -102,7 +102,11 @@ pub const Preparation = struct {
             if (self.line > 1 + std.mem.count(u8, src.bytes, "\n")) return error.InvalidInput;
             break :blk try localJoin(a, root, self.source);
         } else "";
-        const target_path = if (attach) |selected| selected.entry.path else try localJoin(a, self.root, self.target);
+        const browser_launch = self.adapter == .browser and attach == null;
+        const target_path = if (attach) |selected| selected.entry.path else if (browser_launch)
+            self.target
+        else
+            try localJoin(a, self.root, self.target);
         if (attach) |selected| try selected.recheck(self.gpa, self.io, self.root, self.inode);
         const command = if (self.executable.len == 0) self.adapter.command() else self.executable;
         if (self.executable.len != 0 and !paths.absolute(command)) return error.InvalidInput;
@@ -117,7 +121,7 @@ pub const Preparation = struct {
             if (self.adapter.native() and !processes.nativeImage(image, self.io))
                 return error.AttachUnsupported;
             break :blk launch.Candidate{ .path = canonical, .sha256 = try launch.fingerprint(self.io, image) };
-        } else if (self.adapter.native())
+        } else if (self.adapter.native() or browser_launch)
             try launch.resolve(a, self.io, runtime.env, runtime.config, runtime.exe, target_path)
         else
             try self.inspectTarget(a, target_path);
@@ -126,7 +130,8 @@ pub const Preparation = struct {
         else
             null;
         if (runtime_exe) |host| if (uri.within(self.root, host.path)) return error.InvalidInput;
-        if ((attach == null and !uri.within(self.root, target.path)) or !w.eqlIgnoreCaseWtf8(target.path, target_path) or
+        if ((attach == null and uri.within(self.root, target.path) == browser_launch) or
+            !w.eqlIgnoreCaseWtf8(target.path, target_path) or
             uri.within(self.root, adapter.path) or !std.unicode.utf8ValidateSlice(adapter.path) or
             !std.unicode.utf8ValidateSlice(target.path)) return error.InvalidInput;
         var env = std.process.Environ.Map.init(a);
@@ -208,7 +213,8 @@ pub const Preparation = struct {
     }
 
     pub fn pinTarget(self: *const Preparation, plan: Plan, root_pin: Dir) !TargetPin {
-        if (self.adapter.native() and self.attach == null) return .{ .file = try launch.verified(self.gpa, self.io, plan.target.path, plan.target.sha256) };
+        if ((self.adapter.native() or self.adapter == .browser) and self.attach == null)
+            return .{ .file = try launch.verified(self.gpa, self.io, plan.target.path, plan.target.sha256) };
         var pin = (if (self.attach != null)
             self.pinAttachImage(self.gpa, plan.target.path, root_pin)
         else
@@ -303,7 +309,20 @@ pub fn sendLaunch(plan: *const Plan, a: std.mem.Allocator, writer: *Io.Writer, i
             .__workspaceFolder = plan.root,
             .resolveSourceMapLocations = &local_maps,
         }, io, log),
-        .browser => return error.AttachUnsupported,
+        .browser => try wire.send(a, writer, 2, "launch", .{
+            .type = plan.adapter_profile.id(),
+            .request = "launch",
+            .runtimeExecutable = program,
+            .url = plan.page_url orelse return error.InvalidInput,
+            .webRoot = plan.root,
+            .__workspaceFolder = plan.root,
+            .sourceMaps = true,
+            .pauseForSourceMap = true,
+            .resolveSourceMapLocations = &browser_maps,
+            .userDataDir = true,
+            .port = 0, // js-debug uses a private pipe, not a TCP debugging listener.
+            .cleanUp = "wholeBrowser",
+        }, io, log),
     }
 }
 
