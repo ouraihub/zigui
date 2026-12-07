@@ -12,7 +12,7 @@ pub const Target = struct {
     token: [256]u8 = undefined,
     len: usize = 0,
 
-    fn parse(value: std.json.Value, mode: wire.Mode) !Target {
+    fn parse(value: std.json.Value, mode: wire.Mode, expected_kind: []const u8) !Target {
         if (!eq(u8, wire.text(wire.field(value, "type")), "request") or
             !eq(u8, wire.text(wire.field(value, "command")), "startDebugging"))
             return error.InvalidDapMessage;
@@ -23,7 +23,7 @@ pub const Target = struct {
         // js-debug also labels an Inspector-backed child as launch. The host retains
         // the original mode for all lifecycle decisions and sends only the target token.
         if (!(eq(u8, request, "launch") or (mode == .attach and eq(u8, request, "attach"))) or
-            !(eq(u8, kind, "pwa-node") or eq(u8, kind, "node"))) return error.InvalidDapMessage;
+            !eq(u8, kind, expected_kind)) return error.InvalidDapMessage;
         const token = wire.text(wire.field(config, "__pendingTargetId"));
         var target: Target = .{};
         if (token.len == 0 or token.len > target.token.len) return error.InvalidDapMessage;
@@ -36,7 +36,7 @@ pub const Target = struct {
     /// Send only the token and fixed Node type to the child endpoint.
     pub fn start(self: *const Target, mode: wire.Mode, p: *const launch.Preparation, out: *std.Io.Writer, log: *Trace) !void {
         try wire.send(p.gpa, out, 2, @tagName(mode), .{
-            .type = "pwa-node",
+            .type = p.adapter.id(),
             .__pendingTargetId = self.token[0..self.len],
         }, p.io, log);
     }
@@ -64,7 +64,7 @@ pub fn boot(p: *const launch.Preparation, plan: *const launch.Plan, c: *tcp.Conn
         log.received(p.io, value, bytes.len);
         if (eq(u8, wire.text(wire.field(value, "type")), "request")) {
             if (!state.initialized_event) return error.InvalidDapMessage;
-            const target = try Target.parse(value, mode);
+            const target = try Target.parse(value, mode, plan.adapter_profile.id());
             const seq = wire.positive(wire.field(value, "seq")) orelse return error.InvalidDapMessage;
             try wire.acceptChild(p.gpa, &c.writer, seq);
             return target;
@@ -99,11 +99,12 @@ test "attach Node accepts an Inspector child token but rejects a mismatched requ
         \\{"type":"request","command":"startDebugging","arguments":{"request":"launch","configuration":{"type":"pwa-node","__pendingTargetId":"one","program":"ignored"}}}
     , .{});
     defer doc.deinit();
-    const target = try Target.parse(doc.value, .attach);
+    const target = try Target.parse(doc.value, .attach, "pwa-node");
     const invalid = try std.json.parseFromSlice(std.json.Value, t.allocator,
         \\{"type":"request","command":"startDebugging","arguments":{"request":"attach","configuration":{"type":"pwa-node","__pendingTargetId":"one"}}}
     , .{});
     defer invalid.deinit();
-    try t.expectError(error.InvalidDapMessage, Target.parse(invalid.value, .launch));
+    try t.expectError(error.InvalidDapMessage, Target.parse(invalid.value, .launch, "pwa-node"));
+    try t.expectError(error.InvalidDapMessage, Target.parse(doc.value, .attach, "pwa-chrome"));
     try t.expectEqualStrings("one", target.token[0..target.len]);
 }

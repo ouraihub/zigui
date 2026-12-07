@@ -33,6 +33,7 @@ pub const Plan = struct {
     port: ?u16,
     adapter_script: ?launch.Candidate = null,
     inspector_port: ?u16 = null,
+    page_url: ?[]const u8 = null,
 };
 
 pub const Preparation = struct {
@@ -47,6 +48,7 @@ pub const Preparation = struct {
     executable: []const u8 = "",
     adapter_script: []const u8 = "",
     inspector_port: ?u16 = null,
+    page_url: ?[]const u8 = null,
     attach: ?processes.Selection = null,
     cwd: []const u8 = "",
     args: []const []const u8 = &.{},
@@ -135,7 +137,7 @@ pub const Preparation = struct {
         // Keep it from stealing focus while the adapter owns the debuggee.
         if (self.adapter == .llvm or self.adapter == .codelldb)
             try env.put("LLDB_LAUNCH_INFERIORS_WITHOUT_CONSOLE", "true");
-        const adapter_script = if (self.adapter == .node) blk: {
+        const adapter_script = if (self.adapter == .node or self.adapter == .browser) blk: {
             if (!paths.absolute(self.adapter_script) or
                 !std.ascii.eqlIgnoreCase(Dir.path.basename(self.adapter_script), "dapDebugServer.js"))
                 return error.AdapterNotFound;
@@ -158,7 +160,7 @@ pub const Preparation = struct {
             .python => try a.dupe([]const u8, &.{ adapter.path, "-I", "-m", "debugpy.adapter" }),
             .dotnet => try a.dupe([]const u8, &.{ adapter.path, "--interpreter=vscode" }),
             .delve => try a.dupe([]const u8, &.{ adapter.path, "dap", "--listen", try std.fmt.allocPrint(a, "127.0.0.1:{d}", .{port.?}) }),
-            .node => try a.dupe([]const u8, &.{ adapter.path, uri.localPath(adapter_script.?.path).?, try std.fmt.allocPrint(a, "{d}", .{port.?}), "127.0.0.1" }),
+            .node, .browser => try a.dupe([]const u8, &.{ adapter.path, uri.localPath(adapter_script.?.path).?, try std.fmt.allocPrint(a, "{d}", .{port.?}), "127.0.0.1" }),
         };
         return .{
             .adapter = adapter,
@@ -177,6 +179,7 @@ pub const Preparation = struct {
             .port = port,
             .adapter_script = adapter_script,
             .inspector_port = self.inspector_port,
+            .page_url = self.page_url,
         };
     }
 
@@ -295,8 +298,12 @@ pub fn sendLaunch(plan: *const Plan, a: std.mem.Allocator, writer: *Io.Writer, i
             .console = "internalConsole",
             .stopOnEntry = plan.stop_on_entry,
             .autoAttachChildProcesses = false,
-            .sourceMaps = false,
+            .sourceMaps = true,
+            .pauseForSourceMap = true,
+            .__workspaceFolder = plan.root,
+            .resolveSourceMapLocations = &local_maps,
         }, io, log),
+        .browser => return error.AttachUnsupported,
     }
 }
 
@@ -320,11 +327,11 @@ pub fn sendAttach(plan: *const Plan, pid: u32, a: std.mem.Allocator, writer: *Io
             .processId = pid,
             .stopOnEntry = false,
         }, io, log),
-        .node => {
+        .node, .browser => {
             const port = plan.inspector_port orelse return error.InvalidInput;
             try tcp.checkListener(a, port, pid);
             try wire.send(a, writer, 2, "attach", .{
-                .type = "pwa-node",
+                .type = plan.adapter_profile.id(),
                 .request = "attach",
                 .address = "127.0.0.1",
                 .port = port,
@@ -332,12 +339,24 @@ pub fn sendAttach(plan: *const Plan, pid: u32, a: std.mem.Allocator, writer: *Io
                 .cwd = plan.cwd,
                 .autoAttachChildProcesses = false,
                 .attachExistingChildren = false,
-                .sourceMaps = false,
+                .sourceMaps = true,
+                .pauseForSourceMap = true,
+                .__workspaceFolder = plan.root,
+                .webRoot = if (plan.page_url != null) plan.root else @as(?[]const u8, null),
+                .url = plan.page_url,
+                .resolveSourceMapLocations = if (plan.page_url != null)
+                    @as([]const []const u8, &browser_maps)
+                else
+                    &local_maps,
                 .restart = false,
             }, io, log);
         },
     }
 }
+
+// js-debug resolves these globs relative to the workspace it was given.
+const local_maps = [_][]const u8{ "${workspaceFolder}/**", "!**/node_modules/**" };
+const browser_maps = local_maps ++ .{ "http://127.0.0.1:*/**", "http://localhost:*/**" };
 
 fn pinWorkspacePath(a: std.mem.Allocator, path: []const u8, root: Dir, directory: bool) !paths.Pin {
     const anchor = try paths.canonical(a, root.handle);

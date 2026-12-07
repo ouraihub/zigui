@@ -176,7 +176,7 @@ pub const Session = struct {
             var connection = tcp.Connection.init(socket, &rx_buffer, &tx_buffer, isCanceled, self);
             defer connection.deinit();
             self.publish(.starting, null, operation_ms);
-            if (self.plan.adapter_profile == .node) {
+            if (self.plan.adapter_profile == .node or self.plan.adapter_profile == .browser) {
                 const target = node.boot(p, &self.plan, &connection, &self.log, stopConnecting, self, operation_ms) catch |err| {
                     if (err == error.Canceled) return .stopped;
                     return err;

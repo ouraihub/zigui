@@ -14,7 +14,7 @@ pub fn pick(app: *App, field: enum { target, runtime, cwd, node_adapter }) !void
         if (!view.setup or !view.eligible or view.launcher.mode != .launch) return;
         break :blk view.adapter;
     };
-    if (field == .node_adapter and adapter != .node) return;
+    if (field == .node_adapter and adapter != .node and adapter != .browser) return;
     const root = try app.allocator.dupe(u8, trust.executionRoot(app) orelse return);
     defer app.allocator.free(root);
     const inode = app.workspace_trust.inode;
@@ -27,7 +27,7 @@ pub fn pick(app: *App, field: enum { target, runtime, cwd, node_adapter }) !void
             .python => if (zh) "选择 Python 解释器" else "Select Python interpreter",
             .dotnet => if (zh) "选择 NetCoreDbg" else "Select NetCoreDbg",
             .delve => if (zh) "选择 Delve" else "Select Delve",
-            .node => if (zh) "选择 Node.js" else "Select Node.js",
+            .node, .browser => if (zh) "选择 Node.js" else "Select Node.js",
             else => return,
         },
     };
@@ -78,6 +78,39 @@ pub fn pick(app: *App, field: enum { target, runtime, cwd, node_adapter }) !void
             if (slot.*) |*buffer| try buffer.setText(picked);
         },
     }
+}
+
+/// Accept one explicitly selected Chromium process and one local page, never URL globs.
+pub fn browserUrl(a: std.mem.Allocator, view: *const View, image: []const u8) ![]const u8 {
+    const name = std.Io.Dir.path.basename(image);
+    if (!std.ascii.eqlIgnoreCase(name, "chrome.exe") and !std.ascii.eqlIgnoreCase(name, "msedge.exe"))
+        return error.AttachUnsupported;
+    const field = if (view.browser_url) |*value| value else return error.InvalidInput;
+    const url = std.mem.trim(u8, field.text(), " \t");
+    try validateBrowserUrl(url);
+    return a.dupe(u8, url);
+}
+
+fn validateBrowserUrl(url: []const u8) !void {
+    for (url) |ch| if (ch <= 32 or ch == 127 or ch == '*' or ch == '\\')
+        return error.InvalidInput;
+    const parsed = std.Uri.parse(url) catch return error.InvalidInput;
+    if ((!std.mem.eql(u8, parsed.scheme, "http") and !std.mem.eql(u8, parsed.scheme, "https")) or
+        parsed.user != null or parsed.password != null) return error.InvalidInput;
+    const host = switch (parsed.host orelse return error.InvalidInput) {
+        .raw, .percent_encoded => |value| value,
+    };
+    if (!std.ascii.eqlIgnoreCase(host, "localhost") and !std.mem.eql(u8, host, "127.0.0.1"))
+        return error.InvalidInput;
+}
+
+test "attach browser rejects ambiguous or nonlocal page URLs" {
+    try validateBrowserUrl("http://127.0.0.1:3000/index.html");
+    try validateBrowserUrl("https://localhost:8443/");
+    for ([_][]const u8{
+        "https://example.org/", "http://localhost@127.0.0.1/",    "http://localhost/*",
+        "http://local%68ost/",  "http://127.0.0.1\\example.org/", "file:///C:/index.html",
+    }) |url| try std.testing.expectError(error.InvalidInput, validateBrowserUrl(url));
 }
 
 pub fn workspaceRelative(root: []const u8, picked: []u8) ?[]const u8 {

@@ -111,7 +111,7 @@ pub fn draw(view: *View, c: *ui.Context, l: Locale) void {
     if (s.mode == .attach) if (s.attach_adapter) |adapter| {
         if (view.runtimeField(adapter)) |slot| {
             if (drawRuntime(c, l, adapter, slot, !s.allowed)) view.request = .pick_runtime;
-            if (adapter == .node) drawNodeFields(view, c, l, true);
+            if (adapter == .node or adapter == .browser) drawNodeFields(view, c, l, true, adapter);
             if (view.attachSource() != null) drawBreakpoint(view, c, l);
         }
     };
@@ -123,6 +123,9 @@ pub fn draw(view: *View, c: *ui.Context, l: Locale) void {
     const matches = c.alloc().alloc(usize, s.rows.len) catch @panic("launcher results");
     var len: usize = 0;
     for (s.rows, 0..) |row, i| {
+        if (s.mode == .attach and s.attach_adapter == .browser and
+            !std.ascii.startsWithIgnoreCase(row.title, "chrome.exe ") and
+            !std.ascii.startsWithIgnoreCase(row.title, "msedge.exe ")) continue;
         if (!contains(row.title, text) and !contains(row.detail, text) and
             (view.hide_payloads or !contains(row.command_line orelse "", text))) continue;
         matches[len] = i;
@@ -246,7 +249,7 @@ pub fn drawFields(self: *View, c: *ui.Context, l: Locale, status: ?[]const u8) v
     }
     if (self.runtimeField(self.adapter)) |slot| {
         if (drawRuntime(c, l, self.adapter, slot, !self.eligible)) self.request = .pick_runtime;
-        if (self.adapter == .node) drawNodeFields(self, c, l, false);
+        if (self.adapter == .node) drawNodeFields(self, c, l, false, .node);
     }
     if (self.target == null) {
         self.target = .init(c.gpa);
@@ -256,7 +259,7 @@ pub fn drawFields(self: *View, c: *ui.Context, l: Locale, status: ?[]const u8) v
     const target = tr(l, "Target path relative to workspace", "目标的工作区相对路径");
     if (browseField(c, l, "target", target, switch (self.adapter) {
         .python => self.source orelse "main.py",
-        .node => self.source orelse "main.js",
+        .node => "Compiled JavaScript (.js, .mjs, .cjs)",
         .dotnet => "bin/Debug/net8.0/app.dll",
         else => "app.exe",
     }, tr(l, "Browse for debug target", "浏览调试目标"), &self.target.?, !self.eligible)) self.request = .pick_target;
@@ -306,27 +309,27 @@ fn drawRuntime(c: *ui.Context, l: Locale, adapter: View.Adapter, slot: *?ui.Edit
         .python => tr(l, "Python interpreter path (optional)", "Python 解释器路径（可选）"),
         .dotnet => tr(l, "NetCoreDbg executable path (optional)", "NetCoreDbg 可执行文件路径（可选）"),
         .delve => tr(l, "Delve executable path (optional)", "Delve 可执行文件路径（可选）"),
-        .node => tr(l, "Node.js executable path (optional)", "Node.js 可执行文件路径（可选）"),
+        .node, .browser => tr(l, "Node.js executable path (optional)", "Node.js 可执行文件路径（可选）"),
         else => unreachable,
     };
     const hint = switch (adapter) {
         .python => tr(l, "python.exe on PATH (requires debugpy)", "PATH 中的 python.exe（需安装 debugpy）"),
         .dotnet => "netcoredbg.exe (PATH)",
         .delve => "dlv.exe (PATH)",
-        .node => "node.exe (PATH)",
+        .node, .browser => "node.exe (PATH)",
         else => unreachable,
     };
     const browse = switch (adapter) {
         .python => tr(l, "Browse for Python interpreter", "浏览 Python 解释器"),
         .dotnet => tr(l, "Browse for NetCoreDbg", "浏览 NetCoreDbg"),
         .delve => tr(l, "Browse for Delve", "浏览 Delve"),
-        .node => tr(l, "Browse for Node.js", "浏览 Node.js"),
+        .node, .browser => tr(l, "Browse for Node.js", "浏览 Node.js"),
         else => unreachable,
     };
     return browseField(c, l, @tagName(adapter), label, hint, browse, &slot.*.?, disabled);
 }
 
-fn drawNodeFields(view: *View, c: *ui.Context, l: Locale, attach: bool) void {
+fn drawNodeFields(view: *View, c: *ui.Context, l: Locale, attach: bool, adapter: View.Adapter) void {
     if (view.node_adapter_script == null) {
         view.node_adapter_script = .init(c.gpa);
         view.node_adapter_script.?.max_bytes = 4096;
@@ -335,17 +338,28 @@ fn drawNodeFields(view: *View, c: *ui.Context, l: Locale, attach: bool) void {
     if (browseField(c, l, "node-adapter", tr(l, "js-debug entry script", "js-debug 入口脚本"), "dapDebugServer.js", tr(l, "Browse for js-debug", "浏览 js-debug"), &view.node_adapter_script.?, if (attach) !view.launcher.allowed else !view.eligible))
         view.request = .pick_node_adapter;
     if (!attach) return;
-    if (view.inspector_port == null) {
-        view.inspector_port = .init(c.gpa);
-        view.inspector_port.?.max_bytes = 5;
+    const browser = adapter == .browser;
+    if (browser) {
+        if (view.browser_url == null) {
+            view.browser_url = .init(c.gpa);
+            view.browser_url.?.max_bytes = 2048;
+            view.browser_url.?.reject_nul = true;
+        }
+        const url = tr(l, "Local page URL", "本机页面 URL");
+        _ = ui.textField(c, url, &view.browser_url.?, .{ .key = "browser-url", .placeholder = "http://127.0.0.1:3000/" });
+    }
+    const port = if (browser) &view.browser_port else &view.inspector_port;
+    if (port.* == null) {
+        port.* = .init(c.gpa);
+        port.*.?.max_bytes = 5;
     }
     const row = ui.div(c).row().wFull().itemsCenter().gap(8);
     defer row.end();
-    const label = tr(l, "Local Inspector port", "本机 Inspector 端口");
+    const label = if (browser) tr(l, "Browser debug port", "浏览器调试端口") else tr(l, "Local Inspector port", "本机 Inspector 端口");
     ui.text(c, label, .{});
     const field = ui.div(c).w(80);
     defer field.end();
-    _ = ui.textField(c, label, &view.inspector_port.?, .{ .key = "inspector-port", .placeholder = "9229" });
+    _ = ui.textField(c, label, &port.*.?, .{ .key = "inspector-port", .placeholder = if (browser) "9222" else "9229" });
 }
 
 fn browseField(c: *ui.Context, l: Locale, key: []const u8, label: []const u8, hint: []const u8, browse: []const u8, value: *ui.EditBuffer, disabled: bool) bool {

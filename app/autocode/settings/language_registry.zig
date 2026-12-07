@@ -21,6 +21,8 @@ const debugger_languages: []const Entry = &.{
         .grammar = .javascript,
         .suffixes = &.{ "js", "mjs", "cjs" },
     } },
+    .{ .definition = .{ .name = "TypeScript", .grammar = .typescript, .suffixes = &.{ "ts", "cts", "mts" } } },
+    .{ .definition = .{ .name = "TSX", .grammar = .tsx, .suffixes = &.{"tsx"} } },
 };
 
 /// Borrows metadata from the config arena and owns the native queries.

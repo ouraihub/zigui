@@ -8,6 +8,7 @@ pub const Adapter = enum {
     dotnet,
     delve,
     node,
+    browser,
 
     pub const Set = std.EnumSet(Adapter);
     pub const Request = enum { launch, attach };
@@ -37,7 +38,7 @@ pub const Adapter = enum {
     /// Whether this profile implements the requested session flow.
     pub fn supports(self: Adapter, request: Request) bool {
         return switch (request) {
-            .launch => true,
+            .launch => self != .browser,
             .attach => registry.get(self).attach,
         };
     }
@@ -96,6 +97,12 @@ const registry = std.EnumArray(Adapter, Profile).init(.{
         .label = "JavaScript (Node.js)",
         .command = "node",
         .id = "pwa-node",
+        .attach = true,
+    },
+    .browser = .{
+        .label = "Browser (Chrome / Edge)",
+        .command = "node",
+        .id = "pwa-chrome",
         .attach = true,
     },
 });

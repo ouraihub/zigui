@@ -21,7 +21,7 @@ pub fn launchChoices(config: *const Config, path: []const u8) Choices {
         .python => .python,
         .csharp => .dotnet,
         .go => .delve,
-        .javascript => .node,
+        .javascript, .typescript, .tsx => .node,
         else => null,
     };
     var choices: Choices = .{};
@@ -37,5 +37,5 @@ pub fn launchChoices(config: *const Config, path: []const u8) Choices {
 
 /// Recheck the selected profile when preparing or retaining a session.
 pub fn allows(config: *const Config, path: []const u8, adapter: Adapter) bool {
-    return launchChoices(config, path).allowed.contains(adapter);
+    return launchChoices(config, path).allowed.contains(if (adapter == .browser) .node else adapter);
 }

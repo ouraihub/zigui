@@ -344,7 +344,7 @@ pub const Host = struct {
             .attach => view.launcher.attach_adapter orelse return error.AttachUnsupported,
             else => view.adapter,
         };
-        if (input == .attach and !adapter.supports(.attach)) return error.AttachUnsupported;
+        if (!adapter.supports(if (input == .attach) .attach else .launch)) return error.AttachUnsupported;
         const entered = if (view.target) |*field| std.mem.trim(u8, field.text(), " \t") else "";
         const target = if (previous) |s| s.prep.target else switch (input) {
             .manual => if ((adapter == .python or adapter == .node) and entered.len == 0) source else entered,
@@ -395,12 +395,15 @@ pub const Host = struct {
                     else => false,
                 },
                 .granularity = app.config.editor.choice(E.debugger.SteppingGranularity, .debugger_stepping_granularity, null),
-                .tcp_timeout = if (adapter == .delve or adapter == .node or
+                .tcp_timeout = if (adapter == .delve or adapter == .node or adapter == .browser or
                     (adapter == .llvm and (if (previous) |s| s.prep.tcp_timeout != null else view.tcp)))
                     @intFromFloat(app.config.editor.number(.debugger_timeout, null))
                 else
                     null,
-                .inspector_port = if (input == .attach and adapter == .node) try view.inspectorPort() else null,
+                .inspector_port = if (input == .attach and (adapter == .node or adapter == .browser))
+                    try view.inspectorPort(adapter)
+                else
+                    null,
             },
             .title = undefined,
             .kind = if (previous) |s| s.kind else if (input == .manual and
@@ -413,10 +416,11 @@ pub const Host = struct {
         slot.prep.source = try a.dupe(u8, source);
         slot.prep.target = try a.dupe(u8, target);
         slot.prep.executable = try a.dupe(u8, executable);
-        if (adapter == .node) slot.prep.adapter_script = try a.dupe(u8, if (previous) |s|
+        if (adapter == .node or adapter == .browser) slot.prep.adapter_script = try a.dupe(u8, if (previous) |s|
             s.prep.adapter_script
         else
             view.nodeAdapterScript());
+        if (adapter == .browser) slot.prep.page_url = try paths.browserUrl(a, view, input.attach.path);
         slot.prep.cwd = try a.dupe(u8, cwd);
         const args = if (previous) |s| s.prep.args else if (input == .scenario) input.scenario.args else &.{};
         slot.prep.args = try cloneArgs(a, args);

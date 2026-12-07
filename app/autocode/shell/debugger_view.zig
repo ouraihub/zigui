@@ -36,6 +36,8 @@ pub const State = struct {
     node_executable: ?ui.EditBuffer = null,
     node_adapter_script: ?ui.EditBuffer = null,
     inspector_port: ?ui.EditBuffer = null,
+    browser_port: ?ui.EditBuffer = null,
+    browser_url: ?ui.EditBuffer = null,
     /// Host-owned text from the current workspace/launch plan; cleared before release.
     source: ?[]const u8 = null,
     eligible: bool = false,
@@ -182,7 +184,7 @@ pub const State = struct {
             .python => &self.python_executable,
             .dotnet => &self.netcoredbg_executable,
             .delve => &self.delve_executable,
-            .node => &self.node_executable,
+            .node, .browser => &self.node_executable,
             else => null,
         };
     }
@@ -196,6 +198,7 @@ pub const State = struct {
     /// Source eligible for an optional breakpoint with the selected attach profile.
     pub fn attachSource(self: *const State) ?[]const u8 {
         const adapter = self.launcher.attach_adapter orelse return null;
+        if (adapter == .browser and self.launch_adapters.contains(.node)) return self.source;
         return if (adapter != .llvm and adapter != .codelldb and self.launch_adapters.contains(adapter))
             self.source
         else
@@ -217,11 +220,12 @@ pub const State = struct {
         return if (self.node_adapter_script) |*field| @import("std").mem.trim(u8, field.text(), " \t") else "";
     }
 
-    /// IPv4 loopback Inspector port for the selected local Node process.
-    pub fn inspectorPort(self: *const State) !u16 {
+    /// Local Inspector or Chromium debugging port for the active attach profile.
+    pub fn inspectorPort(self: *const State, adapter: Adapter) !u16 {
         const std = @import("std");
-        const raw = if (self.inspector_port) |*field| field.text() else "";
-        if (raw.len == 0) return 9229;
+        const browser = adapter == .browser;
+        const raw = if (if (browser) self.browser_port else self.inspector_port) |*field| field.text() else "";
+        if (raw.len == 0) return if (browser) 9222 else 9229;
         for (raw) |ch| if (!std.ascii.isDigit(ch)) return error.InvalidInput;
         const port = std.fmt.parseInt(u16, raw, 10) catch return error.InvalidInput;
         return if (port != 0) port else error.InvalidInput;
@@ -237,6 +241,8 @@ pub const State = struct {
         if (self.node_executable) |*buffer| buffer.deinit();
         if (self.node_adapter_script) |*buffer| buffer.deinit();
         if (self.inspector_port) |*buffer| buffer.deinit();
+        if (self.browser_port) |*buffer| buffer.deinit();
+        if (self.browser_url) |*buffer| buffer.deinit();
         if (self.launcher.query) |*buffer| buffer.deinit();
         self.* = .{};
     }
