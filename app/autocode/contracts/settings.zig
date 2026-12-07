@@ -117,7 +117,7 @@ pub const AppearanceSettings = struct {
 
 /// General user settings. Lists and names borrow the active snapshot.
 pub const General = struct {
-    pub const LogLevel = enum { info, debug };
+    pub const LogLevel = @import("zigui_base").log.Level;
     pub const CloseEmpty = enum { keep_window_open, platform_default, close_window };
     pub const LastWindow = enum { platform_default, quit_app };
     pub const Open = enum { existing_window, new_window };

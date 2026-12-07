@@ -155,12 +155,21 @@ pub const State = struct {
         else
             tr(l, "Use Debug for troubleshooting. Changes apply immediately.", "排查问题时打开调试级别，立即生效。"));
         if (!stacked) ui.spacer(c);
-        const picked = ui.select(c, level_label, &.{ tr(l, "Info", "信息"), tr(l, "Debug", "调试") }, switch (self.level) {
-            .info => 0,
-            .debug => 1,
-        }, .{ .key = "log-level", .width = select_width, .disabled = self.level_pinned or self.source == null });
+        const levels = std.enums.values(General.LogLevel);
+        var labels: [levels.len][]const u8 = undefined;
+        for (levels, &labels) |value, *label| label.* = switch (value) {
+            .debug => tr(l, "Debug", "调试"),
+            .info => tr(l, "Info", "信息"),
+            .warn => tr(l, "Warning", "警告"),
+            .err => tr(l, "Error", "错误"),
+        };
+        const picked = ui.select(c, level_label, &labels, @backingInt(self.level), .{
+            .key = "log-level",
+            .width = select_width,
+            .disabled = self.level_pinned or self.source == null,
+        });
         if (picked.picked) |index| {
-            const value: General.LogLevel = if (index == 0) .info else .debug;
+            const value = levels[index];
             if (value != self.level) self.requested = .{ .log_level = value };
         }
         level.end();

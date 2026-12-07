@@ -230,7 +230,7 @@ fn checkSettingsWindow(app: *Workbench) !void {
     if (!child.closed or app.shell.preferences.open or window.closed) return error.SettingsWindowCloseFailed;
 }
 
-test "log viewer detached switch persists even when the log level is pinned" {
+test "log viewer detached switch respects pinned and live log levels" {
     const t = std.testing;
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();
@@ -239,6 +239,8 @@ test "log viewer detached switch persists even when the log level is pinned" {
     var text = try ui.platform.DirectWriteText.init(t.allocator, .{});
     defer text.deinit();
     var window: ui.platform.Window = undefined;
+    const base = @import("zigui_base");
+    var threshold: std.atomic.Value(u8) = .init(@backingInt(base.log.Level.info));
     var app: Workbench = .{
         .allocator = t.allocator,
         .io = t.io,
@@ -246,6 +248,7 @@ test "log viewer detached switch persists even when the log level is pinned" {
         .config_dir = tmp.dir,
         .window = &window,
         .log = .disabled,
+        .log_level_runtime = &threshold,
         .log_level_pinned = true,
         .terminal_fixture = true,
         .shell = .{ .locale = .zh_cn },
@@ -276,6 +279,17 @@ test "log viewer detached switch persists even when the log level is pinned" {
             if (node.interactive and std.mem.eql(u8, node.name orelse "", "搜索日志")) has_search = true;
         }
         try t.expectEqual(visible, has_search);
+    }
+    const logger: base.Logger = .{ .sink = memory.sink(null), .min_level = .debug, .shared_min_level = &threshold };
+    settings_window.saveGeneral(&app, .{ .log_level = .err });
+    try t.expectEqual(.info, app.shell.preferences.logs.level);
+    try t.expect(logger.enabled(.info));
+    app.log_level_pinned = false;
+    for (std.enums.values(base.log.Level)) |minimum| {
+        settings_window.saveGeneral(&app, .{ .log_level = minimum });
+        for (std.enums.values(base.log.Level)) |level| {
+            try t.expectEqual(@backingInt(level) >= @backingInt(minimum), logger.enabled(level));
+        }
     }
 }
 

@@ -112,15 +112,18 @@ test "log viewer shows preferences when hidden and exposes structured rows when 
     try t.expect(!tester.has("Debug"));
     try tester.click("Log level");
     try t.expect((try tester.node("Info")).semantic.button.selected.?);
-    try tester.click("Debug");
-    try t.expectEqual(.debug, fixture.page.logs.requested.?.log_level);
-    fixture.page.logs.level = .debug;
-    fixture.page.logs.requested = null;
-    tester.frame(view);
-    try tester.click("Log level");
-    try t.expect((try tester.node("Debug")).semantic.button.selected.?);
-    try tester.click("Info");
-    try t.expectEqual(.info, fixture.page.logs.requested.?.log_level);
+    tester.key(.escape, .{});
+    for ([_][]const u8{ "Debug", "Warning", "Error", "Info" }, [_]@TypeOf(fixture.page.logs.level){ .debug, .warn, .err, .info }) |name, value| {
+        try tester.click("Log level");
+        try tester.click(name);
+        try t.expectEqual(value, fixture.page.logs.requested.?.log_level);
+        fixture.page.logs.level = value;
+        fixture.page.logs.requested = null;
+        tester.frame(view);
+        try tester.click("Log level");
+        try t.expect((try tester.node(name)).semantic.button.selected.?);
+        tester.key(.escape, .{});
+    }
     fixture.page.logs.level_pinned = true;
     tester.frame(view);
     try t.expect((try tester.node("Log level")).semantic.button.disabled);

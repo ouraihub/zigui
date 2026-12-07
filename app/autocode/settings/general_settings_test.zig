@@ -78,11 +78,15 @@ test "log preferences persist independently without overriding other JSONC setti
     try t.expect(visible.visible);
     try t.expectEqual(.debug, visible.level);
     try tmp.dir.deleteFile(t.io, "extensions/index.json");
-    var reloaded = try Config.load(t.allocator, t.io, tmp.dir);
-    defer reloaded.deinit();
-    try t.expectEqual(.debug, reloaded.general.log_level);
-    try t.expect(reloaded.general.log_visible);
-    try t.expect(!reloaded.general.auto_update);
+    for (std.enums.values(@import("autocode_settings_contract").General.LogLevel)) |level| {
+        const result = try Config.saveLogPreferences(t.allocator, t.io, tmp.dir, .{ .log_level = level });
+        try t.expectEqual(level, result.level);
+        var reloaded = try Config.load(t.allocator, t.io, tmp.dir);
+        defer reloaded.deinit();
+        try t.expectEqual(level, reloaded.general.log_level);
+        try t.expect(reloaded.general.log_visible);
+        try t.expect(!reloaded.general.auto_update);
+    }
     const bytes = try tmp.dir.readFileAlloc(t.io, "settings.json", t.allocator, .limited(4096));
     defer t.allocator.free(bytes);
     try t.expect(std.mem.find(u8, bytes, "/* keep */") != null);

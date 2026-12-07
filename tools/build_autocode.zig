@@ -96,7 +96,7 @@ pub fn addWorkbench(
         .root_source_file = b.path("app/autocode/contracts/settings.zig"),
         .target = target,
         .optimize = optimize,
-        .imports = &.{ .{ .name = "zigui_ui", .module = ui }, .{ .name = "autocode_highlight_span", .module = highlight_span } },
+        .imports = &.{ .{ .name = "zigui_ui", .module = ui }, .{ .name = "autocode_highlight_span", .module = highlight_span }, .{ .name = "zigui_base", .module = base } },
     });
     const extensions = b.createModule(.{
         .root_source_file = b.path("app/autocode/extensions/root.zig"),

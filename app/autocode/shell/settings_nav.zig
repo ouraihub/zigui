@@ -143,7 +143,7 @@ const categories = std.EnumArray(Section, Category).init(.{
     .network = .{ .title = title("Network", "网络"), .topics = &.{topic("Network", "网络")} },
     .developer = .{ .title = title("Developer", "开发者"), .topics = &.{
         topic("Instrumentation", "性能检测"),
-        .{ .title = title("Logs", "日志"), .content = .logs, .terms = title("logging log viewer recent records refresh search issues trace copy open folder panic diagnostics log level info debug", "日志查看器 最近记录 刷新 搜索 只看问题 跟踪 复制 打开日志目录 崩溃 诊断 日志级别 信息 调试") },
+        .{ .title = title("Logs", "日志"), .content = .logs, .terms = title("logging log viewer recent records refresh search issues trace copy open folder panic diagnostics log level info debug warning error", "日志查看器 最近记录 刷新 搜索 只看问题 跟踪 复制 打开日志目录 崩溃 诊断 日志级别 信息 调试 警告 错误") },
     } },
 });
 

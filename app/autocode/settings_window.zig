@@ -131,8 +131,7 @@ pub fn projectGeneral(self: *Workbench) void {
     viewer.level = self.config.general.log_level;
     viewer.level_pinned = self.log_level_pinned;
     if (!viewer.level_pinned) if (self.log_level_runtime) |threshold| {
-        const level: base.log.Level = if (viewer.level == .debug) .debug else .info;
-        threshold.store(@backingInt(level), .monotonic);
+        threshold.store(@backingInt(viewer.level), .monotonic);
     };
 }
 

@@ -289,7 +289,7 @@ pub fn main(init: std.process.Init) !void {
 const LogLevel = struct { level: ?base.log.Level, invalid: bool = false, pinned: bool = false };
 
 fn logLevel(override: ?[]const u8, configured: settings.General.LogLevel) LogLevel {
-    const value = override orelse return .{ .level = if (configured == .debug) .debug else .info };
+    const value = override orelse return .{ .level = configured };
     if (std.mem.eql(u8, value, "off")) return .{ .level = null, .pinned = true };
     return .{
         .level = std.meta.stringToEnum(base.log.Level, value) orelse return .{ .level = .info, .invalid = true, .pinned = true },
@@ -301,6 +301,8 @@ test "startup log level honors preference, environment override and invalid fall
     const t = std.testing;
     try t.expectEqual(LogLevel{ .level = .info }, logLevel(null, .info));
     try t.expectEqual(LogLevel{ .level = .debug }, logLevel(null, .debug));
+    try t.expectEqual(LogLevel{ .level = .warn }, logLevel(null, .warn));
+    try t.expectEqual(LogLevel{ .level = .err }, logLevel(null, .err));
     try t.expectEqual(LogLevel{ .level = .warn, .pinned = true }, logLevel("warn", .debug));
     try t.expectEqual(LogLevel{ .level = null, .pinned = true }, logLevel("off", .debug));
     try t.expectEqual(LogLevel{ .level = .info, .invalid = true, .pinned = true }, logLevel("unknown", .debug));

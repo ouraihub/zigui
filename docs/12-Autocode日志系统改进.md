@@ -102,7 +102,7 @@
 
 **目标**：默认 `info`；设置项与环境变量可改；`debug` 放开同一 Autocode logger 上的调试记录，不改外部进程的日志策略。
 
-- 在「设置 → 开发者 → 日志」中设置 `logs.level`（`info` / `debug`），默认 `info`。
+- 在「设置 → 开发者 → 日志」中选择调试、信息、警告或错误，对应 `logs.level` 的 `debug` / `info` / `warn` / `err`。默认 `info`；级别是新日志的写入门槛，不会删除已有记录。
 - 环境变量 `AUTOCODE_LOG` 优先于设置项，取值 `off` / `info` / `debug` / `warn` / `err`。
   `off` 时 `Logger` 置为 `disabled`，但 **L2 的 panic 记录仍写**。
 - 没有设置 `AUTOCODE_LOG` 时，在设置页更改级别会立即生效；设置了环境变量时，级别控件不可编辑。
