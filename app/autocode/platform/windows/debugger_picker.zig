@@ -72,6 +72,18 @@ pub const State = struct {
         return task;
     }
 
+    pub fn namedServer(self: *const State, label: []const u8) !catalog.Task {
+        const entries = self.entries orelse return error.ProfileServerMissing;
+        if (entries.tasks_error != null) return error.ProfileServerMissing;
+        var match: ?catalog.Task = null;
+        for (entries.tasks) |task| {
+            if (!std.mem.eql(u8, task.label, label)) continue;
+            if (match != null) return error.ProfileServerMissing;
+            match = task;
+        }
+        return match orelse error.ProfileServerMissing;
+    }
+
     fn populate(self: *State, app: *App, history: ?[]const u8) !void {
         const launcher = &app.shell.debugger.launcher;
         const root = trust.executionRoot(app) orelse return;
@@ -157,6 +169,13 @@ fn attachLessThan(_: void, left: Row, right: Row) bool {
     return std.ascii.lessThanIgnoreCase(left.title, right.title);
 }
 
+pub fn ensureConfigDirectory(app: *App, root: []const u8, policy: Policy) !void {
+    files.applyTree(app.allocator, app.io, root, app.workspace_trust.inode, .create, .directory, "", ".autocode", policy) catch |err| switch (err) {
+        error.PathAlreadyExists => {},
+        else => return err,
+    };
+}
+
 pub fn editConfig(app: *App, debug: bool) !void {
     if (!trust.validateExecutionRoot(app)) return error.Restricted;
     const root = trust.executionRoot(app) orelse return error.Restricted;
@@ -168,10 +187,7 @@ pub fn editConfig(app: *App, debug: bool) !void {
             app.allocator.free(existing.bytes);
         } else |err| switch (err) {
             error.FileNotFound => {
-                files.applyTree(app.allocator, app.io, root, app.workspace_trust.inode, .create, .directory, "", ".autocode", policy) catch |create_err| switch (create_err) {
-                    error.PathAlreadyExists => {},
-                    else => return create_err,
-                };
+                try ensureConfigDirectory(app, root, policy);
                 try files.saveCopy(app.io, root, path, if (debug)
                     "[\n  // {\"label\":\"Debug app\",\"adapter\":\"LLDB\",\"request\":\"launch\",\"program\":\"bin/app.exe\"}\n]\n"
                 else

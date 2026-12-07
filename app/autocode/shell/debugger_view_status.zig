@@ -37,6 +37,10 @@ pub const Status = enum {
     invalid_tool_selection,
     invalid_directory_selection,
     config_failed,
+    profile_saved,
+    profile_save_failed,
+    profile_draft,
+    profile_server_missing,
     attach_failed,
     detach_failed,
 
@@ -77,6 +81,10 @@ pub const Status = enum {
             .invalid_tool_selection => tr(l, "Choose an executable outside the workspace.", "请选择工作区外的可执行文件。"),
             .invalid_directory_selection => tr(l, "Choose a directory inside the workspace.", "请选择工作区内的目录。"),
             .config_failed => tr(l, "Could not use this configuration. Check the paths and settings in the JSON file.", "无法使用此配置，请检查 JSON 文件中的路径和设置。"),
+            .profile_saved => tr(l, "Browser configuration saved to debug.json.", "浏览器配置已保存到 debug.json。"),
+            .profile_save_failed => tr(l, "Could not save to debug.json. Check the file and try again.", "无法保存到 debug.json，请检查文件后重试。"),
+            .profile_draft => tr(l, "Save or discard changes in debug.json before using a browser configuration.", "请先保存或放弃 debug.json 中的未保存修改。"),
+            .profile_server_missing => tr(l, "The server task name must match exactly one task in tasks.json.", "开发服务器任务名称必须在 tasks.json 中有且只有一个匹配项。"),
             .attach_failed => tr(l, "The adapter could not attach. Check that the process is still running and accessible.", "调试器未能附加，请检查进程是否仍在运行且允许附加。"),
             .detach_failed => tr(l, "The adapter did not confirm detach. The process may still be attached.", "调试器未确认分离，进程可能仍处于附加状态。"),
         };

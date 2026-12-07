@@ -1,11 +1,7 @@
-//! Read-only launcher catalog. Both files are top-level arrays, as in Zed's
-//! DebugTaskFile and TaskTemplates. Debug entries require `label`, `adapter`,
-//! `request: "launch"`, and `program`; `source` and a one-based `breakpoint`
-//! are optional Autocode extensions. Tasks require `label` and `command`.
-//! Both accept literal `args` and optional `cwd`. Program, source and cwd are
-//! workspace-relative; `.` denotes the workspace cwd. The task command is an
-//! opaque executable string, not a shell command line. No execution, path
-//! resolution, or interpolation occurs here. Unlisted keys reject the file.
+//! Bounded launcher catalog. Both files are top-level JSONC arrays.
+//! Debug entries require label, adapter, request and program. For browser
+//! entries, program is the local browser executable and url is required.
+//! Tasks require label and command, which is an executable, not a shell line.
 const std = @import("std");
 const files = @import("autocode_project").editor_file;
 const json = @import("autocode_settings").catalog_json;
@@ -29,6 +25,14 @@ pub const Scenario = struct {
     args: []const []const u8 = &.{},
     cwd: ?[]const u8 = null,
     stop_on_entry: bool = false,
+    browser: ?Browser = null,
+
+    pub const Browser = struct {
+        url: []const u8,
+        runtime: ?[]const u8 = null,
+        adapter_script: []const u8,
+        server_task: ?[]const u8 = null,
+    };
 };
 
 pub const Task = struct {
@@ -92,12 +96,25 @@ fn readItems(comptime T: type, a: Allocator, scratch: Allocator, io: std.Io, roo
 }
 
 fn parseItems(comptime T: type, a: Allocator, scratch: Allocator, source: []const u8) ![]const T {
+    const bytes = try normalize(a, source);
+    defer a.free(bytes);
+    return decodeItems(T, a, scratch, bytes);
+}
+
+pub fn normalize(a: Allocator, source: []const u8) ![]u8 {
     if (source.len > files.max_bytes) return error.TooLarge;
     if (!files.validText(source)) return error.InvalidUtf8;
-    const bytes = try json.normalize(scratch, source);
-    defer scratch.free(bytes);
+    const bytes = try json.normalize(a, source);
+    errdefer a.free(bytes);
     try checkDepth(bytes);
+    return bytes;
+}
 
+pub fn decodeScenarios(a: Allocator, scratch: Allocator, normalized: []const u8) ![]const Scenario {
+    return decodeItems(Scenario, a, scratch, normalized);
+}
+
+fn decodeItems(comptime T: type, a: Allocator, scratch: Allocator, bytes: []const u8) ![]const T {
     // Release the intermediate JSON tree even when only one entry is invalid.
     var tree: std.heap.ArenaAllocator = .init(scratch);
     defer tree.deinit();
@@ -149,6 +166,7 @@ fn parseItem(comptime T: type, a: Allocator, value: Value) !T {
         if (T == Scenario) {
             if (eq(key, "request") or eq(key, "adapter") or eq(key, "program") or
                 eq(key, "source") or eq(key, "breakpoint") or eq(key, "stop_on_entry")) continue;
+            if (eq(key, "url") or eq(key, "runtime") or eq(key, "adapter_script") or eq(key, "server_task")) continue;
         } else if (eq(key, "command")) continue;
         return error.UnsupportedField;
     }
@@ -158,9 +176,19 @@ fn parseItem(comptime T: type, a: Allocator, value: Value) !T {
         if (!eq(try text(object.get("request"), false), "launch")) return error.UnsupportedRequest;
         item.adapter = Adapter.byName(try text(object.get("adapter"), false)) orelse
             return error.UnsupportedAdapter;
-        // Only the interactive launch form can select a local browser executable.
-        if (item.adapter == .browser) return error.UnsupportedRequest;
-        item.program = try relative(a, try text(object.get("program"), false), false);
+        item.browser = null;
+        const program = try text(object.get("program"), false);
+        item.program = if (item.adapter == .browser) try a.dupe(u8, program) else try relative(a, program, false);
+        if (item.adapter == .browser) {
+            const paths = @import("debugger_paths.zig");
+            const url = try text(object.get("url"), false);
+            const script = try text(object.get("adapter_script"), false);
+            const runtime = try optionalText(a, object.get("runtime"));
+            const server = try optionalText(a, object.get("server_task"));
+            try paths.validateBrowserProfile(program, url, runtime, script, server != null);
+            if (object.contains("args") or object.contains("cwd") or object.contains("stop_on_entry")) return error.UnsupportedField;
+            item.browser = .{ .url = try a.dupe(u8, url), .runtime = runtime, .adapter_script = try a.dupe(u8, script), .server_task = server };
+        } else if (object.contains("url") or object.contains("runtime") or object.contains("adapter_script") or object.contains("server_task")) return error.UnsupportedField;
         item.source = try optionalPath(a, object.get("source"), false);
         item.breakpoint = null;
         item.stop_on_entry = false;
@@ -174,6 +202,7 @@ fn parseItem(comptime T: type, a: Allocator, value: Value) !T {
                 item.breakpoint = @intCast(line.integer);
             }
         }
+        if (item.browser != null and item.breakpoint != null and item.source == null) return error.InvalidBreakpoint;
     } else {
         const command = try text(object.get("command"), false);
         try rejectTemplate(command);
@@ -207,6 +236,12 @@ fn text(input: ?Value, allow_empty: bool) ![]const u8 {
     if (!allow_empty and std.mem.trim(u8, str, " \t\r\n").len == 0) return error.EmptyField;
     for (str) |ch| if (ch < 32 or ch == 127) return error.InvalidText;
     return str;
+}
+
+fn optionalText(a: Allocator, input: ?Value) !?[]const u8 {
+    const value = input orelse return null;
+    if (value == .null) return null;
+    return try a.dupe(u8, try text(value, false));
 }
 
 fn rejectTemplate(str: []const u8) !void {

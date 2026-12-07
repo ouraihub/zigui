@@ -7,11 +7,11 @@ const privacy = @import("../../workspace_private.zig");
 const files = @import("autocode_project").editor_file;
 const store = @import("debugger_breakpoints.zig");
 const E = @import("autocode_settings_contract").editor;
-
 const Slot = @import("debugger_slot.zig").Slot;
 const picker = @import("debugger_picker.zig");
 const paths = @import("debugger_paths.zig");
 const catalog = @import("debugger_catalog.zig");
+const profiles = @import("debugger_browser_profiles.zig");
 const processes = @import("debugger_processes.zig");
 const adapter_policy = @import("debugger_adapter_policy.zig");
 const failureForSession = @import("debugger_status.zig").failureForSession;
@@ -28,7 +28,7 @@ pub const Host = struct {
         const view = &app.shell.debugger;
         const root = trust.executionRoot(app);
         view.launcher.allowed = root != null and app.language.runtime != null;
-        const source = if (root != null) sourcePath(app) else null;
+        const source = if (root != null) paths.sourcePath(app) else null;
         const choices = if (view.launcher.allowed and source != null)
             adapter_policy.launchChoices(app.config, source.?)
         else
@@ -163,6 +163,10 @@ pub const Host = struct {
                     return;
                 };
                 view.setup = false;
+                return;
+            },
+            .save_browser_profile => {
+                view.launcher.notice = if (profiles.save(app, &self.launcher)) |_| .profile_saved else |err| failureForSession(err);
                 return;
             },
             .refresh_processes => {
@@ -330,7 +334,7 @@ pub const Host = struct {
         if (previous) |slot| if (slot.session != null or !currentSource(app, slot)) return error.Restricted;
         const at = if (rerun) self.active.? else self.available() orelse return error.Restricted;
         const source = if (previous) |s| s.prep.source else switch (input) {
-            .manual => sourcePath(app) orelse if (view.adapter == .browser) "" else return error.InvalidInput,
+            .manual => paths.sourcePath(app) orelse if (view.adapter == .browser) "" else return error.InvalidInput,
             .scenario => |scenario| scenario.source orelse if (scenario.adapter == .python) scenario.program else "",
             .attach => view.attachSource() orelse "",
             else => "",
@@ -348,7 +352,10 @@ pub const Host = struct {
             else => "",
         };
         const task = if (previous) |s| s.standalone else if (input == .task) input.task else null;
-        const server = if (previous) |s| s.server else if (input == .manual and adapter == .browser)
+        const browser = if (input == .scenario) input.scenario.browser else null;
+        const server = if (previous) |s| s.server else if (browser) |profile|
+            try profiles.serverFor(app, &self.launcher, profile)
+        else if (input == .manual and adapter == .browser)
             try self.launcher.selectedServer(app)
         else
             null;
@@ -363,14 +370,11 @@ pub const Host = struct {
             (task != null and !policy.permits(task.?.cwd orelse ""))) return error.Restricted;
         if (source.len != 0 and !adapter_policy.allows(app.config, source, adapter))
             return error.AdapterDisabled;
-        const executable = if (previous) |s| s.prep.executable else view.runtimeExecutable(adapter);
+        const executable = if (previous) |s| s.prep.executable else if (browser) |profile| profile.runtime orelse "" else view.runtimeExecutable(adapter);
         const line = if (previous) |s| s.prep.line else blk: {
             if (input == .scenario) break :blk input.scenario.breakpoint orelse 0;
             if (source.len == 0 or (input != .manual and input != .attach)) break :blk 0;
-            const text = if (view.line) |*field| field.text() else "";
-            if (text.len == 0) break :blk 0;
-            for (text) |ch| if (!std.ascii.isDigit(ch)) return error.InvalidInput;
-            break :blk std.fmt.parseInt(u31, text, 10) catch return error.InvalidInput;
+            break :blk try paths.breakpointLine(view);
         };
         if ((line != 0 and source.len == 0) or
             (target.len != 0 and !paths.validTarget(adapter, target)) or
@@ -418,10 +422,14 @@ pub const Host = struct {
         slot.prep.executable = try a.dupe(u8, executable);
         if (adapter == .node or adapter == .browser) slot.prep.adapter_script = try a.dupe(u8, if (previous) |s|
             s.prep.adapter_script
+        else if (browser) |profile|
+            profile.adapter_script
         else
             view.nodeAdapterScript());
         if (adapter == .browser) slot.prep.page_url = if (previous) |s|
             try a.dupe(u8, s.prep.page_url.?)
+        else if (browser) |profile|
+            try a.dupe(u8, profile.url)
         else
             try paths.browserUrl(a, view, if (input == .attach) input.attach.path else null);
         slot.prep.cwd = try a.dupe(u8, cwd);
@@ -458,13 +466,6 @@ fn cloneArgs(a: std.mem.Allocator, args: []const []const u8) ![]const []const u8
     return copy;
 }
 
-fn sourcePath(app: *const Workbench) ?[]const u8 {
-    const path = app.selected orelse return null;
-    if (app.shell.workspace.preview != .lines or app.shell.workspace.linked_preview or app.shell.workspace.edit_dirty or privacy.private(app.config.general, path) or
-        !files.validRelative(path) or app.config.matchLanguage(path) == null) return null;
-    return path;
-}
-
 fn valid(app: *const Workbench, slot: *const Slot) bool {
     const p = &slot.prep;
     const root = trust.executionRoot(app) orelse return false;
@@ -478,7 +479,7 @@ fn valid(app: *const Workbench, slot: *const Slot) bool {
 
 fn currentSource(app: *const Workbench, slot: *const Slot) bool {
     if (!valid(app, slot)) return false;
-    if (!slot.configured) return std.mem.eql(u8, sourcePath(app) orelse return false, slot.prep.source);
+    if (!slot.configured) return std.mem.eql(u8, paths.sourcePath(app) orelse return false, slot.prep.source);
     if (slot.prep.source.len == 0) return true;
     const index = app.editor.find(slot.prep.source) orelse return true;
     const buffer = &app.editor.buffers.items[index];
@@ -495,4 +496,5 @@ test {
     _ = @import("debugger_inspect.zig");
     _ = paths;
     _ = catalog;
+    _ = profiles;
 }

@@ -8,6 +8,7 @@ const View = @import("debugger_view.zig").State;
 /// Actions handled by the workbench after the debugger UI finishes its frame.
 pub const Intent = enum {
     prepare,
+    save_browser_profile,
     pause,
     continue_target,
     next,
@@ -99,6 +100,10 @@ pub fn dialog(view: *View, c: *ui.Context, l: Locale, notice: ?[]const u8, statu
         if (ui.button(c, edit, .{ .key = "edit", .disabled = !view.launcher.allowed }).clicked)
             view.request = .edit_scenarios;
         ui.spacer(c);
+        if (view.adapter == .browser and ui.button(c, tr(l, "Save to debug.json", "保存到 debug.json"), .{
+            .key = "save-browser-profile",
+            .disabled = !view.eligible,
+        }).clicked) view.request = .save_browser_profile;
         const start = tr(l, "Start", "启动调试");
         if (ui.button(c, start, .{ .key = "prepare", .disabled = !view.eligible }).clicked) {
             view.lower = .console;

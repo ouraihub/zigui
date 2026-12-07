@@ -169,6 +169,8 @@ test "debugger panel browser launch asks for a local page and browser instead of
     try t.expectEqual(@as(?usize, 0), scene.state.launcher.server_task);
     try tester.expectText("Browse for Chrome or Edge");
     try tester.expectText("Breakpoint line (optional)");
+    try tester.click("Save to debug.json");
+    try t.expect(scene.state.setup and scene.state.request == .save_browser_profile);
     try t.expect(!tester.has("Browser debug port"));
     try t.expect(!tester.has("Target path relative to workspace"));
 }

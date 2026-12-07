@@ -97,6 +97,29 @@ pub fn browserUrl(a: std.mem.Allocator, view: *const View, image: ?[]const u8) !
     return a.dupe(u8, url);
 }
 
+pub fn validateBrowserProfile(program: []const u8, url: []const u8, runtime: ?[]const u8, script: []const u8, managed: bool) !void {
+    if (!validTarget(.browser, program) or !paths.absolute(script) or
+        !std.ascii.eqlIgnoreCase(std.Io.Dir.path.basename(script), "dapDebugServer.js")) return error.InvalidToolSelection;
+    if (runtime) |exe| if (!paths.absolute(exe) or !std.ascii.endsWithIgnoreCase(exe, ".exe")) return error.InvalidToolSelection;
+    if (managed) _ = try serverPort(url) else try validateBrowserUrl(url);
+}
+
+pub fn breakpointLine(view: *const View) !u31 {
+    const field = if (view.line) |*value| value else return 0;
+    const text = field.text();
+    if (text.len == 0) return 0;
+    for (text) |ch| if (!std.ascii.isDigit(ch)) return error.InvalidInput;
+    return std.fmt.parseInt(u31, text, 10) catch error.InvalidInput;
+}
+
+pub fn sourcePath(app: *const App) ?[]const u8 {
+    const path = app.selected orelse return null;
+    if (app.shell.workspace.preview != .lines or app.shell.workspace.linked_preview or app.shell.workspace.edit_dirty or
+        !files.validRelative(path) or app.config.matchLanguage(path) == null) return null;
+    const policy: @import("debugger_picker.zig").Policy = .{ .app = app };
+    return if (policy.permits(path) and !@import("../../workspace_editor.zig").hasUnsavedSelection(app)) path else null;
+}
+
 fn chromiumImage(image: []const u8) bool {
     const name = std.Io.Dir.path.basename(image);
     return std.ascii.eqlIgnoreCase(name, "chrome.exe") or std.ascii.eqlIgnoreCase(name, "msedge.exe");
