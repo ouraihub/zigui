@@ -382,47 +382,7 @@ pub fn cornerAngle(self: *const Mesh, fi: usize, i: usize, n: Vec3) f64 {
 
 /// Caller-owned normals aligned with `corners`; null means all faces use geometric normals.
 pub fn computeCornerNormals(self: *const Mesh, gpa: Allocator) Allocator.Error!?[]Vec3 {
-    for (self.faces.items) |f| {
-        if (f.smooth != null) break;
-    } else return null;
-    const Incident = struct { next: u32, normal: Vec3, angle: f64, area: f64 };
-    const missing = std.math.maxInt(u32);
-    const heads = try gpa.alloc(u32, self.verts.items.len);
-    defer gpa.free(heads);
-    @memset(heads, missing);
-    const links = try gpa.alloc(Incident, self.corners.items.len);
-    defer gpa.free(links);
-    for (self.faces.items, 0..) |f, fi| {
-        const a = self.faceAreaVector(fi);
-        const area = a.len();
-        const n = if (area > 0 and std.math.isFinite(area)) a.div(area) else Vec3.zero;
-        for (self.faceCorners(fi), 0..) |v, i| {
-            const c: u32 = f.start + @as(u32, @intCast(i));
-            links[c] = .{ .next = heads[v], .normal = n, .angle = self.cornerAngle(fi, i, n), .area = area };
-            heads[v] = c;
-        }
-    }
-    const out = try gpa.alloc(Vec3, self.corners.items.len);
-    for (self.faces.items) |f| {
-        const sm = f.smooth orelse {
-            @memset(out[f.start..][0..f.len], links[f.start].normal);
-            continue;
-        };
-        const threshold = @cos(math.degToRad(std.math.clamp(sm.angle_deg, 0, 180))) - 1e-12;
-        for (self.corners.items[f.start..][0..f.len], f.start..) |v, c| {
-            const n = links[c].normal;
-            var sum = Vec3.zero;
-            var j = heads[v];
-            while (j != missing) : (j = links[j].next) {
-                const other = links[j];
-                if (n.dot(other.normal) < threshold or other.normal.eql(.zero)) continue;
-                sum = sum.add(other.normal.scale(other.angle * if (sm.weighted) other.area else 1));
-            }
-            const len = sum.len();
-            out[c] = if (len > 0 and std.math.isFinite(len)) sum.div(len) else n;
-        }
-    }
-    return out;
+    return @import("corner_normals.zig").compute(self, gpa);
 }
 
 const testing = std.testing;
@@ -461,6 +421,40 @@ test "corner normals respect hard angles, weight large faces and leave flat face
     try testing.expectApproxEqAbs(@as(f64, 3 / @sqrt(@as(f64, 10))), weighted[0].y, 1e-10);
     try testing.expect(weighted[4].eql(.unit_y));
     try testing.expect(weighted[2].eql(.unit_z));
+}
+
+test "split smooth edge interpolates across coplanar scraps without rounding a hard cap" {
+    const gpa = testing.allocator;
+    var mesh: Mesh = .empty;
+    defer mesh.deinit(gpa);
+    const ring = [_][2]f64{ .{ -1, 1 }, .{ 0, 0 }, .{ 0.25, 0 }, .{ 0.75, 0 }, .{ 1, 0 }, .{ 2, 1 } };
+    const count: u32 = ring.len;
+    for ([_]f64{ 0, 1 }) |z| {
+        for (ring) |p| _ = try mesh.addVert(gpa, .init(p[0], p[1], z));
+    }
+    for (0..count) |i| {
+        const a: u32 = @intCast(i);
+        const b: u32 = @intCast((i + 1) % count);
+        _ = try mesh.addFace(gpa, &.{ a, b, b + count, a + count }, 0, null);
+    }
+    _ = try mesh.addRingFace(gpa, 0, count, 1, true, 0, null);
+    _ = try mesh.addRingFace(gpa, count, count, 1, false, 0, null);
+    for (mesh.faces.items) |*face| face.smooth = .{ .angle_deg = 60, .weighted = false };
+
+    const normals = (try mesh.computeCornerNormals(gpa)).?;
+    defer gpa.free(normals);
+    const first = normals[mesh.faces.items[1].start];
+    const last = normals[mesh.faces.items[3].start + 1];
+    try testing.expect(first.x < -0.3 and last.x > 0.3);
+    for (mesh.faces.items[1..4], 1..) |face, fi| {
+        for (mesh.faceCorners(fi), normals[face.start..][0..face.len]) |v, normal| {
+            const t = ring[v % count][0];
+            try testing.expectApproxEqAbs(@as(f64, 0), normal.sub(first.lerp(last, t).normalized()).len(), 1e-10);
+        }
+    }
+    for (normals[mesh.faces.items[count + 1].start..]) |normal| {
+        try testing.expect(normal.eql(.unit_z));
+    }
 }
 
 test "addFace rejects bad input and leaves the mesh unchanged" {
