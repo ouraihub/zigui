@@ -12,11 +12,11 @@ pub fn addSupportTests(
     package_install: *std.Build.Module,
     markdown: *std.Build.Module,
     toml: *std.Build.Module,
-    all: *std.Build.Step,
+    suites: @import("build_test_policy.zig").Suites,
 ) void {
-    const install_tests = b.addRunArtifact(b.addTest(.{ .root_module = package_install }));
+    const all = suites.common;
+    const install_tests = suites.environment(package_install, .daily);
     b.step("test-package-install", "Test package installation and removal").dependOn(&install_tests.step);
-    all.dependOn(&install_tests.step);
     const markdown_tests = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("tests/markdown/root.zig"),
         .target = target,

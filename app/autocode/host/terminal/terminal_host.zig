@@ -352,7 +352,8 @@ test "terminal directory resolves the file parent and falls back for invalid pat
 }
 
 test "terminal detects a Windows venv in the resolved directory without running it" {
-    if (@import("builtin").os.tag != .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").os.tag != .windows)
+        return @import("test_policy").missing("terminal venv", "requires Windows");
     const t = std.testing;
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();

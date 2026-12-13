@@ -15,9 +15,10 @@ pub fn addWorkbench(
     package_install_view: *std.Build.Module,
     markdown: *std.Build.Module,
     toml: *std.Build.Module,
-    all: *std.Build.Step,
+    suites: @import("build_test_policy.zig").Suites,
     check: *std.Build.Step,
 ) void {
+    const all = suites.common;
     const agent_events = b.createModule(.{
         .root_source_file = b.path("app/autocode/agents/events.zig"),
         .target = target,
@@ -175,7 +176,11 @@ pub fn addWorkbench(
     const shell_tests = b.addRunArtifact(shell_unit);
     test_workbench.dependOn(&shell_tests.step);
     all.dependOn(&shell_tests.step);
-    for ([_]*std.Build.Module{ project, settings, extensions, icons, syntax, transcript }) |module| {
+    const project_run = suites.environment(project, .daily);
+    const project_unit = project_run.producer.?;
+    check.dependOn(&project_unit.step);
+    test_workbench.dependOn(&project_run.step);
+    for ([_]*std.Build.Module{ settings, extensions, icons, syntax, transcript }) |module| {
         const unit = b.addTest(.{ .root_module = module });
         check.dependOn(&unit.step);
         const tests = b.addRunArtifact(unit);
@@ -186,7 +191,7 @@ pub fn addWorkbench(
     const logging_tests = b.step("test-autocode-logging", "Test Autocode logging preferences, traces, and viewer");
     logging_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shell, .filters = &.{"log viewer"} })).step);
     logging_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = settings, .filters = &.{"log preferences persist"} })).step);
-    logging_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = project, .filters = &.{"workspace worker"} })).step);
+    logging_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = project_unit.root_module, .filters = &.{"workspace worker"} })).step);
     b.step("test-autocode-manage-menu", "Check the activity rail menu and its targets").dependOn(&b.addRunArtifact(b.addTest(.{
         .root_module = shell,
         .filters = &.{ "gear menu", "theme picker restores", "keymap tab reuses", "both menus open", "application menu takes" },
@@ -199,20 +204,20 @@ pub fn addWorkbench(
     chat_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shell, .filters = &.{ "Agent Chat", "local conversation submission", "streamed blocks and consent", "a recording renders", "live Markdown follows", "backend selection sends", "composer picker scopes", "managed default and explicit selection", "completion replaces only the token", "a long draft leaves the send button" } })).step);
     const search_tests = b.step("test-autocode-search", "Test search matching, document navigation, and file finder policies");
     search_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = syntax, .filters = &.{"search matcher"} })).step);
-    search_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = project, .filters = &.{ "workspace search", "search context", "scan policy", "workspace worker" } })).step);
+    search_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = project_unit.root_module, .filters = &.{ "workspace search", "search context", "scan policy", "workspace worker" } })).step);
     search_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shell, .filters = &.{ "file finder", "project search waits", "document search", "search seeds", "Markdown find", "live Markdown navigation", "search excerpt" } })).step);
     search_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = settings, .filters = &.{"Search & Files settings"} })).step);
     const decoration_tests = b.step("test-autocode-window-decorations", "Check window decoration settings and caption controls");
     decoration_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shell, .filters = &.{ "system decoration", "client decoration", "Git branch picker" } })).step);
     decoration_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = settings, .filters = &.{"window decoration preference"} })).step);
-    decoration_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = project, .filters = &.{"Git worktree"} })).step);
+    decoration_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = project_unit.root_module, .filters = &.{"Git worktree"} })).step);
     const panel_tests = b.step("test-autocode-panels", "Check panel settings, docking, and local Git status");
     panel_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = settings, .filters = &.{"Panels settings"} })).step);
-    panel_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = project, .filters = &.{ "Git panel reads", "Git writes", "project tree operations" } })).step);
+    panel_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = project_unit.root_module, .filters = &.{ "Git panel reads", "Git writes", "project tree operations" } })).step);
     panel_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shell, .filters = &.{ "project panel", "project tree sorts", "project auto-reveal", "current file diagnostics", "configured search and debugger", "project search dock", "debugger deadline", "outline jumps", "outline groups", "outline dock", "LSP references show read-only excerpts", "Git grouping", "Git write review", "terminal docking", "comparison aligns", "live Markdown navigation" } })).step);
     const git_tests = b.step("test-autocode-version-control", "Check Git preferences, local history and diffs");
     git_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = settings, .filters = &.{"Version Control settings"} })).step);
-    git_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = project, .filters = &.{ "Git ", "workspace worker" } })).step);
+    git_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = project_unit.root_module, .filters = &.{ "Git ", "workspace worker" } })).step);
     git_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shell, .filters = &.{ "Git ", "Version Control settings", "comparison aligns", "inline blame" } })).step);
     const debugger_tests = b.step("test-autocode-debugger", "Check Debugger settings and local DAP behavior");
     debugger_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = settings, .filters = &.{"Debugger settings"} })).step);
@@ -314,13 +319,11 @@ pub fn addWorkbench(
             .{ .name = "autocode_settings", .module = settings },
         },
     });
-    const lsp_unit = b.addTest(.{ .root_module = lsp_tests });
-    check.dependOn(&lsp_unit.step);
-    const lsp_test = b.addRunArtifact(lsp_unit);
+    const lsp_test = suites.environment(lsp_tests, .daily);
+    check.dependOn(&lsp_test.producer.?.step);
     logging_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lsp_tests, .filters = &.{"LSP tracing"} })).step);
     panel_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lsp_tests, .filters = &.{"document symbols"} })).step);
     test_workbench.dependOn(&lsp_test.step);
-    all.dependOn(&lsp_test.step);
     const panic_log = b.createModule(.{
         .root_source_file = b.path("app/autocode/platform/windows/panic_log.zig"),
         .target = target,
@@ -388,10 +391,9 @@ pub fn addWorkbench(
         .file = b.path(icon_dir ++ "autocode.rc"),
         .include_paths = &.{b.path(icon_dir)},
     });
-    const desktop_unit = b.addTest(.{ .root_module = exe.root_module });
-    check.dependOn(&desktop_unit.step);
+    const location_test = suites.environment(exe.root_module, .desktop);
+    check.dependOn(&location_test.producer.?.step);
     check.dependOn(&exe.step);
-    const location_test = b.addRunArtifact(desktop_unit);
     test_workbench.dependOn(&location_test.step);
     b.step("test-autocode-integration", "Run desktop composition and adapter tests").dependOn(&location_test.step);
     const startup_tests = b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{

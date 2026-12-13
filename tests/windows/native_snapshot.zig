@@ -19,6 +19,7 @@ pub fn expect(pm: ui.Pixmap, name: []const u8) !void {
     const limit: std.Io.Limit = .limited(64 << 20);
     const want_bytes = dir.readFileAlloc(io, file, gpa, limit) catch |err| switch (err) {
         error.FileNotFound => {
+            if (@import("test_policy").strict) return error.MissingNativeSnapshotBaseline;
             try dir.writeFile(io, .{ .sub_path = file, .data = bytes });
             std.debug.print("native snapshot {s}: baseline written\n", .{name});
             return;

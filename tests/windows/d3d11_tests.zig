@@ -61,7 +61,10 @@ test "D3D11 WARP readback matches CPU rasterization" {
 
 test "D3D11 hardware readback matches CPU rasterization when available" {
     var renderer = d3d.Renderer.init(.hardware) catch |err| switch (err) {
-        error.D3DUnavailable => return error.SkipZigTest,
+        error.D3DUnavailable => return @import("test_policy").missing(
+            "D3D11 hardware readback",
+            "hardware driver unavailable",
+        ),
         else => return err,
     };
     defer renderer.deinit();

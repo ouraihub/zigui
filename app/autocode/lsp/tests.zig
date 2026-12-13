@@ -54,13 +54,17 @@ test "restricted workspaces cannot prepare or approve a language server" {
     try t.expectError(error.FileNotFound, tmp.dir.statFile(t.io, "language-server-grants.json", .{}));
 }
 
-test "local zls honors authorization, resolves a definition, reports a diagnostic, and exits" {
+test "[integration] local zls honors authorization, definition, diagnostics and exit" {
     const t = std.testing;
     const io = t.io;
     const a = t.allocator;
     var env = try t.environ.createMap(a);
     defer env.deinit();
-    const zls = env.get("AUTOCODE_TEST_ZLS") orelse return error.SkipZigTest;
+    const zls = env.get("AUTOCODE_TEST_ZLS") orelse
+        return @import("test_policy").missing("local ZLS", "set AUTOCODE_TEST_ZLS to zls.exe");
+    if (@import("uri.zig").localPath(zls) == null or !std.ascii.endsWithIgnoreCase(zls, ".exe"))
+        return error.InvalidZlsPath;
+    try std.Io.Dir.accessAbsolute(io, zls, .{});
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();
     var root_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;

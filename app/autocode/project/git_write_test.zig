@@ -1,5 +1,4 @@
 const std = @import("std");
-const builtin = @import("builtin");
 const git = @import("git.zig");
 const git_index = @import("git_index.zig");
 const write = @import("git_write.zig");
@@ -204,12 +203,6 @@ test "Git writes reject redirects, unsafe worktree paths, and unsupported index 
     try repo.tmp.dir.createDirPath(io, "folder");
     try t.expectError(error.UnsafePath, repo.run(.{ .stage = "folder" }));
     try t.expectError(error.UnsafePath, repo.run(.{ .stage = "file/child" }));
-    if (repo.tmp.dir.symLink(io, "folder", "alias", .{ .is_directory = true })) |_| {
-        try t.expectError(error.UnsafePath, repo.run(.{ .stage = "alias/child" }));
-    } else |err| switch (err) {
-        error.AccessDenied, error.PermissionDenied => if (builtin.os.tag != .windows) return err,
-        else => return err,
-    }
     try repo.run(.{ .stage = "file" });
     const index = try repo.read(".git/index");
     defer a.free(index);
@@ -218,6 +211,17 @@ test "Git writes reject redirects, unsafe worktree paths, and unsupported index 
     try repo.file(".git/index", index);
     try t.expectError(error.Unsupported, repo.run(.{ .unstage = "file" }));
     try repo.expectFile(".git/index", index);
+}
+
+test "[integration] Git writes reject staging through a linked directory" {
+    var repo: Repo = .{ .tmp = t.tmpDir(.{}) };
+    defer repo.tmp.cleanup();
+    try repo.setup();
+    try repo.run(.{ .init = "main" });
+    try repo.tmp.dir.createDirPath(io, "folder");
+    try repo.file("folder/child", "data");
+    try @import("test_policy").link("Git stage", repo.tmp.dir, "folder", "alias", .directory);
+    try t.expectError(error.UnsafePath, repo.run(.{ .stage = "alias/child" }));
 }
 
 test "Git batch keeps the index unchanged on a later failure or stale review" {

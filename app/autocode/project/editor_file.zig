@@ -398,25 +398,6 @@ test "save refuses stale bytes and only replaces validated regular workspace fil
     try t.expectError(error.InvalidPath, save(gpa, io, root, "../edit.txt", original.version.hash, null, "draft"));
     try t.expect(!validRelative("sub/CON.txt"));
     try t.expect(!validRelative("file.txt:stream"));
-    if (tmp.dir.symLink(io, "edit.txt", "linked.txt", .{})) |_| {
-        try t.expectError(error.NotRegularFile, save(gpa, io, root, "linked.txt", original.version.hash, null, "draft"));
-    } else |err| switch (err) {
-        error.AccessDenied, error.PermissionDenied => if (builtin.os.tag != .windows) return err,
-        else => return err,
-    }
-    try tmp.dir.createDirPath(io, "real");
-    try tmp.dir.writeFile(io, .{ .sub_path = "real/inside.txt", .data = "before" });
-    if (tmp.dir.symLink(io, "real", "linked-dir", .{ .is_directory = true })) |_| {
-        if (save(gpa, io, root, "linked-dir/inside.txt", digest("before"), null, "after")) |_| {
-            return error.FollowedDirectorySymlink;
-        } else |err| switch (err) {
-            error.NotDirectory, error.NotDir, error.SymLinkLoop => {},
-            else => return err,
-        }
-    } else |err| switch (err) {
-        error.AccessDenied, error.PermissionDenied => if (builtin.os.tag != .windows) return err,
-        else => return err,
-    }
     try tmp.dir.writeFile(io, .{ .sub_path = "edit.txt", .data = "external" });
     try t.expectError(error.Conflict, save(gpa, io, root, "edit.txt", original.version.hash, null, "draft"));
     const written = try save(gpa, io, root, "edit.txt", digest("external"), null, "\xef\xbb\xbfnew\r\n");
@@ -424,6 +405,42 @@ test "save refuses stale bytes and only replaces validated regular workspace fil
     defer gpa.free(saved.bytes);
     try t.expectEqualStrings("\xef\xbb\xbfnew\r\n", saved.bytes);
     try t.expectEqualDeep(saved.version, written);
+}
+
+test "[integration] save refuses a linked file and a linked parent directory" {
+    const t = std.testing;
+    const policy = @import("test_policy");
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var storage: [Dir.max_path_bytes]u8 = undefined;
+    const root = storage[0..try tmp.dir.realPath(t.io, &storage)];
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "edit.txt", .data = "old" });
+    try policy.link("editor save", tmp.dir, "edit.txt", "linked.txt", .file);
+    try t.expectError(error.NotRegularFile, save(
+        t.allocator,
+        t.io,
+        root,
+        "linked.txt",
+        digest("old"),
+        null,
+        "draft",
+    ));
+    try tmp.dir.createDirPath(t.io, "real");
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "real/inside.txt", .data = "before" });
+    try policy.link("editor save", tmp.dir, "real", "linked-dir", .directory);
+    const result = save(
+        t.allocator,
+        t.io,
+        root,
+        "linked-dir/inside.txt",
+        digest("before"),
+        null,
+        "after",
+    );
+    if (result) |_| return error.FollowedDirectorySymlink else |err| switch (err) {
+        error.NotDirectory, error.NotDir, error.SymLinkLoop => {},
+        else => return err,
+    }
 }
 
 test "project tree operations never overwrite and trash entire safe folders" {

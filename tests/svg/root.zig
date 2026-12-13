@@ -72,27 +72,10 @@ test "rejects unsafe or unsupported content" {
     }
 }
 
-test "renders every Rust Autocode file icon when the reference checkout is present" {
-    const dir_path = "E:/workspace/autocode-dev/autocode/assets/icons/file_icons";
-    var dir = std.Io.Dir.cwd().openDir(t.io, dir_path, .{ .iterate = true }) catch return error.SkipZigTest;
-    defer dir.close(t.io);
-    var it = dir.iterate();
-    var count: usize = 0;
-    while (try it.next(t.io)) |entry| {
-        if (!std.mem.endsWith(u8, entry.name, ".svg")) continue;
-        const bytes = try dir.readFileAlloc(t.io, entry.name, gpa, .limited(svg.max_source_bytes));
-        defer gpa.free(bytes);
-        const image = svg.render(gpa, bytes, 32, 32, svg.Color.black) catch |err| {
-            std.debug.print("{s}: {s}\n", .{ entry.name, @errorName(err) });
-            return err;
-        };
-        defer image.deinit(gpa);
-        var inked = false;
-        for (image.pixels) |px| inked = inked or alpha(px) != 0;
-        try t.expect(inked);
-        count += 1;
-    }
-    try t.expect(count > 50);
+test "shipped workbench and Symbols file icons render non-empty pixels" {
+    const corpus = @import("icon_corpus.zig");
+    try corpus.check("app/autocode/shell/activity_icons", 18);
+    try corpus.check("examples/extensions/symbols/icon_themes/symbols/files", 51);
 }
 
 test "linear gradients interpolate across the shape's bounding box" {

@@ -8,6 +8,7 @@ pub fn addForma(
     optimize: std.builtin.OptimizeMode,
     all: *std.Build.Step,
     check: *std.Build.Step,
+    release: ?*std.Build.Step,
 ) void {
     const modules = createModules(b, target, optimize);
     const mesh = modules.mesh;
@@ -155,6 +156,11 @@ pub fn addForma(
     wasm_smoke.addFileInput(b.path("pkg/forma/tools/forma.mjs"));
     wasm_smoke.setCwd(b.path("."));
     b.step("test-forma-wasm", "Exercise the Forma WASM session ABI with Node.js").dependOn(&wasm_smoke.step);
+    if (release) |gate| {
+        gate.dependOn(&test_server.step);
+        gate.dependOn(&native_smoke.step);
+        gate.dependOn(&wasm_smoke.step);
+    }
     compare.setCwd(b.path("."));
     compare.has_side_effects = true;
     b.step("forma-compare", "Compare Forma geometry and script results with the reference engine")

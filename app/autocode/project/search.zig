@@ -202,10 +202,6 @@ test "literal workspace search is ordered, owned, and only reads checked UTF-8 t
     try dir.writeFile(t.io, .{ .sub_path = "a/invalid", .data = "[Äx]\xff" });
     try dir.writeFile(t.io, .{ .sub_path = "a/binary", .data = "[Äx]\x00" });
     try dir.writeFile(t.io, .{ .sub_path = "ignored", .data = "[Äx]" });
-    dir.symLink(t.io, "z.txt", "alias", .{}) catch |err| switch (err) {
-        error.AccessDenied, error.PermissionDenied => if (@import("builtin").os.tag != .windows) return err,
-        else => return err,
-    };
 
     var result = blk: {
         var model = try modelIn(tmp, .{ .ignore_names = &.{"ignored"} });
@@ -224,6 +220,20 @@ test "literal workspace search is ordered, owned, and only reads checked UTF-8 t
     try t.expectEqualStrings("z.txt", result.hits[2].path);
     try t.expectEqual(@as(usize, 1), result.hits[2].line);
     try t.expectEqual(@as(usize, 2), result.hits[3].line);
+}
+
+test "[integration] workspace search does not duplicate matches through a file link" {
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "z.txt", .data = "needle" });
+    try @import("test_policy").link("workspace search", tmp.dir, "z.txt", "alias", .file);
+    var model = try modelIn(tmp, .{});
+    defer model.deinit();
+    var result = try model.search("needle", null);
+    defer result.deinit();
+    try t.expectEqual(@as(usize, 1), result.hits.len);
+    try t.expectEqualStrings("z.txt", result.hits[0].path);
 }
 
 test "workspace search caps hits, preserves UTF-8 excerpts, and honors cancellation" {

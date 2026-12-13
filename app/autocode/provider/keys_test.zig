@@ -74,7 +74,7 @@ test "key rotation wraps in stored order and skips disabled keys" {
 }
 
 test "Windows vault stores only ciphertext and protects keys across line edits" {
-    if (comptime builtin.os.tag != .windows) return error.SkipZigTest;
+    if (comptime builtin.os.tag != .windows) return error.WindowsTargetRequired;
     const a = t.allocator;
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();

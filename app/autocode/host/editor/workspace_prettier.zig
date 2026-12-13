@@ -398,8 +398,10 @@ test "formatter output must fit the exact stdout budget" {
     }
 }
 
-test "a changed Prettier executable is rejected before process creation" {
-    if (comptime builtin.os.tag != .windows) return error.SkipZigTest;
+test "[integration] a changed Prettier executable is rejected before process creation" {
+    const policy = @import("test_policy");
+    if (comptime builtin.os.tag != .windows)
+        return policy.missing("Prettier executable change", "requires Windows");
     const t = std.testing;
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();
@@ -410,9 +412,14 @@ test "a changed Prettier executable is rejected before process creation" {
         defer file.close(t.io);
         break :blk storage[0..try file.realPath(t.io, &storage)];
     };
-    const local = uri.localPath(path) orelse return error.SkipZigTest;
+    const local = uri.localPath(path) orelse
+        return policy.missing("Prettier executable change", "requires a local temporary path");
     const drive: [3:0]u16 = .{ local[0], ':', '\\' };
-    if (GetDriveTypeW(&drive) != 3) return error.SkipZigTest;
+    switch (GetDriveTypeW(&drive)) {
+        3 => {}, // DRIVE_FIXED
+        2, 4, 5, 6 => return policy.missing("Prettier executable change", "requires fixed disk"),
+        else => return error.UnknownFixtureDrive,
+    }
     var prefs: E.Settings = .{};
     prefs.global[@backingInt(E.Id.prettier_allowed)] = .{ .flag = true };
     prefs.global[@backingInt(E.Id.prettier_executable)] = .{ .formatter_executable = .{ .path = path, .sha256 = @splat(0) } };

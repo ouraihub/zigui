@@ -18,7 +18,10 @@ fn requireFamilies(d: *DirectWriteText, a: std.mem.Allocator, required: []const 
     for (required) |name| {
         for (installed) |family| {
             if (std.mem.eql(u8, family, name)) break;
-        } else return error.SkipZigTest;
+        } else {
+            std.debug.print("DirectWrite missing font: {s}\n", .{name});
+            return @import("test_policy").missing("DirectWrite", "required font unavailable");
+        }
     }
 }
 

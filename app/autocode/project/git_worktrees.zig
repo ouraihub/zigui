@@ -466,18 +466,25 @@ test "Git worktrees ignore forged pointers and unsafe metadata" {
     try put(dir, "main/.git/worktrees/imposter/HEAD", "ref: refs/heads/topic\n");
     try put(dir, "main/.git/worktrees/imposter/gitdir", "../../../../another/.git\n");
     try t.expectError(error.InvalidMetadata, read(t.allocator, t.io, other));
+}
 
+test "[integration] Git worktrees exclude a linked HEAD even with reciprocal metadata" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = tmp.dir;
+    var main_buf: PathBuffer = undefined;
+    const main = try fixturePath(dir, "main", &main_buf);
+    try dir.createDirPath(t.io, "main/.git/worktrees/imposter");
+    try dir.createDir(t.io, "other", .default_dir);
+    try put(dir, "main/.git/HEAD", "ref: refs/heads/main\n");
+    try put(dir, "other/.git", "gitdir: ../main/.git/worktrees/imposter\n");
+    try put(dir, "main/.git/worktrees/imposter/commondir", "../..\n");
     try put(dir, "main/.git/worktrees/imposter/gitdir", "../../../../other/.git\n");
-    try dir.deleteFile(t.io, "main/.git/worktrees/imposter/HEAD");
-    dir.symLink(t.io, "../../HEAD", "main/.git/worktrees/imposter/HEAD", .{}) catch |err| switch (err) {
-        error.AccessDenied, error.PermissionDenied => if (builtin.os.tag == .windows) return else return err,
-        else => return err,
-    };
-    {
-        var snapshot = try read(t.allocator, t.io, main);
-        defer snapshot.deinit();
-        try t.expectEqual(@as(usize, 1), snapshot.entries.len);
-    }
+    const head_path = "main/.git/worktrees/imposter/HEAD";
+    try @import("test_policy").link("Git worktree HEAD", dir, "../../HEAD", head_path, .file);
+    var snapshot = try read(t.allocator, t.io, main);
+    defer snapshot.deinit();
+    try t.expectEqual(@as(usize, 1), snapshot.entries.len);
 }
 
 test "Git worktree metadata files are bounded" {

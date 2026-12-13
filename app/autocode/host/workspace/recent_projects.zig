@@ -246,16 +246,13 @@ test "bounded read rejects oversized files" {
     try testing.expectError(error.StreamTooLong, History.load(gpa, io, tmp.dir));
 }
 
-test "history load does not follow a symlink" {
+test "[integration] history load does not follow a symlink" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const gpa = testing.allocator;
     const io = testing.io;
     try tmp.dir.writeFile(io, .{ .sub_path = "target.json", .data = "[]" });
-    tmp.dir.symLink(io, "target.json", file_name, .{}) catch |err| switch (err) {
-        error.AccessDenied, error.PermissionDenied => if (windows) return error.SkipZigTest else return err,
-        else => return err,
-    };
+    try @import("test_policy").link("recent projects", tmp.dir, "target.json", file_name, .file);
     try testing.expectError(error.InvalidHistory, History.load(gpa, io, tmp.dir));
 }
 

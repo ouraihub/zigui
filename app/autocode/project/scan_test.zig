@@ -141,7 +141,34 @@ test "scan policy classifies ignorable rows and gives exclusion priority over in
     try t.expect(row(inherited, "allow.env").?.ignored);
 }
 
-test "scan policy resolves only in-root directory links and checked previews honor physical privacy" {
+test "scan policy detects repeated directory identities only on the current branch" {
+    const root: project.Ancestor = .{ .inode = 1 };
+    const child: project.Ancestor = .{ .inode = 2, .parent = &root };
+    try t.expect(child.contains(1));
+    try t.expect(child.contains(2));
+    try t.expect(!child.contains(3));
+    try t.expect(!root.contains(2));
+}
+
+test "scan policy protects descendants but not similarly named siblings without links" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(t.io, "real/Private");
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "real/Private/藏.txt", .data = "private" });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "real/Private.txt", .data = "public" });
+    var model = try modelIn(tmp.dir);
+    defer model.deinit();
+    try model.configure(.{ .protected = &.{private_dir} });
+    try t.expectError(error.NotFile, model.readBinaryPreview("real/Private/藏.txt", 64));
+    const text = try model.readPreview("real/Private.txt", 64);
+    defer t.allocator.free(text);
+    try t.expectEqualStrings("public", text);
+    try t.expectError(error.InvalidRelativePath, model.readPreview("real/../outside", 64));
+}
+
+const private_dir = if (builtin.os.tag == .windows) "real/private" else "real/Private";
+
+test "[integration] scan policy enforces root boundaries and physical privacy through links" {
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();
     const dir = tmp.dir;
@@ -153,19 +180,17 @@ test "scan policy resolves only in-root directory links and checked previews hon
     try dir.writeFile(t.io, .{ .sub_path = "external/file", .data = "external" });
     var workspace = try dir.openDir(t.io, "workspace", .{});
     defer workspace.close(t.io);
-    workspace.symLink(t.io, "real", "alias", .{ .is_directory = true }) catch |err| switch (err) {
-        error.AccessDenied, error.PermissionDenied => if (builtin.os.tag == .windows) return error.SkipZigTest else return err,
-        else => return err,
-    };
-    try workspace.symLink(t.io, "../external", "outside", .{ .is_directory = true });
-    try workspace.symLink(t.io, "..", "real/cycle", .{ .is_directory = true });
-    try workspace.symLink(t.io, "loop-b", "loop-a", .{ .is_directory = true });
-    try workspace.symLink(t.io, "loop-a", "loop-b", .{ .is_directory = true });
-    try workspace.symLink(t.io, "real/public.txt", "file-link", .{});
+    const link = @import("test_policy").link;
+    try link("project scan", workspace, "real", "alias", .directory);
+    try link("project scan", workspace, "../external", "outside", .directory);
+    try link("project scan", workspace, "..", "real/cycle", .directory);
+    try link("project scan", workspace, "loop-b", "loop-a", .directory);
+    try link("project scan", workspace, "loop-a", "loop-b", .directory);
+    try link("project scan", workspace, "real/public.txt", "file-link", .file);
     var model = try modelIn(workspace);
     defer model.deinit();
     try t.expectError(error.NotFile, model.readPreview("alias/public.txt", 32));
-    try model.configure(.{ .protected = &.{if (builtin.os.tag == .windows) "real/private" else "real/Private"} });
+    try model.configure(.{ .protected = &.{private_dir} });
     var snapshot = try model.scan(.{ .complete = true });
     defer snapshot.deinit();
     try t.expect(row(snapshot, "alias").?.lazy);
@@ -189,7 +214,7 @@ test "scan policy resolves only in-root directory links and checked previews hon
     try t.expectError(error.NotFile, model.readPreview("file-link", 64));
 
     try model.configure(.{ .symlinks = .always });
-    try workspace.symLink(t.io, "real", "another-alias", .{ .is_directory = true });
+    try link("project scan", workspace, "real", "another-alias", .directory);
     var always = try model.scan(.{});
     defer always.deinit();
     try t.expect(row(always, "another-alias/public.txt").?.linked);

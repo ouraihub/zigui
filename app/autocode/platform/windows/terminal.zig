@@ -281,7 +281,7 @@ fn screenContains(screen: contract.Screen, text: []const u8) bool {
 }
 
 test "Windows terminal edits live input, resizes, runs commands in an isolated cwd and env, and observes shell exit" {
-    if (comptime builtin.os.tag != .windows) return error.SkipZigTest;
+    if (comptime builtin.os.tag != .windows) return error.WindowsTargetRequired;
     const t = std.testing;
     const Wake = struct {
         fn wake(ptr: *anyopaque) void {

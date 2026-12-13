@@ -65,8 +65,25 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .imports = &.{.{ .name = "zigui_svg", .module = svg }},
     }) }));
-    // The reference icon set lives outside the build graph.
-    svg_tests.has_side_effects = true;
+    svg_tests.setCwd(b.path("."));
+    svg_tests.has_side_effects = true; // Read the current shipped assets on every run.
+    const reference = b.step("test-svg-reference", "Render an external Rust file icon directory");
+    const directory = b.option([]const u8, "svg-reference", "Path to Rust assets/icons/file_icons");
+    if (directory != null and directory.?.len != 0) {
+        const options = b.addOptions();
+        options.addOption([]const u8, "directory", directory.?);
+        const module = b.createModule(.{
+            .root_source_file = b.path("tests/svg/reference.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "zigui_svg", .module = svg }},
+        });
+        module.addOptions("reference_options", options);
+        const run = b.addRunArtifact(b.addTest(.{ .root_module = module }));
+        run.setCwd(b.path("."));
+        run.has_side_effects = true;
+        reference.dependOn(&run.step);
+    } else reference.dependOn(&b.addFail("Pass -Dsvg-reference=<file_icons directory>").step);
     b.step("test-svg", "Run the standalone SVG icon renderer tests").dependOn(&svg_tests.step);
     const svg_unit = b.addRunArtifact(b.addTest(.{ .root_module = svg }));
 
@@ -80,7 +97,8 @@ pub fn build(b: *std.Build) void {
     test_options.addOption([]const u8, "snapshot_dir", "tests/snapshots");
     test_options.addOption(bool, "snapshot_update", snapshot_update);
 
-    const test_step = b.step("test", "Run every windowless test");
+    const suites = @import("tools/build_test_policy.zig").Suites.init(b, target, snapshot_update);
+    const test_step = suites.common;
     const check = b.step("check", "Check source layout and compile without running product tests");
     const layout = b.addRunArtifact(b.addExecutable(.{
         .name = "check-layout",
@@ -93,6 +111,7 @@ pub fn build(b: *std.Build) void {
     layout.has_side_effects = true; // New files are not necessarily in the build graph yet.
     b.step("check-layout", "Check Zig file lengths and Autocode placement").dependOn(&layout.step);
     check.dependOn(&layout.step);
+    if (suites.release) |gate| gate.dependOn(check);
     test_step.dependOn(&layout.step);
     test_step.dependOn(test_model_view);
     const test_base = b.step("test-base", "Run the base package's tests");
@@ -157,7 +176,18 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
-    @import("tools/build_support.zig").addSupportTests(b, target, optimize, base, proc, net, package_install, markdown, toml, test_step);
+    @import("tools/build_support.zig").addSupportTests(
+        b,
+        target,
+        optimize,
+        base,
+        proc,
+        net,
+        package_install,
+        markdown,
+        toml,
+        suites,
+    );
     @import("tools/build_autocode.zig").addWorkbench(
         b,
         target,
@@ -172,10 +202,10 @@ pub fn build(b: *std.Build) void {
         package_install_view,
         markdown,
         toml,
-        test_step,
+        suites,
         check,
     );
-    @import("tools/build_forma.zig").addForma(b, target, optimize, test_step, check);
+    @import("tools/build_forma.zig").addForma(b, target, optimize, test_step, check, suites.release);
 
     const counter = b.createModule(.{
         .root_source_file = b.path("examples/counter.zig"),
@@ -234,7 +264,7 @@ pub fn build(b: *std.Build) void {
     // System fonts, hidden windows and GPU readback: Windows only, not in `test`.
     const test_native = b.step("test-native", "Run DirectWrite, Win32 and D3D11 tests");
     if (target.result.os.tag == .windows) {
-        const native = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        const native = suites.environment(b.createModule(.{
             .root_source_file = b.path("tests/windows/root.zig"),
             .target = target,
             .optimize = optimize,
@@ -243,9 +273,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "zigui_base", .module = base },
                 .{ .name = "test_options", .module = test_options.createModule() },
             },
-        }) }));
-        native.setCwd(b.path("."));
-        native.has_side_effects = true;
+        }), .native);
         test_native.dependOn(&native.step);
     }
 }

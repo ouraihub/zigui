@@ -136,7 +136,7 @@ test "managed removal ignores a forged entry path and cannot target another slot
     try expectOnly(tmp.dir, &.{ spec.id, "other" });
 }
 
-test "managed lookup and removal never traverse a linked slot" {
+test "[integration] managed lookup and removal never traverse a linked slot" {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     var arena = std.heap.ArenaAllocator.init(allocator);
@@ -145,10 +145,7 @@ test "managed lookup and removal never traverse a linked slot" {
     try fixture(tmp.dir, spec.id);
     const plan = try managed.prepare(arena.allocator(), io, tmp.dir, spec);
     try tmp.dir.renamePreserve(spec.id, tmp.dir, "outside", io);
-    tmp.dir.symLink(io, "outside", spec.id, .{ .is_directory = true }) catch |err| switch (err) {
-        error.PermissionDenied, error.AccessDenied, error.FileSystem => return error.SkipZigTest,
-        else => |e| return e,
-    };
+    try @import("test_policy").link("package removal", tmp.dir, "outside", spec.id, .directory);
     try testing.expectEqual(@as(?[]u8, null), try managed.locate(allocator, io, tmp.dir, spec));
     try testing.expectError(error.InstallationChanged, managed.remove(allocator, io, tmp.dir, spec, plan));
     try tmp.dir.access(io, "outside/" ++ package_dir ++ "/dist/tool.js", .{});

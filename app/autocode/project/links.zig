@@ -49,6 +49,19 @@ fn stripRoot(path: []const u8, root: []const u8) ?[]const u8 {
     return a.rest();
 }
 
+test "link targets must match the complete root components" {
+    const t = std.testing;
+    const root = if (builtin.os.tag == .windows) "C:/work/repo" else "/work/repo";
+    try t.expectEqualStrings("src/lib", stripRoot(root ++ "/src/lib", root).?);
+    try t.expect(stripRoot(root ++ "-copy/src", root) == null);
+    try t.expect(stripRoot(root, root ++ "/src") == null);
+    if (builtin.os.tag == .windows) {
+        const extended = windowsNamespace("\\\\?\\c:\\work\\repo\\src");
+        try t.expectEqualStrings("src", stripRoot(extended, root).?);
+        try t.expect(stripRoot("C:/work/Repo/src", root) == null);
+    }
+}
+
 fn windowsNamespace(path: []const u8) []const u8 {
     // Zig's readLink and realPath can return extended DOS paths. Device namespaces
     // and UNC-to-local transitions are not considered interchangeable.
