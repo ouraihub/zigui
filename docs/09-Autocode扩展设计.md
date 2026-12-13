@@ -300,7 +300,7 @@ schema_path = "debug_adapter_schemas/lldb-dap.json"
 
 ### 8.5a EXT07 首版实现状态
 
-已实现：中央标签（`shell/extensions_page.zig` + `extension_host.zig`）、两处菜单入口、搜索与筛选、随包 Catppuccin 目录、帧外导入、启停、卸载二次确认、开发扩展重新导入。随包安装校验包摘要，随后与手动导入使用同一登记及主题预览流程。
+已实现：中央标签（`shell/extensions/extensions_page.zig` + `host/extensions/extension_host.zig`）、两处菜单入口、搜索与筛选、随包 Catppuccin 目录、帧外导入、启停、卸载二次确认、开发扩展重新导入。随包安装校验包摘要，随后与手动导入使用同一登记及主题预览流程。
 
 尚未实现：`Ctrl+Shift+X`、带分类／ID 的入口参数、卡片详情、「⋯」菜单、失败报告逐文件列出、窗口获得焦点时重读索引。状态行中「被遮蔽」「需授权」「已拒绝授权」随真实来源加入。
 

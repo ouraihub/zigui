@@ -4,7 +4,7 @@
 
 ## 1. 入口与参考范围
 
-- 实现仓库：`zigui/`；组合入口 `app/autocode/main.zig`，视图 `app/autocode/shell/`，宿主协调 `app/autocode/workbench.zig`。从 [概要设计 §8](02-概要设计.md#8-autocode-应用结构) 和 [工程规范](05-工程规范.md)继续读。
+- 实现仓库：`zigui/`。在 `app/autocode/` 下，`main.zig` 装配应用，`startup/` 处理启动，`workbench.zig` 调度帧，`host/<功能>/` 协调任务与窗口，`shell/<功能>/` 负责视图。新增文件先查[目录归属表](05-工程规范.md#autocode-文件归属含-ai-生成代码)和[概要设计 §8](02-概要设计.md#8-autocode-应用结构)。
 - 只读参考：`E:/workspace/autocode-dev/autocode`，Zed 派生的 Rust 版，使用 GPUI。源码表路径相对此参考根目录，按符号定位。交互独立实现；活动栏的项目和管理使用原版 SVG，Agent 对话使用 Tabler Cat。
 - 视觉目标：图 2 的深色对话工作台。窄活动栏、可搜索的左侧会话列表、中央会话标签和限宽正文、底部输入框，以及仅占中央列的终端。文件树及预览从活动栏进入；截图不用于推断实际字体或 DPI。
 
@@ -189,7 +189,7 @@ Rust 参考：`editor/src/editor.rs::register_visible_buffers` 注册文档，`a
   `assets/keymaps/default-windows.json` 定义 `F10` 打开应用菜单。
 - `crates/title_bar/src/title_bar.rs::render` 区分菜单、项目/工作树/分支和窗口控件：默认紧凑模式下菜单展开时
   项目信息让出空间；无障碍模式下仍可访问项目信息；启用常显菜单时有独立的项目行。Zig 首批菜单由
-  `app/autocode/shell/app_menu.zig` 绘制，复用窗口按钮；常显设置、分支和工作树切换不在 A13 首批范围。
+  `app/autocode/shell/menus/app_menu.zig` 绘制，复用窗口按钮；常显设置、分支和工作树切换不在 A13 首批范围。
 
 ### 9.2 分组与命令交付
 

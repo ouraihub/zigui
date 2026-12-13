@@ -9,55 +9,16 @@
 //! arbitrary struct does not compile, keeping user data out of logs by default. See docs/05 §8.
 const std = @import("std");
 const failure = @import("failure.zig");
+const records = @import("log_record.zig");
 
-pub const Level = enum(u2) {
-    debug,
-    info,
-    warn,
-    err,
-
-    pub fn name(l: Level) []const u8 {
-        return @tagName(l);
-    }
-};
-
-/// Type of a string constant admitted by `safe`. The bytes are part of the type, not runtime data.
-pub fn Safe(comptime str: []const u8) type {
-    return struct {
-        pub const safe_log_word = str[0..str.len].*;
-    };
-}
-
-/// Wraps a comptime-known string for a log field.
-pub fn safe(comptime str: []const u8) Safe(str) {
-    return .{};
-}
-
-/// One field's value, after the compile-time check.
-pub const Value = union(enum) {
-    int: i64,
-    uint: u64,
-    float: f64,
-    boolean: bool,
-    /// An enum's tag name, or a compile-time string constant.
-    word: []const u8,
-    trace: failure.TraceId,
-    span: SpanId,
-    code: failure.Code,
-};
-
-pub const Field = struct {
-    key: []const u8,
-    value: Value,
-};
-
-pub const Record = struct {
-    /// Wall clock, milliseconds since the Unix epoch.
-    ts_ms: i64,
-    level: Level,
-    event: []const u8,
-    fields: []const Field,
-};
+pub const Level = records.Level;
+pub const Safe = records.Safe;
+pub const safe = records.safe;
+pub const SpanId = records.SpanId;
+pub const Value = records.Value;
+pub const Field = records.Field;
+pub const Record = records.Record;
+pub const writeJson = records.writeJson;
 
 /// Where records go. `write` may be called from any thread: implementations serialize.
 /// It never fails to the caller: a sink that cannot write counts the loss in `dropped`.
@@ -128,13 +89,16 @@ pub const Logger = struct {
         comptime max_prefix: usize,
         prefix: []const Field,
     ) void {
-        comptime checkEvent(event);
+        comptime records.checkEvent(event);
         if (!l.enabled(level)) return;
         const names = @typeInfo(@TypeOf(fields)).@"struct".field_names;
         var buf: [names.len + max_prefix]Field = undefined;
         @memcpy(buf[0..prefix.len], prefix);
         inline for (names, 0..) |name, i| {
-            buf[prefix.len + i] = .{ .key = name, .value = toValue(name, @field(fields, name)) };
+            buf[prefix.len + i] = .{
+                .key = name,
+                .value = records.toValue(name, @field(fields, name)),
+            };
         }
         const r: Record = .{
             .ts_ms = l.clock.now_ms(l.clock.ptr),
@@ -178,12 +142,6 @@ pub fn ioMonotonicClock(io: *const std.Io) MonotonicClock {
         }
     }.f };
 }
-
-/// A process-local span identifier. Use it with its trace, not as a cross-process identifier.
-pub const SpanId = enum(u64) {
-    none = 0,
-    _,
-};
 
 /// Copy this into tasks or messages to explicitly associate descendant work.
 pub const SpanContext = struct {
@@ -241,7 +199,7 @@ pub const Span = struct {
     }
 
     pub fn event(s: *const Span, level: Level, comptime name: []const u8, fields: anytype) void {
-        comptime checkSpanFields(@TypeOf(fields), false);
+        comptime records.checkSpanFields(@TypeOf(fields), false);
         var prefix: [max_fields]Field = undefined;
         const len = s.writeContext(&prefix);
         s.logger.emitWithFields(level, name, fields, max_fields, prefix[0..len]);
@@ -250,7 +208,7 @@ pub const Span = struct {
     /// First finish wins, including when filtered out or disabled. Sinks are best-effort.
     /// Success and cancellation log at info; other failures log at err with a stable code.
     pub fn finish(s: *Span, comptime name: []const u8, outcome: Outcome, fields: anytype) void {
-        comptime checkSpanFields(@TypeOf(fields), true);
+        comptime records.checkSpanFields(@TypeOf(fields), true);
         if (s.finished) return;
         s.finished = true;
         const terminal: Terminal = switch (outcome) {
@@ -267,7 +225,7 @@ pub const Span = struct {
         const ms = @min(std.math.maxInt(u64), @divTrunc(elapsed_ns, std.time.ns_per_ms));
         var prefix: [max_fields]Field = undefined;
         var len = s.writeContext(&prefix);
-        prefix[len] = .{ .key = "outcome", .value = toValue("outcome", terminal) };
+        prefix[len] = .{ .key = "outcome", .value = records.toValue("outcome", terminal) };
         prefix[len + 1] = .{ .key = "elapsed_ms", .value = .{ .uint = @intCast(ms) } };
         len += 2;
         if (outcome == .failure) {
@@ -286,94 +244,7 @@ pub const Span = struct {
     }
 };
 
-fn checkSpanFields(comptime T: type, comptime terminal: bool) void {
-    for (@typeInfo(T).@"struct".field_names) |key| {
-        for ([_][]const u8{
-            "ts", "level", "event", "trace", "span", "parent_span", "outcome", "elapsed_ms",
-        }) |reserved| {
-            if (std.mem.eql(u8, key, reserved)) @compileError("reserved span field: " ++ key);
-        }
-        if (terminal and std.mem.eql(u8, key, "code")) @compileError("reserved span field: " ++ key);
-    }
-}
-
-/// `<module>.<object>.<action>`: three or more lowercase dot-separated words.
-fn checkEvent(comptime event: []const u8) void {
-    var dots = 0;
-    for (event) |ch| switch (ch) {
-        '.' => dots += 1,
-        'a'...'z', '0'...'9', '_' => {},
-        else => @compileError("log event names are lowercase words and dots: " ++ event),
-    };
-    if (dots < 2) @compileError("log event must be <module>.<object>.<action>: " ++ event);
-}
-
-fn toValue(comptime key: []const u8, v: anytype) Value {
-    const T = @TypeOf(v);
-    if (T == failure.TraceId) return .{ .trace = v };
-    if (T == failure.Code) return .{ .code = v };
-    if (T == SpanId) return .{ .span = v };
-    if (comptime @typeInfo(T) == .@"struct" and @hasDecl(T, "safe_log_word")) {
-        const bytes = comptime T.safe_log_word;
-        if (comptime @typeInfo(@TypeOf(bytes)) == .array and std.meta.Elem(@TypeOf(bytes)) == u8)
-            return .{ .word = &T.safe_log_word };
-    }
-    return switch (@typeInfo(T)) {
-        .int => if (@typeInfo(T).int.signedness == .signed)
-            .{ .int = @intCast(v) }
-        else
-            .{ .uint = @intCast(v) },
-        .comptime_int => .{ .int = v },
-        .float, .comptime_float => .{ .float = @floatCast(v) },
-        .bool => .{ .boolean = v },
-        .@"enum" => .{ .word = @tagName(v) },
-        else => @compileError("log field '" ++ key ++ "' has type " ++ @typeName(T) ++
-            ", which may carry user data; log a count, a length, an enum or log.safe(...)"),
-    };
-}
-
-/// Writes one record as a JSON line (no trailing newline) to `w`.
-pub fn writeJson(r: *const Record, w: *std.Io.Writer) std.Io.Writer.Error!void {
-    try w.print("{{\"ts\":{d},\"level\":\"{s}\",\"event\":\"{s}\"", .{
-        r.ts_ms,
-        r.level.name(),
-        r.event,
-    });
-    for (r.fields) |f| {
-        try w.print(",\"{s}\":", .{f.key});
-        switch (f.value) {
-            .int => |v| try w.print("{d}", .{v}),
-            .uint => |v| try w.print("{d}", .{v}),
-            .float => |v| if (std.math.isFinite(v))
-                try w.print("{d}", .{v})
-            else
-                try w.writeAll("null"),
-            .boolean => |v| try w.writeAll(if (v) "true" else "false"),
-            .word => |v| try std.json.Stringify.encodeJsonString(v, .{}, w),
-            inline .trace, .span => |v| try w.print("\"{x:0>16}\"", .{@backingInt(v)}),
-            .code => |v| try w.print("\"{f}\"", .{v}),
-        }
-    }
-    try w.writeByte('}');
-}
-
 const testing = std.testing;
-
-test "a record renders as one JSON object with typed fields" {
-    var buf: [256]u8 = undefined;
-    var w: std.Io.Writer = .fixed(&buf);
-    const fields = [_]Field{
-        .{ .key = "status", .value = .{ .uint = 200 } },
-        .{ .key = "ok", .value = .{ .boolean = true } },
-        .{ .key = "code", .value = .{ .code = .timeout } },
-        .{ .key = "phase", .value = .{ .word = "say \"hi\"" } },
-    };
-    const r: Record = .{ .ts_ms = 5, .level = .warn, .event = "a.b.c", .fields = &fields };
-    try writeJson(&r, &w);
-    try testing.expectEqualStrings(
-        \\{"ts":5,"level":"warn","event":"a.b.c","status":200,"ok":true,"code":"E0002","phase":"say \"hi\""}
-    , w.buffered());
-}
 
 const SpanTestCapture = struct {
     records: [4][512]u8 = undefined,

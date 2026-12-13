@@ -2,8 +2,8 @@
 const std = @import("std");
 const App = @import("../../workbench.zig").Workbench;
 const View = @import("autocode_shell").Debugger;
-const trust = @import("../../workspace_trust.zig");
-const privacy = @import("../../workspace_private.zig");
+const trust = @import("../../host/workspace/workspace_trust.zig");
+const privacy = @import("../../host/workspace/workspace_private.zig");
 const files = @import("autocode_project").editor_file;
 const catalog = @import("debugger_catalog.zig");
 const processes = @import("debugger_processes.zig");
@@ -198,7 +198,7 @@ pub fn editConfig(app: *App, debug: bool) !void {
                     "[\n  // {\"label\":\"Debug app\",\"adapter\":\"LLDB\",\"request\":\"launch\",\"program\":\"bin/app.exe\"}\n]\n"
                 else
                     "[\n  // {\"label\":\"Build\",\"command\":\"zig\",\"args\":[\"build\"]}\n]\n");
-                if (app.worker) |worker| @import("../../workspace_scan_host.zig").configure(app, worker);
+                if (app.worker) |worker| @import("../../host/workspace/workspace_scan_host.zig").configure(app, worker);
             },
             else => return err,
         }

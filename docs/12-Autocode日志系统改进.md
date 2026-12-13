@@ -82,12 +82,12 @@
 
   | 根操作 | 入口 | 理由 |
   | --- | --- | --- |
-  | 工作区打开/切换 | `workbench.zig`、`workspace_locations.zig` | 已有 `open_failed`、`scan_failed` |
-  | 文件保存 | `workspace_editor_save.zig` | 已有 3 个 warn，失败最需要关联 |
-  | 项目扫描 | `workspace_scan_host.zig` | 跨线程 |
+  | 工作区打开/切换 | `workbench.zig`、`host/workspace/workspace_locations.zig` | 已有 `open_failed`、`scan_failed` |
+  | 文件保存 | `host/editor/workspace_editor_save.zig` | 已有 3 个 warn，失败最需要关联 |
+  | 项目扫描 | `host/workspace/workspace_scan_host.zig` | 跨线程 |
   | LSP 请求 | `lsp/controller.zig` | 跨线程 + 子进程 |
-  | 扩展安装、启停、卸载与撤销授权 | `workbench.zig`、`extension_host.zig` | 应用侧配置变更与文件写入 |
-  | 终端启动 | `terminal_host.zig` | 跨进程 |
+  | 扩展安装、启停、卸载与撤销授权 | `host/extensions/extension_actions.zig`、`host/extensions/extension_host.zig` | 应用侧配置变更与文件写入 |
+  | 终端启动 | `host/terminal/terminal_host.zig` | 跨进程 |
   | Agent 会话 | `agents/controller.zig` | 跨进程、长生命周期 |
 
 - 根操作创建 `Span`；任务和消息显式携带 `SpanContext`，子操作在同一 trace 下创建独立 span。普通日志不读线程局部状态；仅 panic 临时关联用显式作用域。

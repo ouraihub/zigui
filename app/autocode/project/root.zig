@@ -357,6 +357,8 @@ pub const ScanResult = @import("scan_operation.zig").ScanResult;
 
 /// Background project I/O on the Windows workbench host.
 pub const Worker = if (builtin.os.tag == .windows) @import("worker.zig").Worker else void;
+/// Owned results returned by Worker.take; release after projecting them onto the UI.
+pub const WorkerUpdate = @import("worker_update.zig").Update;
 
 test {
     _ = text_search;

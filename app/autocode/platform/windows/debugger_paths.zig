@@ -2,7 +2,7 @@
 const std = @import("std");
 const App = @import("../../workbench.zig").Workbench;
 const View = @import("autocode_shell").Debugger;
-const trust = @import("../../workspace_trust.zig");
+const trust = @import("../../host/workspace/workspace_trust.zig");
 const uri = @import("../../lsp/uri.zig");
 const paths = @import("embedded_build_files.zig");
 const files = @import("autocode_project").editor_file;
@@ -144,9 +144,8 @@ pub fn sourcePath(app: *const App) ?[]const u8 {
     if (app.shell.workspace.preview != .lines or app.shell.workspace.linked_preview or app.shell.workspace.edit_dirty or
         !files.validRelative(path) or app.config.matchLanguage(path) == null) return null;
     const policy: @import("debugger_picker.zig").Policy = .{ .app = app };
-    return if (policy.permits(path) and !@import("../../workspace_editor.zig").hasUnsavedSelection(app)) path else null;
+    return if (policy.permits(path) and !@import("../../host/editor/workspace_editor.zig").hasUnsavedSelection(app)) path else null;
 }
-
 fn chromiumImage(image: []const u8) bool {
     const name = std.Io.Dir.path.basename(image);
     return std.ascii.eqlIgnoreCase(name, "chrome.exe") or std.ascii.eqlIgnoreCase(name, "msedge.exe");

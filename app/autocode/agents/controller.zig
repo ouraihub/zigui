@@ -4,7 +4,7 @@ const base = @import("zigui_base");
 const events = @import("autocode_agent_events");
 const Chat = @import("autocode_shell").Conversation;
 const Turn = @import("turn.zig").Turn;
-const prefs_host = @import("../agent_chat_host.zig");
+const prefs_host = @import("../host/agents/agent_chat_host.zig");
 
 pub const Controller = struct {
     env: ?*const std.process.Environ.Map = null,

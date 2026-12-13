@@ -5,44 +5,48 @@ const base = @import("zigui_base");
 const shell = @import("autocode_shell");
 const settings = @import("autocode_settings");
 const Workbench = @import("workbench.zig").Workbench;
-const settings_window = @import("settings_window.zig");
+const settings_log_viewer = @import("host/settings/settings_log_viewer.zig");
+const settings_projection = @import("host/settings/settings_projection.zig");
 const project = @import("autocode_project");
-const ExtensionHost = @import("extension_host.zig").Host;
-const file_icons = @import("icon_provider.zig");
-const Options = @import("startup_cli.zig").Options;
-const startup_headless = @import("startup_headless.zig");
-const theme_pack = @import("startup_theme_pack.zig");
-const runtime_dirs = @import("runtime_dirs.zig");
-const locations = @import("workspace_locations.zig");
+const ExtensionHost = @import("host/extensions/extension_host.zig").Host;
+const file_icons = @import("host/extensions/icon_provider.zig");
+const Options = @import("startup/startup_cli.zig").Options;
+const startup_headless = @import("startup/startup_headless.zig");
+const theme_pack = @import("startup/startup_theme_pack.zig");
+const runtime_dirs = @import("startup/runtime_dirs.zig");
+const locations = @import("host/workspace/workspace_locations.zig");
+const location_paths = @import("host/workspace/workspace_location_paths.zig");
 const routing = @import("platform/windows/window_routing.zig");
-const editor_session = @import("workspace_editor_session.zig");
-const conversation_history = @import("conversation_history.zig");
+const editor_session = @import("host/editor/workspace_editor_session.zig");
+const conversation_history = @import("host/agents/conversation_history.zig");
 const panic_log = @import("platform/windows/panic_log.zig");
 const trace_console = @import("platform/windows/trace_console.zig");
-const StartupTiming = @import("startup_timing.zig").Timing;
+const StartupTiming = @import("startup/startup_timing.zig").Timing;
 
 pub const panic = panic_log.Panic;
 
-const ProviderHost = @import("model_services_adapter.zig").Host;
+const ProviderHost = @import("host/model_services/model_services_adapter.zig").Host;
 const ModelServices = @import("autocode_model_services").Service;
 const partner_settings = @import("agents/partner_settings.zig");
 const EngineManager = @import("agents/engine_manager.zig").Manager;
 test {
-    _ = @import("startup_cli.zig");
-    _ = @import("workspace_locations.zig");
-    _ = @import("recent_projects.zig");
-    _ = @import("model_services_adapter_test.zig");
+    _ = @import("startup/startup_cli.zig");
+    _ = @import("host/workspace/workspace_locations.zig");
+    _ = @import("host/workspace/workspace_locations_test.zig");
+    _ = @import("host/workspace/recent_projects.zig");
+    _ = @import("host/model_services/model_services_adapter_test.zig");
     _ = @import("platform/windows/provider_avatar_import.zig");
-    _ = @import("workspace_view_test.zig");
-    _ = @import("terminal_host.zig");
-    _ = @import("workspace_editor.zig");
-    _ = @import("workspace_definition.zig");
-    _ = @import("definition_position.zig");
-    _ = @import("workspace_trust.zig");
-    _ = @import("keymap_host_test.zig");
-    _ = @import("git_avatar_host.zig");
+    _ = @import("host/workspace/workspace_view_test.zig");
+    _ = @import("host/terminal/terminal_host.zig");
+    _ = @import("host/editor/workspace_editor.zig");
+    _ = @import("host/editor/workspace_definition.zig");
+    _ = @import("host/editor/definition_position.zig");
+    _ = @import("host/workspace/workspace_trust.zig");
+    _ = @import("host/workspace/workspace_trust_test.zig");
+    _ = @import("host/settings/keymap_host_test.zig");
+    _ = @import("host/git/git_avatar_host.zig");
     _ = conversation_history;
-    _ = @import("log_viewer_memory.zig");
+    _ = @import("host/logging/log_viewer_memory.zig");
     _ = trace_console;
     _ = StartupTiming;
     _ = file_icons;
@@ -72,7 +76,7 @@ pub fn main(init: std.process.Init) !void {
     var config = try settings.Config.load(init.gpa, io, config_dir);
     defer config.deinit();
     StartupTiming.mark(&timing, .config);
-    var log_memory = settings_window.LogMemorySink.init(init.gpa, io);
+    var log_memory = settings_log_viewer.LogMemorySink.init(init.gpa, io);
     defer log_memory.deinit();
     var sink: base.DatedFileSink = undefined;
     const level_choice = logLevel(init.environ_map.get("AUTOCODE_LOG"), config.general.log_level);
@@ -88,21 +92,21 @@ pub fn main(init: std.process.Init) !void {
     } else .disabled;
     if (level_choice.invalid) log.warn("app.logging.invalid_level", .{ .code = base.Code.invalid_input });
     log.debug("app.logging.debug_enabled", .{});
-    const target = if (smoke) null else locations.startupTarget(init.gpa, io, options) catch null;
+    const target = if (smoke) null else location_paths.startupTarget(init.gpa, io, options) catch null;
     defer if (target) |value| value.deinit(init.gpa);
     if (target) |value| {
         const behavior = options.open_behavior orelse config.general.cli_default_open_behavior;
         if (options.canRoute() and behavior == .existing_window and routing.forward(init.gpa, io, config_dir, value.path)) return;
     }
     StartupTiming.mark(&timing, .logging);
-    const History = @import("recent_projects.zig").History;
+    const History = @import("host/workspace/recent_projects.zig").History;
     var recent: ?History = if (smoke) null else History.load(init.gpa, io, config_dir) catch blk: {
         log.warn("app.projects.recent_load_failed", .{ .code = base.Code.storage });
         break :blk null;
     };
     defer if (recent) |*history| history.deinit(init.gpa);
     StartupTiming.mark(&timing, .recent_projects);
-    const system = settings_window.systemAppearance();
+    const system = settings_projection.systemAppearance();
     const prefs = config.projectUi(system);
     var text = try ui.platform.DirectWriteText.init(init.gpa, .{ .log = log });
     defer text.deinit();
@@ -148,12 +152,12 @@ pub fn main(init: std.process.Init) !void {
         } },
         .shell = .{
             .native_caption = config.editor.choice(settings.editor.WindowDecorations, .window_decorations, null) == .server,
-            .locale = settings_window.displayLocale(&config, options.locale),
+            .locale = settings_projection.displayLocale(&config, options.locale),
             .recent_projects = if (recent) |*projects| projects.items() else &.{},
         },
         .engine_manager = &engines,
     };
-    settings_window.installLogViewer(&app, logs, &log_memory);
+    settings_log_viewer.installLogViewer(&app, logs, &log_memory);
     app.shell.showConversationWorkspace(&chat, &terminal);
     var model_services = ModelServices.init(init.gpa, io, config_dir);
     defer model_services.deinit();
@@ -189,10 +193,10 @@ pub fn main(init: std.process.Init) !void {
     app.applied_theme_name = startup_theme;
     app.shell.workspace.font_size = prefs.buffer_font_size;
     app.shell.workspace.syntax = prefs.syntax;
-    settings_window.projectAppearance(&app, prefs.buffer_font_size);
-    settings_window.projectTerminal(&app, prefs.buffer_font_size);
-    settings_window.projectGeneral(&app);
-    @import("agent_chat_host.zig").project(&app);
+    settings_projection.projectAppearance(&app, prefs.buffer_font_size);
+    settings_projection.projectTerminal(&app, prefs.buffer_font_size);
+    settings_projection.projectGeneral(&app);
+    @import("host/agents/agent_chat_host.zig").project(&app);
     var svg_cache = ui.SvgCache.init(init.gpa);
     defer svg_cache.deinit();
     StartupTiming.mark(&timing, .preferences);
@@ -230,10 +234,10 @@ pub fn main(init: std.process.Init) !void {
             .before = Workbench.beforeFrame,
             .after = Workbench.afterFrame,
             .painted = Workbench.painted,
-            .settings_changed = settings_window.settingsChanged,
+            .settings_changed = settings_projection.settingsChanged,
             .allow_close = Workbench.allowClose,
             .before_destroy = Workbench.beforeDestroy,
-            .files_dropped = if (smoke) null else @import("workspace_tree_host.zig").filesDropped,
+            .files_dropped = if (smoke) null else @import("host/workspace/workspace_tree_host.zig").filesDropped,
         },
     });
     StartupTiming.mark(&timing, .window_init);
@@ -275,7 +279,7 @@ pub fn main(init: std.process.Init) !void {
     }
     if (config.editor.flag(.terminal_starts_open, null)) {
         app.shell.terminal_open = true;
-        if (@import("workspace_trust.zig").executionAllowed(&app)) terminal.status = .starting;
+        if (@import("host/workspace/workspace_trust.zig").executionAllowed(&app)) terminal.status = .starting;
     }
     StartupTiming.mark(&timing, .restore_session);
     window.frameMeasured(if (app.startup_timing) |t| t.observer() else null);
@@ -334,6 +338,6 @@ fn loadReplay(chat: *shell.Conversation, gpa: std.mem.Allocator, io: std.Io, pat
 
 test {
     _ = @import("platform/windows/debugger.zig");
-    _ = @import("embedded_tasks_host.zig");
+    _ = @import("host/tasks/embedded_tasks_host.zig");
     _ = @import("platform/windows/embedded_build.zig");
 }

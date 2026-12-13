@@ -1,7 +1,7 @@
 //! Manage browser launch entries without executing them or rewriting unrelated JSONC.
 const std = @import("std");
 const App = @import("../../workbench.zig").Workbench;
-const trust = @import("../../workspace_trust.zig");
+const trust = @import("../../host/workspace/workspace_trust.zig");
 const files = @import("autocode_project").editor_file;
 const picker = @import("debugger_picker.zig");
 const catalog = @import("debugger_catalog.zig");
@@ -238,14 +238,14 @@ fn persist(app: *App, a: Allocator, root: []const u8, policy: picker.Policy, ent
     } else {
         try picker.ensureConfigDirectory(app, root, policy);
         try files.saveCopy(app.io, root, path, bytes);
-        if (app.worker) |worker| @import("../../workspace_scan_host.zig").configure(app, worker);
+        if (app.worker) |worker| @import("../../host/workspace/workspace_scan_host.zig").configure(app, worker);
     }
     refreshPreview(app);
 }
 
 fn refreshPreview(app: *App) void {
     if (app.selected) |selected| {
-        if (std.ascii.eqlIgnoreCase(selected, path)) @import("../../workspace_editor.zig").refreshPreview(app, selected);
+        if (std.ascii.eqlIgnoreCase(selected, path)) @import("../../host/editor/workspace_editor.zig").refreshPreview(app, selected);
     }
 }
 

@@ -7,19 +7,20 @@ const Allocator = std.mem.Allocator;
 const base = @import("zigui_base");
 const w = @import("win32.zig");
 const translate = @import("translate.zig");
-const frameless = @import("frameless.zig");
+const startup = @import("window_startup.zig");
+const geometry = @import("window_geometry.zig");
+const native_input = @import("window_input.zig").Input(Window);
+const messages = @import("window_dispatch.zig").Dispatch(Window, Window.handle);
 const window_class = @import("window_class.zig");
 const placement_mod = @import("window_placement.zig");
 const rendering = @import("window_render.zig");
 const Ime = @import("ime.zig").Ime;
-const ime_api = @import("ime_api.zig");
 const Ticker = @import("ticker.zig").Ticker;
 const SystemClipboard = @import("clipboard.zig").SystemClipboard;
 const intent = @import("../../intent.zig");
 const context = @import("../../context.zig");
 const text_mod = @import("../../text.zig");
 const types = @import("../../types.zig");
-const input = @import("../../input.zig");
 const Pixmap = @import("../../png.zig").Pixmap;
 const Theme = @import("../../theme.zig").Theme;
 const d3d = @import("d3d11.zig");
@@ -70,23 +71,11 @@ const wm_wake = w.WM_APP + 1;
 const frame_timer = 1;
 
 pub const Window = struct {
-    pub const Presentation = enum { hardware, warp, gdi };
-    pub const StartupPhase = enum { window_setup, create_hwnd, bind_hwnd, place_window, gpu_init, first_gdi_frame, start_ticker, show_window, window_created_log };
-    pub const FramePart = enum { before, view, cpu, after };
-    pub const StartupEvent = union(enum) {
-        phase: StartupPhase,
-        gpu: d3d.InitObserver.Event,
-        init_done,
-        frame_part: struct { part: FramePart, edge: enum { begin, end } },
-        frame,
-        view_begin,
-        view_end,
-        cpu_begin,
-        cpu_end,
-        shown,
-        presented: Presentation,
-    };
-    pub const StartupObserver = struct { ptr: *anyopaque, notify: *const fn (*anyopaque, StartupEvent) void };
+    pub const Presentation = startup.Presentation;
+    pub const StartupPhase = startup.StartupPhase;
+    pub const FramePart = startup.FramePart;
+    pub const StartupEvent = startup.StartupEvent;
+    pub const StartupObserver = startup.StartupObserver;
 
     gpa: Allocator,
     log: base.Logger,
@@ -131,11 +120,13 @@ pub const Window = struct {
         view: context.View,
         opts: Options,
     ) Error!void {
-        if (opts.startup_observer) |observer| observer.notify(observer.ptr, .{ .phase = .window_setup });
+        if (opts.startup_observer) |observer| {
+            observer.notify(observer.ptr, .{ .phase = .window_setup });
+        }
         // Fails harmlessly when already set (by a manifest or an earlier window).
         _ = w.SetProcessDpiAwarenessContext(w.per_monitor_aware_v2);
         const inst = w.GetModuleHandleW(null);
-        try window_class.register(inst, wndProc);
+        try window_class.register(inst, messages.wndProc);
         self.* = .{
             .gpa = gpa,
             .log = opts.log,
@@ -150,15 +141,16 @@ pub const Window = struct {
             .startup_observer = opts.startup_observer,
             .startup_initializing = opts.startup_observer != null,
         };
-        for (&self.cursors, 0..) |*cur, i| {
-            cur.* = w.LoadCursorW(null, cursorId(@fromBackingInt(@intCast(i))));
-        }
+        native_input.loadCursors(self);
         self.ctx.theme = opts.theme;
         self.ctx.log = opts.log;
         errdefer self.ctx.deinit();
         var title_buf: [256]u16 = undefined;
         const title = window_class.utf16z(&title_buf, opts.title);
-        const style = if (opts.frameless) w.WS_OVERLAPPEDWINDOW & ~w.WS_CAPTION else w.WS_OVERLAPPEDWINDOW;
+        const style = if (opts.frameless)
+            w.WS_OVERLAPPEDWINDOW & ~w.WS_CAPTION
+        else
+            w.WS_OVERLAPPEDWINDOW;
         const owner_hwnd = if (opts.owner) |owner| owner.hwnd else null;
         const placement = if (opts.center_on_owner)
             placement_mod.OwnedPlacement.forOwner(owner_hwnd)
@@ -192,12 +184,15 @@ pub const Window = struct {
         if (opts.frame_hooks) |hooks| if (hooks.files_dropped != null) file_drop.enable(hwnd);
         self.clip.owner = hwnd;
         self.ctx.clipboard = self.clip.clipboard();
-        self.applyDpi(w.GetDpiForWindow(hwnd));
+        geometry.applyDpi(&self.ctx, &self.translator, w.GetDpiForWindow(hwnd));
         self.startupEvent(.{ .phase = .place_window });
         placement_mod.apply(hwnd, style, opts.frameless, opts.size, placement);
         self.startupEvent(.{ .phase = .gpu_init });
         if (self.gpu_driver != null) {
-            const opened = rendering.openGpu(self, if (self.startup_initializing) .{ .ptr = self, .notify = gpuInitEvent } else null);
+            const opened = rendering.openGpu(self, if (self.startup_initializing)
+                .{ .ptr = self, .notify = gpuInitEvent }
+            else
+                null);
             self.waiting_for_renderer = false;
             if (!opened) {
                 // GDI needs a pixmap before painting; build it once at the final size.
@@ -219,7 +214,10 @@ pub const Window = struct {
             self.startupEvent(.shown);
         }
         self.startupEvent(.{ .phase = .window_created_log });
-        self.log.info("ui.window.created", .{ .dpi = w.GetDpiForWindow(hwnd), .frameless = opts.frameless });
+        self.log.info("ui.window.created", .{
+            .dpi = w.GetDpiForWindow(hwnd),
+            .frameless = opts.frameless,
+        });
         self.startupEvent(.init_done);
         self.startup_initializing = false;
         if (self.startup_presented) self.startup_observer = null;
@@ -236,9 +234,9 @@ pub const Window = struct {
 
     fn buildView(self: *Window, observer: ?StartupObserver) void {
         if (self.startup_initializing) self.startupEvent(.view_begin);
-        if (observer) |o| o.notify(o.ptr, .{ .frame_part = .{ .part = .view, .edge = .begin } });
+        startup.framePart(observer, .view, .begin);
         self.ctx.runFrame(self.view);
-        if (observer) |o| o.notify(o.ptr, .{ .frame_part = .{ .part = .view, .edge = .end } });
+        startup.framePart(observer, .view, .end);
         if (self.startup_initializing) self.startupEvent(.view_end);
     }
 
@@ -273,7 +271,9 @@ pub const Window = struct {
         const hash = std.hash.Wyhash.hash(0, text);
         if (self.title_hash == hash) return;
         var buf: [1025]u16 = undefined;
-        if (w.SetWindowTextW(self.hwnd, window_class.utf16z(&buf, text)) != 0) self.title_hash = hash;
+        if (w.SetWindowTextW(self.hwnd, window_class.utf16z(&buf, text)) != 0) {
+            self.title_hash = hash;
+        }
     }
 
     /// Requests a frame from any thread. Stop callers before destroying the window.
@@ -291,8 +291,7 @@ pub const Window = struct {
     pub fn run(self: *Window) void {
         var msg: w.MSG = undefined;
         while (!self.closed and w.GetMessageW(&msg, null, 0, 0) > 0) {
-            const target = messageWindow(&msg) orelse self;
-            target.ime.dispatch(target.hwnd, &msg);
+            messages.dispatch(self, &msg);
         }
     }
 
@@ -300,8 +299,7 @@ pub const Window = struct {
     pub fn pump(self: *Window) void {
         var msg: w.MSG = undefined;
         while (!self.closed and w.PeekMessageW(&msg, null, 0, 0, w.PM_REMOVE) != 0) {
-            const target = messageWindow(&msg) orelse self;
-            target.ime.dispatch(target.hwnd, &msg);
+            messages.dispatch(self, &msg);
         }
     }
 
@@ -335,14 +333,12 @@ pub const Window = struct {
         self.ctx.time_ms = w.GetTickCount64();
         self.ctx.window_active = w.GetFocus() == self.hwnd;
         if (self.frame_hooks) |hooks| {
-            if (observer) |o| o.notify(o.ptr, .{ .frame_part = .{ .part = .before, .edge = .begin } });
+            startup.framePart(observer, .before, .begin);
             hooks.before(hooks.ptr);
-            if (observer) |o| o.notify(o.ptr, .{ .frame_part = .{ .part = .before, .edge = .end } });
+            startup.framePart(observer, .before, .end);
         }
         self.buildView(observer);
-        const c = &self.ctx;
-        if (c.pointer_hidden_owner != c.focus or !c.window_active or !c.hasNode(c.pointer_hidden_owner)) c.pointer_hidden_owner = 0;
-        if (c.pointer_hidden_owner != 0 or self.pointer_hidden) self.syncPointer();
+        native_input.afterView(self);
         if (self.ctx.frame_after_ms) |delay| {
             if (w.SetTimer(self.hwnd, frame_timer, delay, null) == 0) {
                 // Do not present time-limited content if its expiry frame cannot be armed.
@@ -356,9 +352,9 @@ pub const Window = struct {
         self.ime.afterFrame(self.hwnd, &self.ctx);
         if (self.gpu == null) {
             if (self.startup_initializing) self.startupEvent(.cpu_begin);
-            if (observer) |o| o.notify(o.ptr, .{ .frame_part = .{ .part = .cpu, .edge = .begin } });
+            startup.framePart(observer, .cpu, .begin);
             rendering.renderCpu(self);
-            if (observer) |o| o.notify(o.ptr, .{ .frame_part = .{ .part = .cpu, .edge = .end } });
+            startup.framePart(observer, .cpu, .end);
             if (self.startup_initializing) self.startupEvent(.cpu_end);
         }
         _ = w.InvalidateRect(self.hwnd, null, 0);
@@ -369,9 +365,9 @@ pub const Window = struct {
         if (self.ctx.action) |a| self.act(a);
         if (self.automation) |bridge| bridge.afterFrame(self.ctx.focus);
         if (!self.closed and !self.picking_path) if (self.frame_hooks) |hooks| {
-            if (observer) |o| o.notify(o.ptr, .{ .frame_part = .{ .part = .after, .edge = .begin } });
+            startup.framePart(observer, .after, .begin);
             hooks.after(hooks.ptr);
-            if (observer) |o| o.notify(o.ptr, .{ .frame_part = .{ .part = .after, .edge = .end } });
+            startup.framePart(observer, .after, .end);
         };
     }
 
@@ -397,24 +393,9 @@ pub const Window = struct {
         }
     }
 
-    fn applyDpi(self: *Window, dpi: u32) void {
-        const s: f32 = @as(f32, @floatFromInt(dpi)) / 96;
-        self.ctx.scale = s;
-        self.translator.scale = s;
-    }
-
-    fn resized(self: *Window) void {
-        var rc: w.RECT = undefined;
-        _ = w.GetClientRect(self.hwnd, &rc);
-        self.ctx.size = .{
-            .w = @as(f32, @floatFromInt(rc.right - rc.left)) / self.ctx.scale,
-            .h = @as(f32, @floatFromInt(rc.bottom - rc.top)) / self.ctx.scale,
-        };
-    }
-
     fn handle(self: *Window, msg: u32, wp: w.WPARAM, lp: w.LPARAM) ?w.LRESULT {
         if (uia.handle(self, msg, wp, lp)) |result| return result;
-        if (msg == w.WM_KILLFOCUS) self.showPointer();
+        if (msg == w.WM_KILLFOCUS) native_input.showPointer(self);
         if (self.ime.handle(self.hwnd, &self.ctx, msg, wp, lp)) |reply| {
             if (reply.redraw or msg == w.WM_KILLFOCUS) self.waker().wake();
             return reply.result;
@@ -423,7 +404,14 @@ pub const Window = struct {
             wm_wake => self.frame(),
             file_drop.message => {
                 const hooks = self.frame_hooks;
-                file_drop.receive(self.gpa, wp, self.ctx.scale, if (hooks) |h| h.ptr else null, if (!self.building and !self.picking_path and !self.closed and hooks != null) hooks.?.files_dropped else null);
+                const accept = !self.building and !self.picking_path and !self.closed;
+                file_drop.receive(
+                    self.gpa,
+                    wp,
+                    self.ctx.scale,
+                    if (hooks) |h| h.ptr else null,
+                    if (accept and hooks != null) hooks.?.files_dropped else null,
+                );
                 return 0;
             },
             w.WM_SETFOCUS => self.frame(),
@@ -439,65 +427,27 @@ pub const Window = struct {
                 };
                 return null;
             },
-            w.WM_NCCALCSIZE => {
-                if (!self.frameless or wp == 0) return null;
-                // Match GPUI on Windows: let the OS size the frame, then extend only
-                // the top of the client area for the custom title bar.
-                const p: *w.NCCALCSIZE_PARAMS = @ptrFromInt(@as(usize, @bitCast(lp)));
-                const top = p.rgrc[0].top;
-                const result = w.DefWindowProcW(self.hwnd, msg, wp, lp);
-                p.rgrc[0].top = top;
-                if (w.IsZoomed(self.hwnd) != 0) p.rgrc[0].top += captionResizeHeight(self.hwnd);
-                return result;
-            },
-            w.WM_NCHITTEST => {
+            w.WM_NCCALCSIZE, w.WM_NCHITTEST => {
                 if (!self.frameless) return null;
-                const native = w.DefWindowProcW(self.hwnd, msg, wp, lp);
-                if (native != w.HTCLIENT) return native;
-                var pt = w.pointOf(lp);
-                _ = w.ScreenToClient(self.hwnd, &pt);
-                const s = self.ctx.scale;
-                const p: types.Point = .{
-                    .x = @as(f32, @floatFromInt(pt.x)) / s,
-                    .y = @as(f32, @floatFromInt(pt.y)) / s,
-                };
-                const top_resize: f32 = if (w.IsZoomed(self.hwnd) != 0) 0 else @as(f32, @floatFromInt(captionResizeHeight(self.hwnd))) / s;
-                const c = &self.ctx;
-                return frameless.hitTest(p, top_resize, c.regions.items, c.hits.items);
-            },
-            w.WM_SETCURSOR => {
-                // Only over the client area: borders keep the system's resize arrows.
-                if (w.loword(lp) != w.HTCLIENT) return null;
-                var pt: w.POINT = undefined;
-                if (w.GetCursorPos(&pt) == 0 or w.ScreenToClient(self.hwnd, &pt) == 0) return null;
-                const s = self.ctx.scale;
-                const p: types.Point = .{
-                    .x = @as(f32, @floatFromInt(pt.x)) / s,
-                    .y = @as(f32, @floatFromInt(pt.y)) / s,
-                };
-                self.setPointer(p);
-                return 1;
+                return geometry.nonClient(self.hwnd, &self.ctx, msg, wp, lp);
             },
             w.WM_SIZE => {
-                self.resized();
+                geometry.resized(self.hwnd, &self.ctx);
                 self.frame();
             },
             w.WM_DPICHANGED => {
-                self.applyDpi(w.hiword(wp));
-                // Move to the rectangle Windows suggests for the new DPI.
-                const r: *const w.RECT = @ptrFromInt(@as(usize, @bitCast(lp)));
-                const flags = w.SWP_NOZORDER | w.SWP_NOACTIVATE;
-                const rw = r.right - r.left;
-                const rh = r.bottom - r.top;
-                _ = w.SetWindowPos(self.hwnd, null, r.left, r.top, rw, rh, flags);
-                self.resized();
+                geometry.applyDpi(&self.ctx, &self.translator, w.hiword(wp));
+                geometry.moveToSuggested(self.hwnd, lp);
+                geometry.resized(self.hwnd, &self.ctx);
                 self.frame();
                 self.log.info("ui.window.dpi_changed", .{ .dpi = w.hiword(wp) });
             },
             w.WM_PAINT => {
                 const result = rendering.present(self);
                 const visible = self.frames != 0 and self.canPresent();
-                if (self.frame_hooks) |hooks| if (hooks.painted) |painted| painted(hooks.ptr, result != null and visible);
+                if (self.frame_hooks) |hooks| if (hooks.painted) |painted| {
+                    painted(hooks.ptr, result != null and visible);
+                };
                 const renderer = result orelse return 0;
                 if (self.startup_observer) |observer| {
                     if (!self.startup_presented and visible) {
@@ -515,7 +465,9 @@ pub const Window = struct {
                 return null;
             },
             w.WM_DESTROY => {
-                if (self.frame_hooks) |hooks| if (hooks.before_destroy) |notify| notify(hooks.ptr);
+                if (self.frame_hooks) |hooks| if (hooks.before_destroy) |notify| {
+                    notify(hooks.ptr);
+                };
                 self.closed = true;
                 uia.detach(self);
                 if (self.ticker) |*ticker| ticker.deinit();
@@ -523,161 +475,8 @@ pub const Window = struct {
                 rendering.dropGpu(self);
                 return 0;
             },
-            w.WM_LBUTTONDOWN, w.WM_LBUTTONDBLCLK, w.WM_RBUTTONDOWN, w.WM_MBUTTONDOWN => {
-                self.showPointer();
-                _ = w.SetCapture(self.hwnd);
-                return self.inputMessage(msg, wp, lp);
-            },
-            w.WM_LBUTTONUP, w.WM_RBUTTONUP, w.WM_MBUTTONUP => {
-                const r = self.inputMessage(msg, wp, lp);
-                const in = &self.ctx.input;
-                if (!in.pointer_down and in.secondary_down == (input.SecondaryButtons{})) _ = w.ReleaseCapture();
-                return r;
-            },
-            w.WM_MOUSEMOVE => {
-                self.showPointer();
-                if (!self.tracking_leave) {
-                    var tme: w.TRACKMOUSEEVENT = .{
-                        .dwFlags = w.TME_LEAVE,
-                        .hwndTrack = self.hwnd,
-                    };
-                    _ = w.TrackMouseEvent(&tme);
-                    self.tracking_leave = true;
-                }
-                return self.inputMessage(msg, wp, lp);
-            },
-            w.WM_MOUSELEAVE => {
-                self.showPointer();
-                self.tracking_leave = false;
-                return self.inputMessage(msg, wp, lp);
-            },
-            w.WM_MOUSEWHEEL, w.WM_MOUSEHWHEEL => {
-                self.showPointer();
-                // Wheel positions are in screen coordinates.
-                var p = w.pointOf(lp);
-                _ = w.ScreenToClient(self.hwnd, &p);
-                self.ctx.input.pointer = .{
-                    .x = @as(f32, @floatFromInt(p.x)) / self.ctx.scale,
-                    .y = @as(f32, @floatFromInt(p.y)) / self.ctx.scale,
-                };
-                return self.inputMessage(msg, wp, lp);
-            },
-            ime_api.char => {
-                const in = &self.ctx.input;
-                if (self.translator.apply(in, w.WM_CHAR, wp, lp, .{})) {
-                    in.ime_commit = in.text();
-                    self.frame();
-                }
-                return 0;
-            },
-            w.WM_SYSCHAR => {
-                const c = &self.ctx;
-                const mods = currentMods();
-                if (c.input.preedit != null or (!mods.alt_gr and (c.focus == 0 or c.focus != c.meta_owner or c.modal_scope != std.math.maxInt(u32)))) return null;
-                if (!self.translator.apply(&c.input, msg, wp, lp, mods)) return null;
-                self.frame();
-                return 0;
-            },
-            w.WM_KEYDOWN, w.WM_SYSKEYDOWN, w.WM_CHAR, w.WM_CAPTURECHANGED => {
-                if (self.inputMessage(msg, wp, lp) == null) return null;
-                return 0;
-            },
-            else => return null,
+            else => return native_input.handle(self, msg, wp, lp),
         }
-        return 0;
-    }
-
-    fn showPointer(self: *Window) void {
-        self.ctx.pointer_hidden_owner = 0;
-        if (self.pointer_hidden) self.syncPointer();
-    }
-
-    fn syncPointer(self: *Window) void {
-        var pt: w.POINT = undefined;
-        if (w.GetCursorPos(&pt) == 0 or WindowFromPoint(pt) != self.hwnd or w.ScreenToClient(self.hwnd, &pt) == 0) return;
-        var client: w.RECT = undefined;
-        if (w.GetClientRect(self.hwnd, &client) == 0 or pt.x < client.left or pt.y < client.top or pt.x >= client.right or pt.y >= client.bottom) return;
-        const scale = self.ctx.scale;
-        self.setPointer(.{ .x = @as(f32, @floatFromInt(pt.x)) / scale, .y = @as(f32, @floatFromInt(pt.y)) / scale });
-    }
-
-    fn setPointer(self: *Window, p: types.Point) void {
-        var cursor: intent.Cursor = .arrow;
-        self.pointer_hidden = false;
-        var hits = std.mem.reverseIterator(self.ctx.hits.items);
-        while (hits.next()) |hit| if (hit.rect.contains(p)) {
-            cursor = hit.cursor;
-            self.pointer_hidden = self.ctx.pointer_hidden_owner == hit.id;
-            break;
-        };
-        _ = w.SetCursor(if (self.pointer_hidden) null else self.cursors[@backingInt(cursor)]);
-    }
-
-    fn inputMessage(self: *Window, msg: u32, wp: w.WPARAM, lp: w.LPARAM) ?w.LRESULT {
-        const c = &self.ctx;
-        self.translator.alt_keydown = c.focus == 0 or c.focus != c.meta_owner;
-        if (!self.translator.apply(&self.ctx.input, msg, wp, lp, currentMods())) return null;
-        self.frame();
         return 0;
     }
 };
-
-extern "user32" fn WindowFromPoint(w.POINT) callconv(.winapi) ?w.HWND;
-
-fn captionResizeHeight(hwnd: w.HWND) i32 {
-    const dpi = w.GetDpiForWindow(hwnd);
-    return w.GetSystemMetricsForDpi(w.SM_CYFRAME, dpi) + w.GetSystemMetricsForDpi(w.SM_CXPADDEDBORDER, dpi);
-}
-
-fn currentMods() input.Mods {
-    const down = struct {
-        fn f(vk: i32) bool {
-            return w.GetKeyState(vk) < 0;
-        }
-    }.f;
-    return .{
-        .shift = down(w.VK_SHIFT),
-        .ctrl = down(w.VK_CONTROL),
-        .alt = down(w.VK_MENU),
-        .super = down(w.VK_LWIN) or down(w.VK_RWIN),
-        .alt_gr = down(w.VK_RMENU) and down(w.VK_CONTROL),
-    };
-}
-fn wndProc(hwnd: w.HWND, msg: u32, wp: w.WPARAM, lp: w.LPARAM) callconv(.winapi) w.LRESULT {
-    if (msg == w.WM_NCCREATE) {
-        const cs: *const w.CREATESTRUCTW = @ptrFromInt(@as(usize, @bitCast(lp)));
-        const ptr: isize = @bitCast(@intFromPtr(cs.lpCreateParams));
-        _ = w.SetWindowLongPtrW(hwnd, w.GWLP_USERDATA, ptr);
-    } else if (msg == w.WM_NCDESTROY) {
-        _ = w.SetWindowLongPtrW(hwnd, w.GWLP_USERDATA, 0);
-    } else if (windowOf(hwnd)) |self| {
-        // During CreateWindowExW the struct is not filled in yet: messages go to the default.
-        if (self.ready) if (self.handle(msg, wp, lp)) |r| return r;
-    }
-    return w.DefWindowProcW(hwnd, msg, wp, lp);
-}
-
-fn messageWindow(msg: *const w.MSG) ?*Window {
-    const hwnd = msg.hwnd orelse return null;
-    // User data from system dialogs or another window class is not a Window pointer.
-    var name: [32]u16 = undefined;
-    const len = w.GetClassNameW(hwnd, &name, name.len);
-    if (len <= 0 or !std.mem.eql(u16, name[0..@intCast(len)], window_class.name[0..window_class.name.len])) return null;
-    return windowOf(hwnd);
-}
-
-fn windowOf(hwnd: w.HWND) ?*Window {
-    const v = w.GetWindowLongPtrW(hwnd, w.GWLP_USERDATA);
-    if (v == 0) return null;
-    return @ptrFromInt(@as(usize, @bitCast(v)));
-}
-
-fn cursorId(c: intent.Cursor) usize {
-    return switch (c) {
-        .arrow => w.IDC_ARROW,
-        .hand => w.IDC_HAND,
-        .text => w.IDC_IBEAM,
-        .resize_ew => w.IDC_SIZEWE,
-        .resize_ns => w.IDC_SIZENS,
-    };
-}

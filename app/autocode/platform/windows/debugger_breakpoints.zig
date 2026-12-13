@@ -1,8 +1,8 @@
 //! Bounded per-workspace breakpoint storage. Never stores launch approvals or executable paths.
 const std = @import("std");
 const Workbench = @import("../../workbench.zig").Workbench;
-const trust = @import("../../workspace_trust.zig");
-const private = @import("../../workspace_private.zig").private;
+const trust = @import("../../host/workspace/workspace_trust.zig");
+const private = @import("../../host/workspace/workspace_private.zig").private;
 const Sha = std.crypto.hash.sha2.Sha256;
 const Dir = std.Io.Dir;
 const Record = struct { source: [64]u8, line: u31 };

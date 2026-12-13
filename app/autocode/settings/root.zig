@@ -3,11 +3,10 @@ const std = @import("std");
 const contract = @import("autocode_settings_contract");
 const json = @import("settings_json.zig");
 const themes = @import("settings_theme.zig");
-const keys = @import("settings_keymap.zig");
+const layer_merge = @import("config_layers.zig");
 const theme_save = @import("theme_save.zig");
-const terminal_settings = @import("settings_terminal.zig");
+const contributions = @import("config_extensions.zig");
 const general_settings = @import("settings_general.zig");
-const appearance_settings = @import("settings_appearance.zig");
 const editor_settings = @import("settings_editor.zig");
 /// Validates enabled theme contributions for `autocode_extensions` changes.
 pub const extension_themes = @import("extension_themes.zig");
@@ -22,8 +21,9 @@ pub const catalog_json = json;
 pub const HighlightSpan = contract.HighlightSpan;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
-const settings_file = "settings.json";
-const max_config_bytes = 4 * 1024 * 1024;
+const files = @import("config_files.zig");
+const readOptional = files.readOptional;
+const settings_file = files.settings_file;
 
 /// Host-provided light or dark appearance.
 pub const Appearance = contract.Appearance;
@@ -51,14 +51,10 @@ pub const editor = contract.editor;
 pub const Typeface = contract.Typeface;
 
 /// One optional source per config kind. Sources need only live until `fromLayers` returns.
-pub const Layer = struct {
-    settings: ?[]const u8 = null,
-    theme: ?[]const u8 = null,
-    keymap: ?[]const u8 = null,
-};
+pub const Layer = layer_merge.Layer;
 
 /// A syntax error, invalid supported field/shape, or allocation failure.
-pub const ParseError = json.Error || themes.Error || keys.Error || server_settings.Error || terminal_settings.Error || editor_settings.Error;
+pub const ParseError = layer_merge.ParseError;
 /// Parse errors plus inventory, language compilation, and I/O errors.
 pub const LoadError = ParseError || Io.Dir.ReadFileAllocError || extensions.registry.ReadError || language_registry.Error;
 pub const ChangeError = LoadError || extensions.registry.Error;
@@ -187,19 +183,11 @@ pub const Config = struct {
         const arena = scratch.allocator();
         const before = try readOptional(arena, io, dir, "keymap.json");
         const patch = try theme_save.patchKeymap(arena, before orelse "[]\n", edit);
-        if (patch.len >= max_config_bytes) return error.StreamTooLong;
+        if (patch.len >= files.max_config_bytes) return error.StreamTooLong;
         const settings = try readOptional(arena, io, dir, settings_file);
         var next = try loadWithSettings(gpa, io, dir, settings, patch, profile);
         errdefer next.deinit();
-        var atomic = try dir.createFileAtomic(io, "keymap.json", .{ .replace = true });
-        defer atomic.deinit(io);
-        try atomic.file.writeStreamingAll(io, patch);
-        try atomic.file.sync(io);
-        const current = try readOptional(arena, io, dir, "keymap.json");
-        if (before) |bytes| {
-            if (!std.mem.eql(u8, bytes, current orelse return error.SettingsChanged)) return error.SettingsChanged;
-        } else if (current != null) return error.SettingsChanged;
-        try atomic.replace(io);
+        try files.replace(arena, io, dir, "keymap.json", before, patch);
         return next;
     }
     pub fn saveAppearance(gpa: Allocator, io: Io, dir: Io.Dir, change: AppearanceSettings.Change) SaveError!Config {
@@ -249,18 +237,7 @@ pub const Config = struct {
 
     fn writeSettings(arena: Allocator, io: Io, dir: Io.Dir, before: ?[]const u8, patch: []const u8) SaveError!void {
         if (before) |bytes| if (std.mem.eql(u8, bytes, patch)) return;
-
-        var atomic = try dir.createFileAtomic(io, settings_file, .{ .replace = true });
-        defer atomic.deinit(io);
-        try atomic.file.writeStreamingAll(io, patch);
-        try atomic.file.sync(io);
-        // Do not overwrite an edit made while preparing or writing the replacement.
-        const current = try readOptional(arena, io, dir, settings_file);
-        if (before) |bytes| {
-            if (!std.mem.eql(u8, bytes, current orelse return error.SettingsChanged))
-                return error.SettingsChanged;
-        } else if (current != null) return error.SettingsChanged;
-        try atomic.replace(io);
+        try files.replace(arena, io, dir, settings_file, before, patch);
     }
 
     /// Prepares a complete replacement before publishing the inventory. On failure neither
@@ -275,7 +252,7 @@ pub const Config = struct {
             dir: Io.Dir,
 
             fn run(self: @This(), packs: []const extensions.Package) (LoadError || extension_icons.Error)!void {
-                try self.config.applyPackages(self.gpa, packs, true);
+                try contributions.applyPackages(self.config, self.gpa, packs, true);
                 const settings = try readOptional(self.gpa, self.io, self.dir, settings_file);
                 defer if (settings) |bytes| self.gpa.free(bytes);
                 try self.config.mergeFiles(self.gpa, self.io, self.dir, settings);
@@ -308,39 +285,9 @@ pub const Config = struct {
         self.loaded_extensions = try extensions.registry.snapshot(self.arena.allocator(), io, config_dir);
         var packs: std.ArrayList(extensions.Package) = .empty;
         for (self.loaded_extensions) |item| if (item.pack) |pack| try packs.append(scratch.allocator(), pack);
-        try self.applyPackages(gpa, packs.items, false);
+        try contributions.applyPackages(&self, gpa, packs.items, false);
         try self.mergeFilesProfile(gpa, io, config_dir, settings, keymap_source, profile);
         return self;
-    }
-
-    fn applyPackages(
-        self: *Config,
-        gpa: Allocator,
-        packs: []const extensions.Package,
-        comptime strict: bool,
-    ) !void {
-        const arena = self.arena.allocator();
-        try extension_themes.apply(&self.theme_model, arena, gpa, packs);
-        self.languages = try language_registry.Registry.collect(arena, gpa, packs);
-        self.language_servers = try server_registry.Registry.collect(arena, gpa, packs, strict);
-        for (packs) |pack| self.keil_tasks = self.keil_tasks or pack.manifest.keil_tasks;
-        if (strict) {
-            self.icon_themes = try extension_icons.collect(arena, packs);
-            try extension_icons.validateEntries(gpa, self.icon_themes);
-        } else {
-            // Preserve startup behavior for existing inventory with invalid icon themes.
-            self.icon_themes = extension_icons.collect(arena, packs) catch |err| switch (err) {
-                error.OutOfMemory => return error.OutOfMemory,
-                else => &.{},
-            };
-        }
-        const catalog = try arena.alloc(ThemeInfo, self.icon_themes.len);
-        for (self.icon_themes, catalog) |entry, *item| item.* = .{
-            .name = entry.theme.name,
-            .appearance = if (entry.theme.appearance == .dark) .dark else .light,
-            .package_id = entry.theme.package_id,
-        };
-        self.icon_catalog = catalog;
     }
 
     fn mergeFiles(
@@ -366,7 +313,11 @@ pub const Config = struct {
         defer if (theme) |bytes| gpa.free(bytes);
         const keymap_bytes = if (keymap_source) |bytes| bytes else try readOptional(gpa, io, dir, "keymap.json");
         defer if (keymap_source == null) if (keymap_bytes) |bytes| gpa.free(bytes);
-        try self.mergeLayersProfile(gpa, &.{.{ .settings = settings_source, .theme = theme, .keymap = keymap_bytes }}, profile);
+        try layer_merge.merge(self, gpa, &.{.{
+            .settings = settings_source,
+            .theme = theme,
+            .keymap = keymap_bytes,
+        }}, profile);
     }
 
     /// Merges layers oldest to newest over the built-ins. Invalid input returns no snapshot.
@@ -374,100 +325,8 @@ pub const Config = struct {
     pub fn fromLayers(gpa: Allocator, layers: []const Layer) ParseError!Config {
         var self: Config = .{ .arena = .init(gpa) };
         errdefer self.deinit();
-        try self.mergeLayers(gpa, layers);
+        try layer_merge.merge(&self, gpa, layers, null);
         return self;
-    }
-
-    fn mergeLayers(self: *Config, gpa: Allocator, layers: []const Layer) ParseError!void {
-        return self.mergeLayersProfile(gpa, layers, null);
-    }
-
-    fn mergeLayersProfile(self: *Config, gpa: Allocator, layers: []const Layer, name: ?[]const u8) ParseError!void {
-        const arena = self.arena.allocator();
-        var bindings: keys.Merge = .{};
-        var profile: ?general_settings.Profile = null;
-        var editor_merge: editor_settings.Merge = .{};
-        var settings_roots: std.ArrayList(std.json.Value) = .empty;
-        var keymap_roots: std.ArrayList(std.json.Value) = .empty;
-        for (layers) |layer| {
-            if (layer.settings) |source| {
-                const root = try json.parse(arena, gpa, source);
-                if (root != .object) return error.InvalidSettings;
-                try general_settings.profileList(arena, &self.profiles, root);
-                if (name) |key| if (try general_settings.activeProfile(root, key)) |found| {
-                    profile = found;
-                };
-                // The scheme selects the built-ins the user layers then override.
-                if (json.field(root, "base_keymap")) |value| {
-                    if (value != .string) return error.InvalidSettings;
-                    self.base_keymap = BaseKeymap.parse(value.string) orelse return error.InvalidSettings;
-                }
-                try settings_roots.append(arena, root);
-            }
-            if (layer.theme) |source| {
-                try self.theme_model.applyFamily(arena, try json.parse(arena, gpa, source));
-            }
-            if (layer.keymap) |source| try keymap_roots.append(arena, try json.parse(arena, gpa, source));
-        }
-        try keys.applyPreset(arena, &bindings, self.base_keymap);
-        bindings.source = .user;
-        for (keymap_roots.items) |root| try bindings.apply(arena, root);
-        if (name != null and profile == null) return error.InvalidSettings;
-        for (settings_roots.items) |root| {
-            if (profile != null and profile.?.factory) {
-                try editor_merge.applyFormatterAuthorization(arena, root);
-            } else try self.applyRoot(arena, root, &editor_merge, false);
-        }
-        if (profile) |active| {
-            // Authorization, logging and launch preferences are user-scoped, never profile-scoped.
-            var baseline: General = .{};
-            var base_terminal: Terminal = .{};
-            var base_lsp: server_settings.Settings = .{};
-            for (settings_roots.items) |root| {
-                try general_settings.apply(&baseline, arena, root);
-                try terminal_settings.apply(&base_terminal, arena, root);
-                try base_lsp.apply(arena, root);
-            }
-            try self.applyRoot(arena, active.settings, &editor_merge, true);
-            self.general.trust_all_worktrees = baseline.trust_all_worktrees;
-            self.general.private_files = baseline.private_files;
-            self.general.redact_private_values = baseline.redact_private_values;
-            self.general.log_level = baseline.log_level;
-            self.general.log_visible = baseline.log_visible;
-            self.lsp_settings = base_lsp;
-            self.terminal.shell = base_terminal.shell;
-            self.terminal.env = base_terminal.env;
-            self.terminal.working_directory = base_terminal.working_directory;
-            self.terminal.detect_venv = base_terminal.detect_venv;
-            self.profiles.active = try arena.dupe(u8, name.?);
-        }
-        self.bindings = bindings.finish();
-        self.editor = editor_merge.finish();
-        const registered = try arena.alloc([]const u8, self.languages.entries.len);
-        for (registered, self.languages.entries) |*item, entry| item.* = entry.definition.name;
-        self.editor_languages = try editor_settings.languageNames(arena, registered, self.editor);
-        const selected = try arena.alloc(?[]const u8, self.editor_languages.len);
-        for (selected, self.editor_languages) |*item, language_name| {
-            item.* = if (self.languageServer(language_name)) |server| server.definition.id else null;
-        }
-        self.editor_language_servers = selected;
-        self.catalog = try self.theme_model.catalog(arena);
-    }
-
-    fn applyRoot(self: *Config, arena: Allocator, root: std.json.Value, editor_merge: *editor_settings.Merge, comptime is_profile: bool) ParseError!void {
-        try general_settings.apply(&self.general, arena, root);
-        try appearance_settings.apply(&self.appearance, arena, root);
-        if (is_profile) try editor_merge.applyProfile(arena, root) else try editor_merge.apply(arena, root);
-        try self.theme_model.applySettings(arena, root);
-        try self.icon_theme_setting.apply(root);
-        try self.lsp_settings.apply(arena, root);
-        try terminal_settings.apply(&self.terminal, arena, root);
-        self.buffer_font_family = self.appearance.buffer.font.family;
-        self.buffer_font_fallbacks = self.appearance.buffer.font.fallbacks;
-        if (json.field(root, "base_keymap")) |value| {
-            if (value != .string) return error.InvalidSettings;
-            self.base_keymap = BaseKeymap.parse(value.string) orelse return error.InvalidSettings;
-        }
     }
 
     /// Closes native queries and releases all snapshot metadata and package resources.
@@ -546,29 +405,6 @@ pub const Config = struct {
         return self.bindings;
     }
 };
-
-fn readOptional(
-    gpa: Allocator,
-    io: Io,
-    dir: Io.Dir,
-    path: []const u8,
-) Io.Dir.ReadFileAllocError!?[]u8 {
-    const file = dir.openFile(io, path, .{
-        .allow_directory = false,
-        .follow_symlinks = false,
-        .resolve_beneath = true,
-    }) catch |err| switch (err) {
-        error.FileNotFound => return null,
-        else => |other| return other,
-    };
-    defer file.close(io);
-    var reader = file.reader(io, &.{});
-    const limit: Io.Limit = .limited(max_config_bytes);
-    return reader.interface.allocRemaining(gpa, limit) catch |err| switch (err) {
-        error.ReadFailed => return reader.err.?,
-        error.OutOfMemory, error.StreamTooLong => |other| return other,
-    };
-}
 
 test {
     _ = @import("settings_tests.zig");

@@ -16,6 +16,7 @@ pub fn addWorkbench(
     markdown: *std.Build.Module,
     toml: *std.Build.Module,
     all: *std.Build.Step,
+    check: *std.Build.Step,
 ) void {
     const agent_events = b.createModule(.{
         .root_source_file = b.path("app/autocode/agents/events.zig"),
@@ -169,11 +170,15 @@ pub fn addWorkbench(
     b.step("test-autocode-update", "Test update checks with local metadata only").dependOn(&update_tests.step);
     test_workbench.dependOn(&update_tests.step);
     all.dependOn(&update_tests.step);
-    const shell_tests = b.addRunArtifact(b.addTest(.{ .root_module = shell }));
+    const shell_unit = b.addTest(.{ .root_module = shell });
+    check.dependOn(&shell_unit.step);
+    const shell_tests = b.addRunArtifact(shell_unit);
     test_workbench.dependOn(&shell_tests.step);
     all.dependOn(&shell_tests.step);
     for ([_]*std.Build.Module{ project, settings, extensions, icons, syntax, transcript }) |module| {
-        const tests = b.addRunArtifact(b.addTest(.{ .root_module = module }));
+        const unit = b.addTest(.{ .root_module = module });
+        check.dependOn(&unit.step);
+        const tests = b.addRunArtifact(unit);
         test_workbench.dependOn(&tests.step);
         all.dependOn(&tests.step);
     }
@@ -263,7 +268,7 @@ pub fn addWorkbench(
     test_workbench.dependOn(&run_agent_tests.step);
     all.dependOn(&run_agent_tests.step);
     const vterm = @import("build_terminal_vt.zig").createModule(b, target, optimize);
-    const terminal_test = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+    const terminal_unit = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("app/autocode/platform/windows/terminal.zig"),
         .target = target,
         .optimize = optimize,
@@ -274,14 +279,16 @@ pub fn addWorkbench(
             .{ .name = "autocode_terminal_contract", .module = terminal_contract },
             .{ .name = "vterm_c", .module = vterm },
         },
-    }) }));
+    }) });
+    check.dependOn(&terminal_unit.step);
+    const terminal_test = b.addRunArtifact(terminal_unit);
     const terminal_tests = b.step("test-autocode-terminal", "Exercise the Windows ConPTY terminal and its dock");
     terminal_tests.dependOn(&terminal_test.step);
     terminal_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shell, .filters = &.{ "terminal tabs keep", "terminal opens on demand", "terminal docking", "terminal blink", "terminal sends", "terminal copies", "scroll wheel fractions", "only explicit link clicks", "Windows Meta opt-in", "terminal prompt" } })).step);
     test_workbench.dependOn(&terminal_test.step);
     all.dependOn(&terminal_test.step);
-    const host_test = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
-        .root_source_file = b.path("app/autocode/extension_host.zig"),
+    const host_unit = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("app/autocode/host/extensions/extension_host.zig"),
         .target = target,
         .optimize = optimize,
         .imports = &.{
@@ -290,7 +297,9 @@ pub fn addWorkbench(
             .{ .name = "autocode_shell", .module = shell },
             .{ .name = "autocode_i18n", .module = locale },
         },
-    }) }));
+    }) });
+    check.dependOn(&host_unit.step);
+    const host_test = b.addRunArtifact(host_unit);
     b.step("test-autocode-extensions", "Test extension installation and language queries").dependOn(&host_test.step);
     test_workbench.dependOn(&host_test.step);
     all.dependOn(&host_test.step);
@@ -305,7 +314,9 @@ pub fn addWorkbench(
             .{ .name = "autocode_settings", .module = settings },
         },
     });
-    const lsp_test = b.addRunArtifact(b.addTest(.{ .root_module = lsp_tests }));
+    const lsp_unit = b.addTest(.{ .root_module = lsp_tests });
+    check.dependOn(&lsp_unit.step);
+    const lsp_test = b.addRunArtifact(lsp_unit);
     logging_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lsp_tests, .filters = &.{"LSP tracing"} })).step);
     panel_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lsp_tests, .filters = &.{"document symbols"} })).step);
     test_workbench.dependOn(&lsp_test.step);
@@ -377,7 +388,10 @@ pub fn addWorkbench(
         .file = b.path(icon_dir ++ "autocode.rc"),
         .include_paths = &.{b.path(icon_dir)},
     });
-    const location_test = b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module }));
+    const desktop_unit = b.addTest(.{ .root_module = exe.root_module });
+    check.dependOn(&desktop_unit.step);
+    check.dependOn(&exe.step);
+    const location_test = b.addRunArtifact(desktop_unit);
     test_workbench.dependOn(&location_test.step);
     b.step("test-autocode-integration", "Run desktop composition and adapter tests").dependOn(&location_test.step);
     const startup_tests = b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{
@@ -446,7 +460,7 @@ pub fn addWorkbench(
     const extension_cli = b.addExecutable(.{
         .name = "autocode-extensions",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("app/autocode/extension_cli.zig"),
+            .root_source_file = b.path("app/autocode/startup/extension_cli.zig"),
             .target = target,
             .optimize = optimize,
             .imports = &.{
@@ -456,6 +470,7 @@ pub fn addWorkbench(
         }),
     });
     extension_cli.subsystem = .console;
+    check.dependOn(&extension_cli.step);
     b.getInstallStep().dependOn(&b.addInstallArtifact(extension_cli, .{
         .dest_dir = .{ .override = .prefix },
         .pdb_dir = .disabled,

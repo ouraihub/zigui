@@ -154,7 +154,7 @@ test "local zls honors authorization, resolves a definition, reports a diagnosti
         if (view.status == .failed) return error.DiagnosticsFailed;
         pauseUntil(io, diagnostic_deadline) catch return error.DiagnosticsTimedOut;
     }
-    const diagnostic = controller.diagnostics.?.items[0];
+    const diagnostic = controller.results.diagnostics.?.items[0];
     try t.expectEqual(.@"error", diagnostic.severity);
     try t.expectEqual(@as(u32, 0), diagnostic.range.start.line);
     try t.expectEqual(.graceful, controller.session.?.shutdown());

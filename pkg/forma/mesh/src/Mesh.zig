@@ -12,15 +12,18 @@ pub const Material = @import("Material.zig");
 const Allocator = std.mem.Allocator;
 const Vec3 = math.Vec3;
 const Mesh = @This();
+const polygon = @import("mesh_face.zig");
 
 /// 标签在本网格标签表里的序号。
-pub const TagId = u16;
+pub const TagId = polygon.TagId;
 
 /// 每个面最多的标签数。
-pub const max_tags = 4;
+pub const max_tags = polygon.max_tags;
 
+/// Per-corner texture coordinates.
 pub const Uv = [2]f32;
-pub const Smooth = struct { angle_deg: f64, weighted: bool };
+/// Per-face smoothing angle and area weighting.
+pub const Smooth = polygon.Smooth;
 
 pub const Error = error{
     /// 角点引用了不存在的顶点。
@@ -34,29 +37,7 @@ pub const Error = error{
 } || Allocator.Error;
 
 /// 一个多边形面。角点存放在 `Mesh.corners[start..][0..len]`，按逆时针（外法线方向）排列。
-pub const Face = struct {
-    start: u32,
-    len: u32,
-    /// 拓扑来源编号，同一网格内每个新面唯一。
-    lineage: u64,
-    /// 生成这个面的操作编号，由调用方分配。
-    op_id: u32,
-    tag_ids: [max_tags]TagId = @splat(0),
-    tag_count: u8 = 0,
-    /// `Mesh.materials` 的下标；网格没有材质时为 0 且不引用任何项。
-    mat_id: u16 = 0,
-    /// A null setting shades this face flat. Per-face storage preserves mixed parts on merge.
-    smooth: ?Smooth = null,
-
-    /// 本面的标签序号；只读视图，随面本身失效。
-    pub fn tags(self: *const Face) []const TagId {
-        return self.tag_ids[0..self.tag_count];
-    }
-
-    pub fn hasTag(self: *const Face, id: TagId) bool {
-        return std.mem.findScalar(TagId, self.tags(), id) != null;
-    }
-};
+pub const Face = polygon.Face;
 
 const Span = struct { start: u32, len: u32 };
 
@@ -164,7 +145,10 @@ pub fn appendMesh(self: *Mesh, gpa: Allocator, other: *const Mesh) Error!void {
         return error.MeshTooLarge;
     try self.reserve(gpa, other.verts.items.len, other.faces.items.len, other.corners.items.len);
     const copy_uvs = self.hasUvs() or other.hasUvs();
-    if (copy_uvs) try self.corner_uvs.ensureTotalCapacity(gpa, self.corners.items.len + other.corners.items.len);
+    if (copy_uvs) {
+        const total = self.corners.items.len + other.corners.items.len;
+        try self.corner_uvs.ensureTotalCapacity(gpa, total);
+    }
 
     const tag_map = try gpa.alloc(TagId, other.tagCount());
     defer gpa.free(tag_map);
@@ -353,31 +337,17 @@ pub fn rotateDeg(self: *Mesh, rx: f64, ry: f64, rz: f64) void {
 
 /// The signed area vector of a face, scaled by two.
 pub fn faceAreaVector(self: *const Mesh, fi: usize) Vec3 {
-    const fv = self.faceCorners(fi);
-    if (fv.len < 3) return Vec3.zero;
-    const origin = self.verts.items[fv[0]];
-    var previous = self.verts.items[fv[1]].sub(origin);
-    var n = Vec3.zero;
-    for (fv[2..]) |vi| {
-        const next = self.verts.items[vi].sub(origin);
-        n = n.add(previous.cross(next));
-        previous = next;
-    }
-    return n;
+    return polygon.faceAreaVector(self.verts.items, self.faceCorners(fi));
 }
 
+/// Outward unit normal for a counterclockwise face, or zero for negligible area.
 pub fn faceNormal(self: *const Mesh, fi: usize) Vec3 {
     return self.faceAreaVector(fi).normalized();
 }
 
 /// The interior angle used for vertex pseudo-normals and shading weights.
 pub fn cornerAngle(self: *const Mesh, fi: usize, i: usize, n: Vec3) f64 {
-    const fv = self.faceCorners(fi);
-    const p = self.verts.items[fv[i]];
-    const a = self.verts.items[fv[(i + fv.len - 1) % fv.len]].sub(p).normalized();
-    const b = self.verts.items[fv[(i + 1) % fv.len]].sub(p).normalized();
-    const angle = std.math.acos(std.math.clamp(a.dot(b), -1, 1));
-    return if (a.cross(b).dot(n) > 0) 2 * std.math.pi - angle else angle;
+    return polygon.cornerAngle(self.verts.items, self.faceCorners(fi), i, n);
 }
 
 /// Caller-owned normals aligned with `corners`; null means all faces use geometric normals.
@@ -387,74 +357,8 @@ pub fn computeCornerNormals(self: *const Mesh, gpa: Allocator) Allocator.Error!?
 
 const testing = std.testing;
 
-test "corner UVs follow winding and mixed meshes leave untextured corners absent" {
-    const gpa = testing.allocator;
-    var a: Mesh = .empty;
-    defer a.deinit(gpa);
-    for ([_]Vec3{ .zero, .unit_x, .unit_y }) |p| _ = try a.addVert(gpa, p);
-    _ = try a.addFace(gpa, &.{ 0, 1, 2 }, 0, null);
-    var b = try a.clone(gpa);
-    defer b.deinit(gpa);
-    try a.ensureUvs(gpa);
-    @memcpy(a.corner_uvs.items, &[_]?Uv{ .{ 0, 0 }, .{ 1, 0 }, .{ 0, 1 } });
-    a.scaleBy(.init(-1, 1, 1));
-    try b.appendMesh(gpa, &a);
-    _ = try b.addRingFace(gpa, 0, 3, 1, false, 0, null);
-    try testing.expectEqualSlices(u32, &.{ 0, 1, 2, 5, 4, 3, 0, 1, 2 }, b.corners.items);
-    try testing.expectEqualSlices(?Uv, &.{ null, null, null, .{ 0, 1 }, .{ 1, 0 }, .{ 0, 0 }, null, null, null }, b.corner_uvs.items);
-}
-
-test "corner normals respect hard angles, weight large faces and leave flat faces sharp" {
-    const gpa = testing.allocator;
-    var a: Mesh = .empty;
-    defer a.deinit(gpa);
-    for ([_]Vec3{ .zero, .unit_x, .unit_y, .init(0, 0, 3) }) |p| _ = try a.addVert(gpa, p);
-    _ = try a.addFace(gpa, &.{ 0, 1, 2 }, 0, null);
-    _ = try a.addFace(gpa, &.{ 1, 0, 3 }, 0, null);
-    a.faces.items[0].smooth = .{ .angle_deg = 70, .weighted = true };
-    const hard = (try a.computeCornerNormals(gpa)).?;
-    defer gpa.free(hard);
-    try testing.expect(hard[0].eql(.unit_z));
-    a.faces.items[0].smooth.?.angle_deg = 120;
-    const weighted = (try a.computeCornerNormals(gpa)).?;
-    defer gpa.free(weighted);
-    try testing.expectApproxEqAbs(@as(f64, 3 / @sqrt(@as(f64, 10))), weighted[0].y, 1e-10);
-    try testing.expect(weighted[4].eql(.unit_y));
-    try testing.expect(weighted[2].eql(.unit_z));
-}
-
-test "split smooth edge interpolates across coplanar scraps without rounding a hard cap" {
-    const gpa = testing.allocator;
-    var mesh: Mesh = .empty;
-    defer mesh.deinit(gpa);
-    const ring = [_][2]f64{ .{ -1, 1 }, .{ 0, 0 }, .{ 0.25, 0 }, .{ 0.75, 0 }, .{ 1, 0 }, .{ 2, 1 } };
-    const count: u32 = ring.len;
-    for ([_]f64{ 0, 1 }) |z| {
-        for (ring) |p| _ = try mesh.addVert(gpa, .init(p[0], p[1], z));
-    }
-    for (0..count) |i| {
-        const a: u32 = @intCast(i);
-        const b: u32 = @intCast((i + 1) % count);
-        _ = try mesh.addFace(gpa, &.{ a, b, b + count, a + count }, 0, null);
-    }
-    _ = try mesh.addRingFace(gpa, 0, count, 1, true, 0, null);
-    _ = try mesh.addRingFace(gpa, count, count, 1, false, 0, null);
-    for (mesh.faces.items) |*face| face.smooth = .{ .angle_deg = 60, .weighted = false };
-
-    const normals = (try mesh.computeCornerNormals(gpa)).?;
-    defer gpa.free(normals);
-    const first = normals[mesh.faces.items[1].start];
-    const last = normals[mesh.faces.items[3].start + 1];
-    try testing.expect(first.x < -0.3 and last.x > 0.3);
-    for (mesh.faces.items[1..4], 1..) |face, fi| {
-        for (mesh.faceCorners(fi), normals[face.start..][0..face.len]) |v, normal| {
-            const t = ring[v % count][0];
-            try testing.expectApproxEqAbs(@as(f64, 0), normal.sub(first.lerp(last, t).normalized()).len(), 1e-10);
-        }
-    }
-    for (normals[mesh.faces.items[count + 1].start..]) |normal| {
-        try testing.expect(normal.eql(.unit_z));
-    }
+test {
+    _ = @import("mesh_face_test.zig");
 }
 
 test "addFace rejects bad input and leaves the mesh unchanged" {

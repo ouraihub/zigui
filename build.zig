@@ -81,11 +81,26 @@ pub fn build(b: *std.Build) void {
     test_options.addOption(bool, "snapshot_update", snapshot_update);
 
     const test_step = b.step("test", "Run every windowless test");
+    const check = b.step("check", "Check source layout and compile without running product tests");
+    const layout = b.addRunArtifact(b.addExecutable(.{
+        .name = "check-layout",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/check_layout.zig"),
+            .target = b.graph.host,
+        }),
+    }));
+    layout.setCwd(b.path("."));
+    layout.has_side_effects = true; // New files are not necessarily in the build graph yet.
+    b.step("check-layout", "Check Zig file lengths and Autocode placement").dependOn(&layout.step);
+    check.dependOn(&layout.step);
+    test_step.dependOn(&layout.step);
     test_step.dependOn(test_model_view);
     const test_base = b.step("test-base", "Run the base package's tests");
     const test_ui = b.step("test-ui", "Run the ui package's tests");
 
-    const base_unit = b.addRunArtifact(b.addTest(.{ .root_module = base }));
+    const base_tests = b.addTest(.{ .root_module = base });
+    check.dependOn(&base_tests.step);
+    const base_unit = b.addRunArtifact(base_tests);
     test_base.dependOn(&base_unit.step);
 
     // B01: a log field that may carry user data must not compile.
@@ -143,8 +158,24 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     @import("tools/build_support.zig").addSupportTests(b, target, optimize, base, proc, net, package_install, markdown, toml, test_step);
-    @import("tools/build_autocode.zig").addWorkbench(b, target, optimize, ui, base, svg, proc, net, model_services_view, package_install, package_install_view, markdown, toml, test_step);
-    @import("tools/build_forma.zig").addForma(b, target, optimize, test_step);
+    @import("tools/build_autocode.zig").addWorkbench(
+        b,
+        target,
+        optimize,
+        ui,
+        base,
+        svg,
+        proc,
+        net,
+        model_services_view,
+        package_install,
+        package_install_view,
+        markdown,
+        toml,
+        test_step,
+        check,
+    );
+    @import("tools/build_forma.zig").addForma(b, target, optimize, test_step, check);
 
     const counter = b.createModule(.{
         .root_source_file = b.path("examples/counter.zig"),
@@ -168,7 +199,7 @@ pub fn build(b: *std.Build) void {
         const demo = addTool(b, "demo", "Open the controls and IME demo", deps);
         demo.subsystem = .windows;
         demo.root_module.addImport("autocode_runtime_dirs", b.createModule(.{
-            .root_source_file = b.path("app/autocode/runtime_dirs.zig"),
+            .root_source_file = b.path("app/autocode/startup/runtime_dirs.zig"),
             .target = target,
             .optimize = optimize,
         }));
@@ -178,7 +209,9 @@ pub fn build(b: *std.Build) void {
         });
         b.getInstallStep().dependOn(&install_demo.step);
     }
-    const ui_unit = b.addRunArtifact(b.addTest(.{ .root_module = ui }));
+    const ui_tests = b.addTest(.{ .root_module = ui });
+    check.dependOn(&ui_tests.step);
+    const ui_unit = b.addRunArtifact(ui_tests);
     const ui_scenes = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("tests/ui/root.zig"),
         .target = target,

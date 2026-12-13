@@ -7,6 +7,7 @@ pub fn addForma(
     target: std.Build.ResolvedTarget,
     optimize: std.builtin.OptimizeMode,
     all: *std.Build.Step,
+    check: *std.Build.Step,
 ) void {
     const modules = createModules(b, target, optimize);
     const mesh = modules.mesh;
@@ -25,7 +26,9 @@ pub fn addForma(
         .{ "test-forma-formats", formats },
         .{ "test-forma-render", render },
     }) |entry| {
-        const run = b.addRunArtifact(b.addTest(.{ .root_module = entry[1] }));
+        const unit = b.addTest(.{ .root_module = entry[1] });
+        check.dependOn(&unit.step);
+        const run = b.addRunArtifact(unit);
         b.step(entry[0], "Run one forma package's tests").dependOn(&run.step);
         test_forma.dependOn(&run.step);
     }
@@ -70,7 +73,10 @@ pub fn addForma(
     run_server.addPassthruArgs();
     b.step("forma-server", "Run the Forma HTTP server").dependOn(&run_server.step);
     b.step("install-forma-server", "Install the Forma HTTP server").dependOn(&b.addInstallArtifact(server, .{}).step);
-    const test_server = b.addRunArtifact(b.addTest(.{ .root_module = server_module }));
+    const server_unit = b.addTest(.{ .root_module = server_module });
+    check.dependOn(&server.step);
+    check.dependOn(&server_unit.step);
+    const test_server = b.addRunArtifact(server_unit);
     b.step("test-forma-server", "Test the Forma HTTP endpoints").dependOn(&test_server.step);
 
     const wasm_target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding });
