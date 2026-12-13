@@ -1,5 +1,19 @@
 # AutoCode
 
+## Windows 打包与清理
+
+`scripts\build-app.bat [none|light|full]` 使用 Zig 0.17.1 构建 Windows x64 ReleaseSafe，隐藏窗口冒烟通过后安装到 `dist\`。
+
+| 参数 | 打包成功后的操作 |
+| --- | --- |
+| `light`（默认） | 清理项目根目录的 `.zig-cache\`，下次构建会重建本地缓存。 |
+| `none` | 保留中间产物，适合短时间内重复打包。 |
+| `full` | 额外清理 `zig-out\` 下已知位置的 Autocode、扩展工具和 Demo 的 EXE/PDB。 |
+
+清理保留 `dist\`（含用户数据）、运行日志、验收截图、全局 Zig 缓存和项目依赖。构建、冒烟或安装失败时保留中间产物。
+清理失败时脚本返回非零状态，已安装的发布文件仍可使用。可单独重试 `scripts\clean.bat light`。
+直接运行 `scripts\clean.bat` 默认使用 `full`。清理前请先结束使用本地缓存的其他构建。
+
 ## 语言与调试
 
 - 在可信工作区中，调试面板的「+」打开「运行 / 调试 / 附加 / 启动」；选择任务或启动目标后直接执行，无需再次授权。

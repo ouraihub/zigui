@@ -1,5 +1,9 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
+set "clean_mode=%~1"
+if not defined clean_mode set "clean_mode=light"
+if not "%~2"=="" goto usage
+if /i not "%clean_mode%"=="none" if /i not "%clean_mode%"=="light" if /i not "%clean_mode%"=="full" goto usage
 pushd "%~dp0.." || goto fail
 
 set "required_version=0.17.1"
@@ -25,12 +29,39 @@ echo [1/2] Building and smoke-testing Windows x64 ReleaseSafe...
 
 echo [2/2] Installing release files to dist...
 "%zig_path%" build %release% --prefix dist --prefix-exe-dir . install || goto fail_root
+for %%F in ("dist\demos\zigui-demo.exe" "dist\autocode.exe" "dist\autocode-extensions.exe") do (
+    if exist "%%~F\" goto fail_root
+    if not exist "%%~F" (
+        echo ERROR: Missing release executable "%%~F". 1>&2
+        goto fail_root
+    )
+)
 echo Demo: "%CD%\dist\demos\zigui-demo.exe"
 echo Workbench: "%CD%\dist\autocode.exe"
 echo Extensions: "%CD%\dist\autocode-extensions.exe"
+if /i not "%clean_mode%"=="none" (
+    call :post_clean || goto cleanup_failed
+)
 popd
 if /i not "%CI%"=="true" pause
 exit /b 0
+
+:post_clean
+setlocal
+set "CI=true"
+echo [post-clean] %clean_mode%
+call "%~dp0clean.bat" %clean_mode%
+endlocal & exit /b %errorlevel%
+
+:cleanup_failed
+popd
+echo ERROR: Release installed to dist, but post-package cleanup failed. 1>&2
+if /i not "%CI%"=="true" pause
+exit /b 1
+
+:usage
+echo Usage: %~nx0 [none^|light^|full] 1>&2
+exit /b 2
 
 :no_zig
 echo ERROR: Install Zig %required_version% on PATH or set ZIG_EXE to its absolute path. 1>&2
