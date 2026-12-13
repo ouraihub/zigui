@@ -9,6 +9,8 @@ pub const Error = document.Error;
 pub const Image = document.Image;
 pub const Color = values.Color;
 pub const render = document.render;
+/// Fit the intrinsic aspect ratio inside a bounded raster surface.
+pub const renderFitted = document.renderFitted;
 pub const check = document.check;
 pub const max_side = document.max_side;
 pub const max_source_bytes = document.max_source_bytes;

@@ -82,6 +82,8 @@ pub const Workspace = struct {
         failed,
     } = .none,
     markdown_doc: ?*const markdown.Document = null,
+    markdown_resources: ?@import("../editor/markdown_actions.zig").Resources = null,
+    markdown_jump: @import("../editor/markdown_actions.zig").Jump = .{},
     /// Borrowed from the current host-owned preview and configuration snapshots.
     language_name: ?[]const u8 = null,
     source: []const u8 = "",
@@ -367,6 +369,12 @@ pub const Workspace = struct {
             document_view.render(c, selection, self.markdown_doc.?, viewport, .{
                 .prose = self.markdown_typeface,
                 .code = self.markdown_code_font,
+                .locale = lang,
+                .actions = .{
+                    .resources = self.markdown_resources,
+                    .base = selection,
+                    .jump = &self.markdown_jump,
+                },
                 .max_width = if (prefs.flag(.markdown_limit_width, null))
                     prefs.number(.markdown_max_width, null)
                 else

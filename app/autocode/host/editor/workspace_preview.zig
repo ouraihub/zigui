@@ -123,6 +123,7 @@ pub fn receive(self: *Workbench, update: *Update) void {
 pub fn openPreviewFrom(self: *Workbench, requested: []const u8, target: ?definitions.Pending, source: @import("autocode_shell").PreviewSource) void {
     const space = &self.shell.workspace;
     const worker = self.worker orelse return;
+    space.markdown_jump = .{};
     const sample = StartupTiming.measure(self.startup_timing, .preview_request);
     defer sample.end();
     file_view.remember(self);
@@ -164,6 +165,8 @@ pub fn openPreviewFrom(self: *Workbench, requested: []const u8, target: ?definit
     self.selected = path;
     clearHighlights(self);
     space.selection = path;
+    // Never resolve resources or a pending fragment against the previous document.
+    space.markdown_doc = null;
     space.outline_field_id = null;
     _ = space.autoRevealSelection(self.allocator);
     space.show_source = !self.config.editor.flag(.open_markdown_in_preview, null);

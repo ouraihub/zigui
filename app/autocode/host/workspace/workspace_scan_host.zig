@@ -78,6 +78,7 @@ pub fn receiveTree(app: *Workbench, result: *?project.ScanResult) void {
     const reveal = !app.shell.workspace.canRevealSelection();
     if (app.snapshot) |*old| old.deinit();
     app.snapshot = snapshot;
+    app.markdown_host.images.reset();
     app.shell.workspace.setEntries(app.snapshot.?.items());
     app.shell.workspace.status = .ready;
     if (reveal) _ = app.shell.workspace.autoRevealSelection(app.allocator);

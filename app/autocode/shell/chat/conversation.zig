@@ -101,6 +101,7 @@ pub const Conversation = struct {
     enabled_backends: [3]bool = .{ true, true, true },
     deny_requests: [3]bool = @splat(false),
     compact_transcript: bool = false,
+    markdown_resources: ?@import("../editor/markdown_actions.zig").Resources = null,
     compact_model_picker: bool = false,
     dictation: bool = false,
     dictation_target: ?ui.Id = null,

@@ -120,25 +120,7 @@ fn launch(self: *Workbench, replace: ?usize) void {
     select(self, i);
 }
 
-fn safeLink(url: []const u8) bool {
-    for (url) |byte| if (byte <= ' ' or byte >= 0x7f or byte == '\\' or byte == '"') return false;
-    const uri = std.Uri.parse(url) catch return false;
-    const host = (uri.host orelse return false).percent_encoded;
-    if (uri.user != null or uri.port == 0 or
-        (!std.ascii.eqlIgnoreCase(uri.scheme, "https") and !std.ascii.eqlIgnoreCase(uri.scheme, "http"))) return false;
-    const authority_end = std.mem.findAnyPos(u8, url, uri.scheme.len + 3, "/?#") orelse url.len;
-    const suffix = url[uri.scheme.len + 3 + host.len .. authority_end];
-    if (suffix.len != 0) {
-        if (suffix[0] != ':' or uri.port == null) return false;
-        for (suffix[1..]) |byte| if (!std.ascii.isDigit(byte)) return false;
-    }
-    if (host[0] == '[') {
-        _ = std.Io.net.Ip6Address.parse(host[1 .. host.len - 1], 0) catch return false;
-    } else {
-        std.Io.net.HostName.validate(host) catch return false;
-    }
-    return true;
-}
+const safeLink = links.safeWeb;
 
 test "terminal only accepts explicit web URLs for opening" {
     const t = std.testing;

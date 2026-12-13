@@ -59,6 +59,7 @@ const grid_fit_enabled: u32 = 2;
 /// Grayscale also uses the single-byte (historically ALIASED_1x1) texture.
 pub const TextureType = enum(u32) { single = 0, cleartype = 1 };
 const font_style_normal: u32 = 0;
+const font_style_italic: u32 = 2;
 const font_stretch_normal: u32 = 5;
 
 pub const Error = error{DirectWrite};
@@ -195,6 +196,7 @@ pub const Com = extern struct {
         f: *Com,
         family: [*:0]const u16,
         weight: u32,
+        italic: bool,
         size: f32,
         locale: [*:0]const u16,
     ) Error!*Com {
@@ -215,7 +217,7 @@ pub const Com = extern struct {
             family,
             null,
             weight,
-            font_style_normal,
+            if (italic) font_style_italic else font_style_normal,
             font_stretch_normal,
             size,
             locale,

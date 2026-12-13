@@ -72,6 +72,17 @@ test "rejects unsafe or unsupported content" {
     }
 }
 
+test "Markdown SVGs preserve aspect ratio while fitting the raster limit" {
+    const image = try svg.renderFitted(gpa,
+        \\<svg viewBox="0 0 4096 128"><rect width="4096" height="128"/></svg>
+    , svg.Color.black);
+    defer image.deinit(gpa);
+    try t.expectEqual(@as(u32, 1024), image.w);
+    try t.expectEqual(@as(u32, 32), image.h);
+    try t.expectEqual(@as(u8, 255), alpha(at(image, 512, 16)));
+    try t.expectError(error.InvalidSvg, svg.renderFitted(gpa, "<svg width=\"0\"/>", svg.Color.black));
+}
+
 test "shipped workbench and Symbols file icons render non-empty pixels" {
     const corpus = @import("icon_corpus.zig");
     try corpus.check("app/autocode/shell/activity_icons", 18);

@@ -365,6 +365,7 @@ pub fn addWorkbench(
             .{ .name = "autocode_settings", .module = settings },
             .{ .name = "autocode_extensions", .module = extensions },
             .{ .name = "zigui_markdown", .module = markdown },
+            .{ .name = "zigui_svg", .module = svg },
             .{ .name = "zigui_proc", .module = proc },
             .{ .name = "autocode_agent_events", .module = agent_events },
             .{ .name = "autocode_transcript", .module = transcript },

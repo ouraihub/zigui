@@ -34,7 +34,7 @@ const no_limit = std.math.maxInt(u32);
 
 pub const InitError = api.Error || Allocator.Error;
 const Fail = api.Error || Allocator.Error;
-const FormatKey = struct { size_bits: u32, weight: u16, mono: bool };
+const FormatKey = struct { size_bits: u32, weight: u16, italic: bool, mono: bool };
 
 pub const DirectWriteText = struct {
     gpa: Allocator,
@@ -347,6 +347,7 @@ pub const DirectWriteText = struct {
         const key: FormatKey = .{
             .size_bits = @bitCast(style.size),
             .weight = @backingInt(style.weight),
+            .italic = style.italic,
             .mono = style.mono,
         };
         if (d.formats.get(key)) |f| return f;
@@ -363,7 +364,7 @@ pub const DirectWriteText = struct {
     fn createFormat(d: *DirectWriteText, style: TextStyle, family: [*:0]const u16) Fail!*Com {
         const locale = std.unicode.utf8ToUtf16LeStringLiteral("zh-cn");
         const weight: u32 = @backingInt(style.weight);
-        const f = try d.factory.createTextFormat(family, weight, style.size, locale);
+        const f = try d.factory.createTextFormat(family, weight, style.italic, style.size, locale);
         errdefer f.release();
         const line = style.size * line_height_em;
         try f.setLineSpacing(api.line_spacing_uniform, line, style.size * baseline_em);

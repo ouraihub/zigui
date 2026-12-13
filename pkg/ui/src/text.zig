@@ -32,6 +32,7 @@ pub const RenderingMode = enum { platform_default, subpixel, grayscale };
 pub const TextStyle = struct {
     size: f32 = 14,
     weight: Weight = .regular,
+    italic: bool = false,
     mono: bool = false,
     font: Font = .{},
     /// Increment between tab stops in logical points; zero uses the backend default.

@@ -73,6 +73,85 @@ test "DirectWrite uses the primary family for width, wrapping and shaping" {
     try testing.expect(custom_glyphs[7].x > default_glyphs[7].x);
 }
 
+test "DirectWrite uses italic face advances for width, wrapping and shaping" {
+    var d = try system();
+    defer d.deinit();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try requireFamilies(&d, a, &.{"Times New Roman"});
+    const t = d.system();
+    // Times New Roman's italic 'a' advances farther than its upright 'a'. A shear
+    // applied after layout would leave both the line break and pen positions unchanged.
+    const s = "aaaa aaaa";
+    const regular: ui.text_system.TextStyle = .{
+        .size = 32,
+        .font = .{ .family = "Times New Roman" },
+        .wrap = true,
+    };
+    var italic = regular;
+    italic.italic = true;
+    const regular_width = t.width(s, regular);
+    const italic_width = t.width(s, italic);
+    try testing.expect(italic_width > regular_width + 1);
+    const limit = (regular_width + italic_width) / 2;
+    try testing.expectEqual(@as(usize, 1), (try t.wrap(a, s, regular, limit)).len);
+    const lines = try t.wrap(a, s, italic, limit);
+    try testing.expectEqual(@as(usize, 2), lines.len);
+    try testing.expectApproxEqAbs(t.width("aaaa", italic), lines[0].width, 0.01);
+    const upright = try t.shapeLine(a, s, regular, 1);
+    const slanted = try t.shapeLine(a, s, italic, 1);
+    try testing.expectEqual(@as(usize, 8), upright.len);
+    try testing.expectEqual(upright.len, slanted.len);
+    try testing.expect(slanted[7].x - slanted[0].x > upright[7].x - upright[0].x);
+}
+
+test "DirectWrite caches regular and italic layouts separately and paints distinct ink" {
+    var d = try system();
+    defer d.deinit();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try requireFamilies(&d, a, &.{"Segoe UI"});
+    const t = d.system();
+    t.setRenderingMode(.grayscale);
+    const styles = [_]ui.text_system.TextStyle{
+        .{ .size = 32 },
+        .{ .size = 32, .italic = true },
+    };
+    var glyphs: [2]ui.text_system.Glyph = undefined;
+    var widths: [2]f32 = undefined;
+    for (styles, 0..) |style, i| {
+        widths[i] = t.width("a", style);
+        const lines = try t.wrap(a, "a", style, 100);
+        try testing.expectEqual(@as(usize, 1), lines.len);
+        try testing.expectApproxEqAbs(widths[i], lines[0].width, 0.01);
+        const shaped = try t.shapeLine(a, "a", style, 1);
+        try testing.expectEqual(@as(usize, 1), shaped.len);
+        glyphs[i] = shaped[0];
+    }
+    try testing.expectEqual(@as(u64, 6), d.cache.misses);
+    // Equal advances are valid; compare coverage, not just atlas addresses.
+    const regular = glyphs[0].slot;
+    const italic = glyphs[1].slot;
+    if (regular.w == italic.w and regular.h == italic.h) {
+        const atlas = &d.atlas_store;
+        for (0..regular.h) |y| {
+            const row = atlas.row(regular, @intCast(y));
+            if (!std.mem.eql(u8, row, atlas.row(italic, @intCast(y)))) break;
+        } else return error.TestExpectedDifferentInk;
+    }
+    const generation = t.atlas().generation;
+    for (styles, 0..) |style, i| {
+        try testing.expectEqual(widths[i], t.width("a", style));
+        const lines = try t.wrap(a, "a", style, 100);
+        try testing.expectApproxEqAbs(widths[i], lines[0].width, 0.01);
+        try testing.expectEqual(glyphs[i], (try t.shapeLine(a, "a", style, 1))[0]);
+    }
+    try testing.expectEqual(@as(u64, 6), d.cache.hits);
+    try testing.expectEqual(generation, t.atlas().generation);
+}
+
 test "DirectWrite tries configured fallbacks in order and caches each order separately" {
     var d = try system();
     defer d.deinit();

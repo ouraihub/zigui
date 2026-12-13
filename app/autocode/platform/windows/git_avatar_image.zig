@@ -1,4 +1,4 @@
-//! Decode public Git avatar bytes through Windows Imaging Component.
+//! Bounded Windows Imaging Component decoder for avatars and workspace illustrations.
 const std = @import("std");
 const ui = @import("zigui_ui");
 
@@ -111,6 +111,28 @@ pub fn decodeProvider(gpa: Allocator, bytes: []const u8) Error!ui.Pixmap {
 
 fn decodeAny(gpa: Allocator, bytes: []const u8, allow_extended: bool) Error!ui.Pixmap {
     if (bytes.len > max_compressed) return error.TooLarge;
+    const limit: u32 = if (allow_extended) 1024 else max_source_side;
+    var bitmap = try decodeBitmap(gpa, bytes, allow_extended, limit, limit * limit);
+    defer bitmap.deinit(gpa);
+    const width = bitmap.w;
+    const height = bitmap.h;
+    const source = std.mem.sliceAsBytes(bitmap.data);
+    return cropAvatar(gpa, width, height, source);
+}
+
+/// Decode a local PNG, JPEG or first GIF frame. Retain the image aspect ratio and alpha.
+pub fn decodeDocument(gpa: Allocator, bytes: []const u8) Error!ui.Pixmap {
+    if (bytes.len > 8 << 20) return error.TooLarge;
+    return decodeBitmap(gpa, bytes, true, 8192, 4 << 20);
+}
+
+fn decodeBitmap(
+    gpa: Allocator,
+    bytes: []const u8,
+    allow_extended: bool,
+    limit: u32,
+    pixels: u32,
+) Error!ui.Pixmap {
     const png = bytes.len >= 8 and std.mem.eql(u8, bytes[0..8], "\x89PNG\r\n\x1a\n");
     const jpeg = bytes.len >= 3 and bytes[0] == 0xff and bytes[1] == 0xd8 and bytes[2] == 0xff;
     const gif = bytes.len >= 6 and (std.mem.eql(u8, bytes[0..6], "GIF87a") or std.mem.eql(u8, bytes[0..6], "GIF89a"));
@@ -143,13 +165,11 @@ fn decodeAny(gpa: Allocator, bytes: []const u8, allow_extended: bool) Error!ui.P
     var width: u32 = 0;
     var height: u32 = 0;
     if (vtable(SourceVtbl, frame.?).get_size(frame.?, &width, &height) < 0) return error.Corrupt;
-    const limit: u32 = if (allow_extended) 1024 else max_source_side;
-    if (width == 0 or height == 0 or width > limit or height > limit)
-        return error.TooLarge;
-    const source_len64 = @as(u64, width) * height * 4;
-    if (source_len64 > std.math.maxInt(usize)) return error.TooLarge;
-    const source = try gpa.alloc(u8, @intCast(source_len64));
-    defer gpa.free(source);
+    if (width == 0 or height == 0 or width > limit or height > limit or
+        @as(u64, width) * height > pixels) return error.TooLarge;
+    var bitmap = try ui.Pixmap.init(gpa, width, height);
+    errdefer bitmap.deinit(gpa);
+    const source = std.mem.sliceAsBytes(bitmap.data);
 
     var converter: ?Self = null;
     if (fv.create_format_converter(factory.?, &converter) < 0) return error.DecodeFailed;
@@ -159,6 +179,10 @@ fn decodeAny(gpa: Allocator, bytes: []const u8, allow_extended: bool) Error!ui.P
     if (cv.copy_pixels(converter.?, null, width * 4, @intCast(source.len), source.ptr) < 0)
         return error.Corrupt;
 
+    return bitmap;
+}
+
+fn cropAvatar(gpa: Allocator, width: u32, height: u32, source: []const u8) Error!ui.Pixmap {
     const side: u32 = @min(max_output_side, @min(width, height));
     var result = try ui.Pixmap.init(gpa, side, side);
     errdefer result.deinit(gpa);

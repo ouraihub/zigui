@@ -28,11 +28,23 @@ pub fn draw(self: *Conversation, c: *ui.Context, locale: Locale, sources: compos
         .gap(m.gap).itemsCenter().clip();
     c.node(outer.index).style.padding.bottom = 4 * m.gap;
     defer outer.end();
-    const scroll_remaining = drawTranscript(session, c, locale, if (run) |r| r.stopping else false, self.compact_transcript, &self.intent);
+    const scroll_remaining = drawTranscript(
+        self,
+        session,
+        c,
+        locale,
+        if (run) |r| r.stopping else false,
+    );
     return if (session.kind == .local) drawComposer(self, session, c, locale, scroll_remaining, run, sources) else null;
 }
 
-fn drawTranscript(session: *Session, c: *ui.Context, locale: Locale, stopping: bool, compact: bool, intent: *?Conversation.Intent) f32 {
+fn drawTranscript(
+    self: *Conversation,
+    session: *Session,
+    c: *ui.Context,
+    locale: Locale,
+    stopping: bool,
+) f32 {
     const th = c.theme;
     const m = th.controls;
     if (session.kind != .local) {
@@ -68,10 +80,23 @@ fn drawTranscript(session: *Session, c: *ui.Context, locale: Locale, stopping: b
             if (activity.includes(entry.*)) {
                 var end = index + 1;
                 while (end < entries.len and end != session.transcript.start_index and activity.includes(entries[end])) : (end += 1) {}
-                activity.draw(c, locale, message.id(), entries[index..end], compact);
+                activity.draw(c, locale, message.id(), entries[index..end], self.compact_transcript);
                 index = end;
             } else {
-                if (renderEntry(c, locale, session.transcript.generation, stopping, entry)) |reply| intent.* = .{ .reply = reply };
+                const options: markdown_view.Typography = .{
+                    .locale = locale,
+                    .actions = .{
+                        .resources = self.markdown_resources,
+                        .viewport = body.id(),
+                        // The same slot can also host a thought disclosure after replay.
+                        .jump = c.useState(
+                            @import("../editor/markdown_actions.zig").Jump,
+                            message.id() ^ 0xf327_8672_fa14_eba3,
+                        ),
+                    },
+                };
+                if (renderEntry(c, options, session.transcript.generation, stopping, entry)) |reply|
+                    self.intent = .{ .reply = reply };
                 if (session.kind == .local and (entry.* == .user or entry.* == .assistant)) {
                     const saved = std.mem.indexOfScalar(usize, session.saved.items, index) != null;
                     const label = tr(locale, "Save message", "收藏消息");
@@ -226,14 +251,21 @@ fn outcomeMessage(outcome: agent.Outcome) @import("autocode_i18n").Message {
     };
 }
 
-fn renderEntry(c: *ui.Context, locale: Locale, turn: u64, stopping: bool, entry: *const agent.Entry) ?events.Reply {
+fn renderEntry(
+    c: *ui.Context,
+    options: markdown_view.Typography,
+    turn: u64,
+    stopping: bool,
+    entry: *const agent.Entry,
+) ?events.Reply {
+    const locale = options.locale;
     const th = c.theme;
     const m = th.controls;
     switch (entry.*) {
         .user, .assistant => |*doc| {
             const author = if (entry.* == .user) labels(locale).author else locale.text(.agent_author);
             ui.text(c, author, .{ .color = th.accent, .weight = .semibold });
-            markdown_view.renderBlocks(c, doc);
+            markdown_view.renderBlocks(c, doc, options);
         },
         .permission => |permission| {
             const card = ui.div(c).wFull().p(m.gap).gap(m.inset).rounded(th.radius)

@@ -242,8 +242,22 @@ fn userBox(m: Matrix, contours: []const path.Contour) [4]f32 {
     return .{ lo[0], lo[1], hi[0] - lo[0], hi[1] - lo[1] };
 }
 
-/// Maps the root's viewBox (or width/height) onto the output, centered, aspect preserved.
-fn viewport(attrs: []const xml.Attribute, w: u32, h: u32) Error!Matrix {
+/// Like render, but derive the raster size from the document and cap the longer side.
+pub fn renderFitted(gpa: Allocator, source: []const u8, current: Color) Error!Image {
+    if (source.len > max_source_bytes) return error.TooLarge;
+    var scratch = std.heap.ArenaAllocator.init(gpa);
+    defer scratch.deinit();
+    var tokens: xml.Tokenizer = .{ .src = source };
+    const root = try tokens.next(scratch.allocator()) orelse return error.InvalidSvg;
+    if (root != .open or !std.mem.eql(u8, root.open.name, "svg")) return error.InvalidSvg;
+    const box = try viewBox(root.open.attributes);
+    const scale = @min(1, @as(f32, max_side) / @max(box[2], box[3]));
+    const w: u32 = @intFromFloat(@max(1, @round(box[2] * scale)));
+    const h: u32 = @intFromFloat(@max(1, @round(box[3] * scale)));
+    return render(gpa, source, w, h, current);
+}
+
+fn viewBox(attrs: []const xml.Attribute) Error![4]f32 {
     var vx: f32 = 0;
     var vy: f32 = 0;
     var vw: f32 = (try optional(attrs, "width")) orelse 16;
@@ -256,6 +270,12 @@ fn viewport(attrs: []const xml.Attribute, w: u32, h: u32) Error!Matrix {
         vh = try s.number();
     }
     if (vw <= 0 or vh <= 0) return error.InvalidSvg;
+    return .{ vx, vy, vw, vh };
+}
+
+/// Maps the root's viewBox (or width/height) onto the output, centered, aspect preserved.
+fn viewport(attrs: []const xml.Attribute, w: u32, h: u32) Error!Matrix {
+    const vx, const vy, const vw, const vh = try viewBox(attrs);
     const fw: f32 = @floatFromInt(w);
     const fh: f32 = @floatFromInt(h);
     const k = @min(fw / vw, fh / vh);

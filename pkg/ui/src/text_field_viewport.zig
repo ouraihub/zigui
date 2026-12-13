@@ -280,16 +280,26 @@ pub const Bars = struct {
     fn longest(self: *Bars, m: visual.Metrics, lines: visual.Lines, revision: ?u64) f32 {
         // Font names and feature slices may be borrowed from a retired config, so do not retain them.
         const style = m.style;
-        if (revision != null and self.width_revision == revision and style.font.family == null and style.font.fallbacks.len == 0 and style.font.features.len == 0 and
-            self.width_style.size == style.size and self.width_style.weight == style.weight and self.width_style.mono == style.mono and self.width_style.tab_stop == style.tab_stop) return self.width;
+        const cacheable = style.font.family == null and style.font.fallbacks.len == 0 and
+            style.font.features.len == 0;
+        if (cacheable and revision != null and self.width_revision == revision and
+            self.width_style.size == style.size and self.width_style.weight == style.weight and
+            self.width_style.italic == style.italic and self.width_style.mono == style.mono and
+            self.width_style.tab_stop == style.tab_stop) return self.width;
         var width: f32 = 0;
         for (0..lines.rows.len) |row| {
             const r = lines.range(row);
             width = @max(width, m.width(lines.text[r.start..r.end], false));
         }
         self.width = width;
-        self.width_revision = if (style.font.family == null and style.font.fallbacks.len == 0 and style.font.features.len == 0) revision else null;
-        self.width_style = .{ .size = style.size, .weight = style.weight, .mono = style.mono, .tab_stop = style.tab_stop };
+        self.width_revision = if (cacheable) revision else null;
+        self.width_style = .{
+            .size = style.size,
+            .weight = style.weight,
+            .italic = style.italic,
+            .mono = style.mono,
+            .tab_stop = style.tab_stop,
+        };
         return width;
     }
 

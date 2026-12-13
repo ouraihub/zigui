@@ -125,6 +125,8 @@ pub fn deinit(app: *Workbench) void {
 }
 
 fn stop(app: *Workbench) void {
+    app.markdown_host.images.reset();
+    app.markdown_host.target = null;
     if (app.shell.conversation) |chat| {
         app.agent.cancelProject(chat);
         chat.projectChanged();

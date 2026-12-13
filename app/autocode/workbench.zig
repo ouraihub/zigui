@@ -97,6 +97,7 @@ pub const Workbench = struct {
     git_history_request: @import("host/git/git_history_host.zig").State = .{},
     image: ?ui.Pixmap = null,
     markdown_doc: ?markdown.Document = null,
+    markdown_host: @import("host/editor/markdown_host.zig").State = .{},
     highlights: ?[]settings.HighlightSpan = null,
     draft_syntax: @import("host/editor/draft_syntax.zig").State = .{},
     language: lsp.Controller = .{},
@@ -127,6 +128,7 @@ pub const Workbench = struct {
         locations.close(self);
         self.embedded_tasks.deinit(self);
         self.git_history_request.avatars.deinit(self.allocator);
+        self.markdown_host.images.deinit(self.allocator);
         trust.deinit(self);
         editor.release(self);
         self.editor.deinit(self.allocator);
@@ -141,6 +143,7 @@ pub const Workbench = struct {
         if (self.updates) |*checker| checker.cancel();
         trust.closing(self);
         self.git_history_request.avatars.stop();
+        self.markdown_host.images.stop();
         self.agent.deinit();
         agent_chat_host.syncAwake(self);
         self.agent.closeCatalog();
@@ -175,6 +178,7 @@ pub const Workbench = struct {
     pub fn beforeFrame(ptr: *anyopaque) void {
         const self: *Workbench = @ptrCast(@alignCast(ptr));
         trust.refresh(self);
+        defer self.markdown_host.beforeFrame(self);
         self.git_history_request.avatars.beforeFrame(self);
         editor.beforeFrame(self);
         self.draft_syntax.update(self);
@@ -266,6 +270,7 @@ pub const Workbench = struct {
             return;
         }
         if (prompting) return;
+        self.markdown_host.afterFrame(self);
         @import("host/editor/workspace_code_actions.zig").apply(self);
         editor.afterFrame(self);
         self.debugger.afterFrame(self);
@@ -340,6 +345,7 @@ pub const Workbench = struct {
 
     /// Moves the new snapshot into the live slot and rebinds every borrowed consumer.
     pub fn replaceConfig(self: *Workbench, next: settings.Config) void {
+        self.markdown_host.images.reset();
         self.language.reset(&self.shell.workspace.lsp, self.allocator);
         self.shell.outline.unpin();
         const picker = &self.shell.theme_picker;

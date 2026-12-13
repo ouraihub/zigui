@@ -131,6 +131,115 @@ test "a recording renders read-only while a new conversation remains editable" {
     try t.expect(!tester.has("Review"));
 }
 
+test "Agent Chat renders streamed Chinese strong text without leaking marks or clipping" {
+    const t = std.testing;
+    const View = struct {
+        fn draw(chat: *Conversation, c: *ui.Context) void {
+            _ = chat.view(c, .zh_cn, .{});
+        }
+    };
+    var chat = Conversation.init(t.allocator);
+    defer chat.deinit();
+    const run = try chat.begin(0, "你擅长什么", false);
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 392, .h = 720 } });
+    defer tester.deinit();
+    const view = ui.View.init(&chat, View.draw);
+    try chat.apply(run, .{ .text_delta = "我最擅长**把报错、模糊需求" });
+    tester.frame(view);
+    try tester.expectText("我最擅长**把报错、模糊需求");
+    const detail = "指出具体的逻辑漏洞、竞态、边界条件和性能瓶颈，说明什么时候会出问题。";
+    try chat.apply(run, .{ .text_delta = "变成可验证的改动**。\n- **审查代码**：" ++ detail ++
+        "\n- **解释 `**` 和 [链接](local)**\n\n```\n**保留**\n```\n\n" ++
+        "| 项目 | 状态 |\n| --- | --- |\n| **测试** | [**通过**](local) |" });
+    chat.finish(run, .completed, false);
+    tester.frame(view);
+    try tester.expectText("我最擅长把报错、模糊需求变成可验证的改动。");
+    const bullet = try tester.find("• 审查代码：" ++ detail);
+    try tester.expectText("• 解释 ** 和 链接");
+    try tester.expectText("**保留**");
+    try t.expectEqual(.bold, (try tester.node("测试")).content.text.style.weight);
+    try tester.expectText("通过");
+    var bold_link = false;
+    var label = false;
+    var tail = false;
+    for (tester.ctx.nodes.items) |node| if (node.content == .canvas) {
+        for (node.content.canvas.shapes.items) |shape| if (shape == .text) {
+            const text = shape.text;
+            if (std.mem.eql(u8, text.str, "通过")) {
+                try t.expectEqual(.bold, text.style.weight);
+                try t.expectEqual(tester.ctx.theme.accent, text.color);
+                bold_link = true;
+            }
+            if (std.mem.eql(u8, text.str, "审查代码")) {
+                try t.expectEqual(.bold, text.style.weight);
+                try t.expect(text.at.x > 0);
+                label = true;
+            }
+            if (std.mem.endsWith(u8, text.str, "问题。")) {
+                try t.expect(text.style.weight != .bold);
+                try t.expect(text.at.y > 0 and text.at.y < bullet.h);
+                const end = text.at.x + tester.ctx.text.width(text.str, text.style);
+                try t.expect(end <= node.rect.w + 0.01);
+                tail = true;
+            }
+        };
+    };
+    try t.expect(label and tail and bold_link);
+}
+
+test "Agent Chat Markdown resolves a streamed note only inside its own message" {
+    const t = std.testing;
+    const View = struct {
+        fn draw(chat: *Conversation, c: *ui.Context) void {
+            _ = chat.view(c, .zh_cn, .{});
+        }
+    };
+    var chat = Conversation.init(t.allocator);
+    defer chat.deinit();
+    const run = try chat.begin(0, "user[^n]", false);
+    try chat.apply(run, .{ .text_delta = "answer[^n]\n\n[^n]:" });
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 520, .h = 420 } });
+    defer tester.deinit();
+    const page = ui.View.init(&chat, View.draw);
+    tester.frame(page);
+    try tester.expectText("answer[^n]");
+    try chat.apply(run, .{ .text_delta = " **来源**" });
+    tester.frame(page);
+    try tester.expectText("user[^n]");
+    try tester.expectText("answer[1]");
+    try tester.expectText("脚注 1，引用 1");
+    try tester.expectText("返回脚注 1 的引用 1");
+    try tester.expectText("来源");
+    try t.expectEqual(@as(u32, 0), tester.ctx.duplicates);
+}
+
+test "Agent Chat Markdown jumps inside a reply without resuming follow-end" {
+    const t = std.testing;
+    const View = struct {
+        fn draw(chat: *Conversation, c: *ui.Context) void {
+            _ = chat.view(c, .en, .{});
+        }
+    };
+    var chat = Conversation.init(t.allocator);
+    defer chat.deinit();
+    const run = try chat.begin(0, "# Same heading", false);
+    try chat.apply(run, .{ .text_delta = "## Same heading\n\n" });
+    for (0..35) |_| try chat.apply(run, .{ .text_delta = "line\n\n" });
+    try chat.apply(run, .{ .text_delta = "[Return to heading](#same-heading)" });
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 520, .h = 400 } });
+    defer tester.deinit();
+    const view = ui.View.init(&chat, View.draw);
+    tester.frame(view);
+    const viewport = (try tester.node("Chat")).id;
+    const tail = tester.ctx.scrollOffset(viewport).y;
+    try tester.click("Return to heading");
+    const revealed = tester.ctx.scrollOffset(viewport).y;
+    try t.expect(revealed > 0 and revealed < tail);
+    try chat.apply(run, .{ .text_delta = "\n\nnewest" });
+    tester.frame(view);
+    try t.expectApproxEqAbs(revealed, tester.ctx.scrollOffset(viewport).y, 0.01);
+}
+
 test "live Markdown follows the tail without stealing a user's scroll position" {
     const t = std.testing;
     const View = struct {
