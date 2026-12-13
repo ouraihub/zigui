@@ -65,10 +65,8 @@ pub fn radial(
     op_id: u32,
 ) Error!Mesh {
     if (!std.math.isFinite(radius)) return error.InvalidPattern;
-    return repeat(gpa, mesh, count, .{ .radial = .{ .radius = radius, .axis = axis } }, union_all,
-        op_id);
+    return repeat(gpa, mesh, count, .{ .radial = .{ .radius = radius, .axis = axis } }, union_all, op_id);
 }
-
 fn repeat(
     gpa: Allocator,
     mesh: *const Mesh,

@@ -432,7 +432,9 @@ test "settings use both entries and keep the workbench and focus intact" {
     try t.expectEqualStrings("keep draft", composer.semantic.textbox.value.?);
 
     try tester.click("管理");
-    try tester.click("设置…");
+    try expectFocus(&tester, "设置");
+    try tester.click("设置");
+    try t.expect(shell.preferences.open and !shell.settings_menu.open);
     try t.expectEqual(panel, try tester.find("设置"));
     const terminal_was_open = shell.terminalOpen();
     const behind = try tester.find("终端");

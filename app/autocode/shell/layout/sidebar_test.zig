@@ -44,6 +44,7 @@ test "rail switches views without navigating; choosing a file or conversation na
     defer shell.deinit(gpa);
     shell.showConversationWorkspace(&chat, &terminal);
     shell.workspace.status = .ready;
+    shell.workspace.tree_root_name = "Example project";
     shell.workspace.setEntries(&entries);
     var tester = try ui.Tester.init(gpa, .{ .size = .{ .w = 1040, .h = 680 }, .scale = 1.5 });
     defer tester.deinit();
@@ -72,7 +73,8 @@ test "rail switches views without navigating; choosing a file or conversation na
     const terminal_bounds = try tester.find("Terminal panel");
 
     try tester.click("Explorer");
-    try expectFocus(&tester, "Files");
+    try t.expect(tester.ctx.focusWithin((try tester.node("Files")).id));
+    try expectFocus(&tester, "Example project");
     try expectSelected(&tester, "Explorer", true);
     try expectSelected(&tester, "New conversation 1", true);
     try t.expect(!tester.has("Workspace"));

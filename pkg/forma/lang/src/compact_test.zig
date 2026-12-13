@@ -120,9 +120,7 @@ test "Compact rollback, undo, limits and failures use the real scene and physica
 
     var diag: Diagnostic = .empty;
     defer diag.deinit(gpa);
-    try testing.expectError(error.UnknownPart, lang.evalDialect(gpa, &scene,
-        "new temp box 1 1 1\nadd work-piece temp\r\n  # still a physical line\r\nmov temp 1 2 3",
-        &diag, .compact, null));
+    try testing.expectError(error.UnknownPart, lang.evalDialect(gpa, &scene, "new temp box 1 1 1\nadd work-piece temp\r\n  # still a physical line\r\nmov temp 1 2 3", &diag, .compact, null));
     try testing.expectEqualStrings("line 4: unknown part 'temp' (existing parts: work-piece)", diag.message);
     try expectSolid(&scene, "work-piece", 1);
     try testing.expect(scene.getPart("temp") == null);

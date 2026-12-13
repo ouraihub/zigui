@@ -67,8 +67,7 @@ fn deform(mesh: *const Mesh, args: *const Args, ctx: Ctx, op_id: u32) value.Erro
         if (corners.len != 8) return ctx.fail(error.InvalidValue, "lattice requires exactly eight corner points", .{});
         return transforms.deformLattice(ctx.gpa, mesh, corners[0..8].*, op_id) catch |err| return failure(ctx, err);
     }
-    const simple: transforms.SimpleMode = if (eq(mode, "bend")) .bend else if (eq(mode, "twist")) .twist else if (eq(mode, "taper")) .taper else
-        return ctx.fail(error.InvalidValue, "unknown deform mode '{s}' (expected bend, twist, taper, curve, or lattice)", .{mode});
+    const simple: transforms.SimpleMode = if (eq(mode, "bend")) .bend else if (eq(mode, "twist")) .twist else if (eq(mode, "taper")) .taper else return ctx.fail(error.InvalidValue, "unknown deform mode '{s}' (expected bend, twist, taper, curve, or lattice)", .{mode});
     const along = try axis(ctx, args.kwarg("axis") orelse second);
     const third = args.posAt(2);
     const angle_arg = args.kwarg("angle") orelse (if (simple != .taper) third else null);

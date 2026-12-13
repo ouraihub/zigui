@@ -296,12 +296,11 @@ fn parseAtom(self: *Evaluator) Error!Value {
 }
 
 const selector_words = [_][]const u8{
-    "vertical", "horizontal", "top_rim", "bottom_rim", "outer_rim", "rim",    "sharp", "boundary",
-    "all",      "top",        "bottom",  "front",      "back",      "left",   "right", "sides",
-    "side",     "x",          "y",       "z",          "min",       "center", "mid",   "max",
-    "vert", "horiz", "top_edges", "bot_rim", "rims", "top_and_bottom",
+    "vertical", "horizontal", "top_rim",   "bottom_rim", "outer_rim", "rim",            "sharp", "boundary",
+    "all",      "top",        "bottom",    "front",      "back",      "left",           "right", "sides",
+    "side",     "x",          "y",         "z",          "min",       "center",         "mid",   "max",
+    "vert",     "horiz",      "top_edges", "bot_rim",    "rims",      "top_and_bottom",
 };
-
 fn resolve(self: *Evaluator, id: []const u8, ln: usize) Error!Value {
     const eq = std.mem.eql;
     if (eq(u8, id, "true") or eq(u8, id, "True")) return .{ .boolean = true };

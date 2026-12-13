@@ -23,7 +23,8 @@ const pipe_forms = [_][]const u8{
     "shell",  "extrude",        "inset",          "subsurf",  "subdiv", "move",      "translate",
     "rot",    "rotate",         "scale",          "align_z0", "align",  "on",        "place_on",
     "mirror", "pattern_linear", "pattern_radial", "array",    "radial", "mat",       "material",
-    "color", "decimate", "lod", "smooth", "flat", "solidify", "deform", "unwrap", "uv", "remesh", "bisect",
+    "color",  "decimate",       "lod",            "smooth",   "flat",   "solidify",  "deform",
+    "unwrap", "uv",             "remesh",         "bisect",
 };
 
 fn member(list: []const []const u8, name: []const u8) bool {
@@ -341,7 +342,7 @@ fn query(ev: *Evaluator, name: []const u8, args: *const Args, ctx: Ctx) Error!?V
             const pb = r.closest_b.?;
             break :blk try std.fmt.allocPrint(gpa, "clearance(a, b): CLEAR min_dist={f} closest_a=[{f},{f},{f}] closest_b=[{f},{f},{f}]", .{
                 fixed(r.distance, 4), fixed(pa.x, 3), fixed(pa.y, 3), fixed(pa.z, 3),
-                fixed(pb.x, 3),      fixed(pb.y, 3), fixed(pb.z, 3),
+                fixed(pb.x, 3),       fixed(pb.y, 3), fixed(pb.z, 3),
             });
         } else try std.fmt.allocPrint(gpa, "clearance(a, b): CLEAR min_dist={f}", .{fixed(r.distance, 4)});
         defer gpa.free(msg);

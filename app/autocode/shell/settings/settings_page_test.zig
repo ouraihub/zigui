@@ -67,7 +67,7 @@ test "settings navigate between coding partners and model services and do not re
     tester.key(.enter, .{});
     try tester.click("New provider");
     try tester.expectText("Provider name");
-    try tester.expectText("New provider endpoint");
+    try t.expectEqualStrings("", (try tester.node("API URL")).semantic.textbox.value.?);
     tester.key(.escape, .{});
     try t.expect(!page.services.?.form_open);
     try tester.click("Provider menu: 七牛云");

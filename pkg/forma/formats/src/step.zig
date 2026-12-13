@@ -141,8 +141,8 @@ fn validate(gpa: Allocator, mesh: *const Mesh, normals: []Vec3) common.Error!voi
         try tris.appendSlice(gpa, try common.faceTriangles(&triangulator, gpa, mesh, fi));
     }
     try shell.validate(gpa, verts, tris.items, error.UnsupportedStepInput, true);
-    const overlaps = common.forma_mesh.intersections.intersects(gpa, verts, tris.items, null) catch
-        |err| return switch (err) {
+    const overlaps = common.forma_mesh.intersections.intersects(gpa, verts, tris.items, null) catch |err|
+        return switch (err) {
             error.OutOfMemory => error.OutOfMemory,
             error.InvalidGeometry => error.UnsupportedStepInput,
         };

@@ -10,8 +10,10 @@ pub fn write(gpa: Allocator, scene: *const Scene, observation: *const Scene.Obse
     defer text.deinit();
     try observation.writeText(&text.writer);
     try Json.value(.{
-        .ok = observation.ok, .elapsed_ms = observation.elapsed_ms,
-        .text = text.written(), .parts = Parts{ .gpa = gpa, .scene = scene },
+        .ok = observation.ok,
+        .elapsed_ms = observation.elapsed_ms,
+        .text = text.written(),
+        .parts = Parts{ .gpa = gpa, .scene = scene },
     }, .{}, out);
 }
 

@@ -70,9 +70,9 @@ pub fn createModule(
         .flags = &.{"-std=c11"},
     });
     for ([_][]const u8{
-        "tree-sitter-cpp/src", "tree-sitter-c-sharp/src", "tree-sitter-python/src",
-        "tree-sitter-typescript/typescript/src", "tree-sitter-typescript/tsx/src",
-        "tree-sitter-css/src", "tree-sitter-svelte/src", "tree-sitter-astro/src",
+        "tree-sitter-cpp/src",                   "tree-sitter-c-sharp/src",        "tree-sitter-python/src",
+        "tree-sitter-typescript/typescript/src", "tree-sitter-typescript/tsx/src", "tree-sitter-css/src",
+        "tree-sitter-svelte/src",                "tree-sitter-astro/src",
     }) |root| native.root_module.addCSourceFiles(.{
         .root = b.path(b.fmt("third_party/{s}", .{root})),
         .files = &.{ "parser.c", "scanner.c" },

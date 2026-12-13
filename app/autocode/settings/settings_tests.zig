@@ -3,7 +3,8 @@ const std = @import("std");
 const settings = @import("root.zig");
 const t = std.testing;
 const gpa = t.allocator;
-const defaults = @import("autocode_settings_contract").default_keymap.len;
+const default_keymap = @import("autocode_settings_contract").default_keymap;
+const defaults = default_keymap.len;
 
 const initial_settings =
     \\// autocode settings
@@ -123,13 +124,32 @@ test "static theme and unavailable name fallback" {
     try t.expectEqual(@as(f32, 0xdc) / 255, missing.projectUi(.dark).theme.background.r);
 }
 
+// The layers replace global Ctrl+B and then unbind it. The original default stays removed.
+fn layeredBindings(cfg: *const settings.Config) ![]const settings.Binding {
+    const merged = cfg.keymap();
+    var kept: usize = 0;
+    for (default_keymap) |binding| {
+        if (binding.context.len == 0 and std.mem.eql(u8, binding.keystrokes, "ctrl-b")) continue;
+        try t.expect(kept < merged.len);
+        try t.expect(merged[kept].source == .default);
+        try t.expectEqualStrings(binding.keystrokes, merged[kept].keystrokes);
+        try t.expectEqualStrings(binding.action.name, merged[kept].action.name);
+        kept += 1;
+    }
+    const user = merged[kept..];
+    try t.expectEqual(@as(usize, 4), user.len);
+    for (user) |binding| try t.expect(binding.source == .user);
+    return user;
+}
+
 test "context-local removal, rebind, action input and latest definition order" {
     var cfg = try settings.Config.fromLayers(gpa, layers);
     defer cfg.deinit();
-    const bindings = cfg.keymap()[defaults..];
-    try t.expectEqual(@as(usize, 4), bindings.len);
+    const bindings = try layeredBindings(&cfg);
     try t.expectEqualStrings("", bindings[0].context);
     try t.expectEqualStrings("global::A", bindings[0].action.name);
+    try t.expectEqualStrings("Workspace", bindings[1].context);
+    try t.expectEqualStrings("ctrl-b", bindings[1].keystrokes);
     try t.expectEqualStrings("workspace::B", bindings[1].action.name);
     try t.expectEqualStrings("Workspace", bindings[2].context);
     try t.expectEqualStrings("ctrl-a", bindings[2].keystrokes);
@@ -284,7 +304,7 @@ test "invalid LSP settings do not publish a config snapshot" {
 fn construct(allocator: std.mem.Allocator) !void {
     var cfg = try settings.Config.fromLayers(allocator, layers);
     defer cfg.deinit();
-    try t.expectEqual(defaults + 4, cfg.keymap().len);
+    _ = try layeredBindings(&cfg);
 }
 
 test "partial config construction releases memory on allocation failure" {

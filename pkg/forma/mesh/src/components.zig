@@ -135,8 +135,8 @@ fn checkContact(
             try groups.append(gpa, group);
         }
     }
-    const touching = intersections.intersects(gpa, verts, triangles.items, groups.items) catch
-        |err| switch (err) {
+    const touching = intersections.intersects(gpa, verts, triangles.items, groups.items) catch |err|
+        switch (err) {
             error.InvalidGeometry => return .overlap,
             error.OutOfMemory => return error.OutOfMemory,
         };

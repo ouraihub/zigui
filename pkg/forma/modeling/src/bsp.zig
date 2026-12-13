@@ -122,8 +122,7 @@ pub const Node = struct {
             has_back = has_back or t < -self.eps;
         }
         if (!has_front or !has_back) {
-            const target = if (has_front) front else if (has_back) back else
-                if (self.plane.n.dot(p.normal) >= 0) coplanar_front else coplanar_back;
+            const target = if (has_front) front else if (has_back) back else if (self.plane.n.dot(p.normal) >= 0) coplanar_front else coplanar_back;
             try target.append(self.gpa, p);
             owned.verts = .empty;
             return;
@@ -186,7 +185,6 @@ pub const Node = struct {
         return front;
     }
 
-
     fn invert(self: *Node) void {
         if (self.has_plane) self.plane.invert();
         for (self.polygons.items) |*p| p.invert();
@@ -233,7 +231,6 @@ fn destroyPolygons(gpa: Allocator, list: *std.ArrayList(Polygon)) void {
     list.clearRetainingCapacity();
     list.deinit(gpa);
 }
-
 
 pub fn makePolygon(gpa: Allocator, points: []const Vec3, meta: Meta) Error!Polygon {
     var p: Polygon = .{ .meta = meta };

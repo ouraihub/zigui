@@ -202,8 +202,7 @@ fn checkStrict(
         return error.InvariantViolation;
     }
     if (inv.components > 1 and try forma_mesh.components.shellOverlap(gpa, mesh) == .overlap) {
-        try diag.set(gpa, pre ++ "overlapping shells; use a union or separate the parts" ++ post,
-            .{name});
+        try diag.set(gpa, pre ++ "overlapping shells; use a union or separate the parts" ++ post, .{name});
         return error.InvariantViolation;
     }
 }

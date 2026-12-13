@@ -273,7 +273,11 @@ test "GLB nodes keep mesh, material, UV accessor and BIN offsets separate" {
     try std.testing.expectEqual(nodes[0].object.get("mesh").?.integer, nodes[2].object.get("mesh").?.integer);
     const t = nodes[2].object.get("translation").?.array.items;
     for (t, [_]f64{ 2, 4, -3 }) |item, expected| {
-        const actual = switch (item) { .float => item.float, .integer => @as(f64, @floatFromInt(item.integer)), else => return error.InvalidTopology };
+        const actual = switch (item) {
+            .float => item.float,
+            .integer => @as(f64, @floatFromInt(item.integer)),
+            else => return error.InvalidTopology,
+        };
         try std.testing.expectEqual(expected, actual);
     }
     const attrs = meshes[0].object.get("primitives").?.array.items[0].object.get("attributes").?.object;

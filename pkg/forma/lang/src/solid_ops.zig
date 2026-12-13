@@ -12,10 +12,10 @@ const Vec3 = geom.Vec3;
 
 const Op = enum { add, cut, intersect, bevel, shell, linear, radial, mirror };
 const names = std.StaticStringMap(Op).initComptime(.{
-    .{ "add", .add },             .{ "union", .add },
-    .{ "cut", .cut },             .{ "sub", .cut },
-    .{ "diff", .cut },            .{ "intersect", .intersect },
-    .{ "bevel", .bevel },         .{ "shell", .shell },
+    .{ "add", .add },               .{ "union", .add },
+    .{ "cut", .cut },               .{ "sub", .cut },
+    .{ "diff", .cut },              .{ "intersect", .intersect },
+    .{ "bevel", .bevel },           .{ "shell", .shell },
     .{ "pattern_linear", .linear }, .{ "array", .linear },
     .{ "pattern_radial", .radial }, .{ "radial", .radial },
     .{ "mirror", .mirror },
@@ -105,13 +105,15 @@ fn bevel(mesh: *const Mesh, args: *const Args, ctx: Ctx, op_id: u32) Error!Mesh 
 }
 
 const bevel_selectors = std.StaticStringMap(modeling.bevel.Selector).initComptime(.{
-    .{ "all", .all }, .{ "*", .all },
-    .{ "vertical", .vertical }, .{ "vert", .vertical },
+    .{ "all", .all },               .{ "*", .all },
+    .{ "vertical", .vertical },     .{ "vert", .vertical },
     .{ "horizontal", .horizontal }, .{ "horiz", .horizontal },
-    .{ "top_rim", .top_rim }, .{ "top", .top_rim }, .{ "top_edges", .top_rim },
-    .{ "bottom_rim", .bottom_rim }, .{ "bottom", .bottom_rim }, .{ "bot_rim", .bottom_rim },
-    .{ "outer_rim", .outer_rim }, .{ "rim", .outer_rim }, .{ "rims", .outer_rim }, .{ "top_and_bottom", .outer_rim },
-    .{ "sharp", .sharp }, .{ "boundary", .boundary },
+    .{ "top_rim", .top_rim },       .{ "top", .top_rim },
+    .{ "top_edges", .top_rim },     .{ "bottom_rim", .bottom_rim },
+    .{ "bottom", .bottom_rim },     .{ "bot_rim", .bottom_rim },
+    .{ "outer_rim", .outer_rim },   .{ "rim", .outer_rim },
+    .{ "rims", .outer_rim },        .{ "top_and_bottom", .outer_rim },
+    .{ "sharp", .sharp },           .{ "boundary", .boundary },
 });
 
 const BevelSelection = struct { kind: modeling.bevel.Selector, angle: f64 = 35 };
@@ -153,13 +155,12 @@ fn pattern(mesh: *const Mesh, args: *const Args, ctx: Ctx, radial: bool, op_id: 
     const radius_arg = args.anyKw(&.{ "r", "radius" }) orelse if (second_is_flag) null else second;
     const radius = if (radius_arg) |r| try ctx.num(r) else 0;
     const axis_text = if (args.kwarg("axis")) |a| try ctx.str(a) else "z";
-    const axis: modeling.placement.Axis = if (axis_text.len == 0) .z else
-        switch (std.ascii.toLower(axis_text[0])) {
-            'x' => .x,
-            'y' => .y,
-            'z' => .z,
-            else => return ctx.fail(error.InvalidValue, "expected radial axis x, y, or z", .{}),
-        };
+    const axis: modeling.placement.Axis = if (axis_text.len == 0) .z else switch (std.ascii.toLower(axis_text[0])) {
+        'x' => .x,
+        'y' => .y,
+        'z' => .z,
+        else => return ctx.fail(error.InvalidValue, "expected radial axis x, y, or z", .{}),
+    };
     const fuse = try unionFlag(args, ctx, if (second_is_flag) second else args.posAt(2));
     return modeling.pattern.radial(ctx.gpa, mesh, count, radius, axis, fuse, op_id) catch |err|
         return operationFailure(ctx, err);

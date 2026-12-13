@@ -70,9 +70,18 @@ const Options = struct {
         while (i < args.len) {
             const key = args[i];
             i += 1;
-            if (eq(u8, key, "--json")) { opts.json = true; continue; }
-            if (eq(u8, key, "--scene")) { opts.scene = true; continue; }
-            if (eq(u8, key, "--strict") or eq(u8, key, "--no-strict")) { opts.strict = eq(u8, key, "--strict"); continue; }
+            if (eq(u8, key, "--json")) {
+                opts.json = true;
+                continue;
+            }
+            if (eq(u8, key, "--scene")) {
+                opts.scene = true;
+                continue;
+            }
+            if (eq(u8, key, "--strict") or eq(u8, key, "--no-strict")) {
+                opts.strict = eq(u8, key, "--strict");
+                continue;
+            }
             if (!std.mem.startsWith(u8, key, "-") or eq(u8, key, "-")) {
                 if (opts.source != null) return error.DuplicateInput;
                 opts.source = key;
@@ -81,7 +90,10 @@ const Options = struct {
             if (i == args.len or args[i].len == 0) return error.MissingOptionValue;
             const val = args[i];
             i += 1;
-            if (eq(u8, key, "--dialect") or eq(u8, key, "-d")) { opts.dialect = lang.Dialect.parse(val) orelse return error.InvalidDialect; continue; }
+            if (eq(u8, key, "--dialect") or eq(u8, key, "-d")) {
+                opts.dialect = lang.Dialect.parse(val) orelse return error.InvalidDialect;
+                continue;
+            }
             if (std.mem.eql(u8, key, "--size")) {
                 if (opts.size != null) return error.DuplicateOption;
                 opts.size = std.fmt.parseInt(usize, val, 10) catch return error.InvalidSize;
@@ -91,7 +103,11 @@ const Options = struct {
             const slot = if (std.mem.eql(u8, key, "--part"))
                 &opts.part
             else if (eq(u8, key, "--out") or eq(u8, key, "-o"))
-                switch (mode) { .eval => &opts.out, .render => &opts.preview, .draw => &opts.drawing }
+                switch (mode) {
+                    .eval => &opts.out,
+                    .render => &opts.preview,
+                    .draw => &opts.drawing,
+                }
             else if (std.mem.eql(u8, key, "--render"))
                 &opts.preview
             else if (std.mem.eql(u8, key, "--draw"))
@@ -170,7 +186,10 @@ fn showSpec(io: std.Io, args: []const [:0]const u8) !void {
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const key = args[i];
-        if (std.mem.eql(u8, key, "--gbnf")) { gbnf = true; continue; }
+        if (std.mem.eql(u8, key, "--gbnf")) {
+            gbnf = true;
+            continue;
+        }
         if (topic == null and !std.mem.startsWith(u8, key, "-")) {
             topic = key;
             continue;
@@ -311,4 +330,3 @@ fn previewOutput(path: []const u8, kind: Kind) !Output {
     if (try Kind.fromPath(path) != kind) return error.WrongPreviewExtension;
     return .{ .path = path, .kind = kind };
 }
-
