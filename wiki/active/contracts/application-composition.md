@@ -10,12 +10,15 @@ code_refs:
   - examples/ecosystem/src/ # optional UI/HTTP adapters and domain
   - examples/ecosystem/tests/main.zig
 contract_refs:
-  - docs/15-Zig应用生态统一概要设计.md
-verified_by: []
+  - docs/archive/ecosystem/15-Zig应用生态统一概要设计.md
+verified_by:
+  - 34f1a6cb1448b0ae97846a6bf74d3146a103be7c
 supersedes: []
 ---
 
 # Application composition contract
+
+**验证范围**：`34f1a6c` 的[组合测试](../../../examples/ecosystem/tests/main.zig)以 `zig build test --summary all` 在示例目录通过 4/4，覆盖双向更新、关闭监听器和容量失败恢复。主树回迁后的复验命中缓存，详见[交付记录](../../../docs/archive/ecosystem/17-Zig应用生态统一实施任务列表.md#2026-12-14--跨仓最终评审修复)。
 
 - The application composition root selects implementations and owns application lifecycle.
 - zigui and portico are optional dependencies; neither framework imports the other.

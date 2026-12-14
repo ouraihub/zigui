@@ -1,10 +1,12 @@
 # Autocode 日志系统改进实施说明
 
+> 已归档。下文为实施时的方案，当前日志格式和排障方式见[项目说明](../../../README.md#日志与调用链排查)。
+
 面向后续实施者（人或模型）。本文只描述要做什么、在哪做、怎么验收；现状结论均来自对
 `pkg/base/src/log.zig`、`pkg/base/src/log_sinks.zig`、`app/autocode/main.zig` 的实测，
 不含推测。
 
-冲突时的优先级：[工程规范 §8](../wiki/active/zigui/engineering.md#8-日志规范) → 本文 → 调用点既有习惯。
+冲突时的优先级：[工程规范 §8](../../../wiki/active/zigui/engineering.md#8-日志规范) → 本文 → 调用点既有习惯。
 本文不改变 §8 已定的字段白名单、事件命名与级别语义，只补齐实现与界面。
 
 ## 1. 改进前的基线

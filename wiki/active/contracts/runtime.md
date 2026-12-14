@@ -6,14 +6,19 @@ owner: ecosystem
 updated: 2026-12-14
 code_refs:
   - build.zig
+  - pkg/base/src/task.zig
+  - examples/ecosystem/tests/main.zig
 contract_refs:
-  - docs/14-Zig应用生态统一规划设计.md
-verified_by: []
+  - docs/archive/ecosystem/14-Zig应用生态统一规划设计.md
+verified_by:
+  - 5c20aeee9adcdd6ea7ab1c2503b9f5792bf47b8a
+  - 34f1a6cb1448b0ae97846a6bf74d3146a103be7c
 supersedes: []
 ---
 
 # Runtime contract
 
+**验证范围**：`5c20aee` 收录的[第 6 轮](../../../docs/archive/product/10-进度记录-基础阶段.md#2026-11-26第-6-轮)记录 `test-base` 的并发投递、协作取消和过期结果丢弃。`34f1a6c` 的[关闭用例](../../../examples/ecosystem/tests/main.zig)验证丢弃未处理意图、关闭实际监听器并拒绝重启；不承诺跨平台取消时限。
 - Projects pin Zig 0.17.1 and verify the full executable version before release.
 - Allocators and `std.Io` are explicit dependencies at composition boundaries.
 - Owned handles and buffers have paired initialization and deinitialization.

@@ -1,8 +1,10 @@
 # AutoCode
 
-[Wiki 索引](wiki/index.md) · [规划](wiki/active/zigui/plan.md) · [概要](wiki/active/zigui/architecture.md) · [P0 详细设计](wiki/active/zigui/p0.md) · [工程规范](wiki/active/zigui/engineering.md)
+本仓库包含 Zigui 原生 UI 与基础包，以及使用这些包的 AutoCode 桌面工作台。下文介绍 Windows 打包、调试和排障。
 
-**生态计划交接**：从[第 17 号实施清单](docs/17-Zig应用生态统一实施任务列表.md#接手先读)查看各项目进度、阻塞、验证证据和恢复顺序。开始工作前先读[协作指引](AGENTS.md)。
+- **了解系统**：[系统现状](docs/README.md) · [产品需求](docs/01-产品需求.md) · [概要设计](docs/02-概要设计.md) · [工程规范](docs/05-工程规范.md)
+- **开发与维护**：[Wiki 索引](wiki/index.md)汇总现行设计、工程规范和专题资料。编码助手另读[协作指引](AGENTS.md)。
+- **产品进度**：[实施任务列表](docs/tasks/04-实施任务列表.md)记录验收状态。
 
 ## Windows 打包与清理
 
@@ -18,7 +20,7 @@
 清理失败时脚本返回非零状态，已安装的发布文件仍可使用。可单独重试 `scripts\clean.bat light`。
 直接运行 `scripts\clean.bat` 默认使用 `full`。清理前请先结束使用本地缓存的其他构建。
 
-其他项目可沿用同一发布流程和清理规则，按各自的工具链、产物和缓存路径配置脚本。[Windows 打包与清理规范](docs/13-Windows打包与清理规范.md)
+各项目的正式入口、产物和保护范围见[打包契约](wiki/active/contracts/packaging.md)。给其他项目适配脚本时参考 [Windows 打包与清理规范](docs/topics/13-Windows打包与清理规范.md)。
 
 ## 语言与调试
 

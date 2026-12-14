@@ -58,7 +58,7 @@
 | Cargo | `Cargo.toml`、`Cargo.lock`、工具链配置和发布目标。使用仓库约定的 `cargo build --release --locked` 或等效命令 | 检查 `CARGO_TARGET_DIR` 和目标三元组。按实际位置清理项目独占的构建输出，保留共享目标目录和依赖缓存 |
 | Node.js / Bun | `package.json` 中已有构建脚本、锁文件、打包器入口与平台配置 | 清理已确认的工具缓存和中间目录，保留依赖及锁文件。仅当项目已有 EXE 打包工具时沿用其编译入口 |
 
-AutoCode 的实例使用 Zig 0.17.1、Windows x64 ReleaseSafe 和隐藏窗口冒烟。安装到 `dist/` 后核验三个 EXE，默认清理 `.zig-cache/`，`full` 额外清理 `zig-out/` 内已知的 EXE/PDB。参考 [打包脚本](../scripts/build-app.bat)和[清理脚本](../scripts/clean.bat)。
+AutoCode 的实例使用 Zig 0.17.1、Windows x64 ReleaseSafe 和隐藏窗口冒烟。安装到 `dist/` 后核验三个 EXE，默认清理 `.zig-cache/`，`full` 额外清理 `zig-out/` 内已知的 EXE/PDB。参考 [打包脚本](../../scripts/build-app.bat)和[清理脚本](../../scripts/clean.bat)。
 
 ## 6. 验收用例
 

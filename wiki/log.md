@@ -10,11 +10,11 @@ Recorded the independent framework builds and combined seat counter results in t
 
 ## [2026-10-10] verify | contracts.packaging
 
-同步 Portico `e636806..3ea45f1` 的产物、清理和工具链合同。隔离工作树的五个目标通过 `zig-publish check`、`zig-publish verify` 和三种清理预览。临时 Portico Wiki 以该范围运行 `zig-wiki impact --diff e636806..3ea45f1 --format json`，命中打包与工具链两页。完整结果见 [R02 验收记录](../docs/17-Zig应用生态统一实施任务列表.md)。
+同步 Portico `e636806..3ea45f1` 的产物、清理和工具链合同。隔离工作树的五个目标通过 `zig-publish check`、`zig-publish verify` 和三种清理预览。临时 Portico Wiki 以该范围运行 `zig-wiki impact --diff e636806..3ea45f1 --format json`，命中打包与工具链两页。完整结果见 [R02 验收记录](../docs/archive/ecosystem/17-Zig应用生态统一实施任务列表.md)。
 
 ## [2026-12-14] verify | contracts.autocode-markdown
 
-将 `b35f1fd..4c8bce4` 的 Markdown 解析、渲染和导航变更关联到产品任务 A04。`zig-wiki impact --diff b35f1fd..4c8bce4` 和五个相关 Zig 测试目标通过。详见 [R01 验收记录](../docs/17-Zig应用生态统一实施任务列表.md#2026-12-14--r01--autocode-markdown-试运行验收)。
+将 `b35f1fd..4c8bce4` 的 Markdown 解析、渲染和导航变更关联到产品任务 A04。`zig-wiki impact --diff b35f1fd..4c8bce4` 和五个相关 Zig 测试目标通过。详见 [R01 验收记录](../docs/archive/ecosystem/17-Zig应用生态统一实施任务列表.md#2026-12-14--r01--autocode-markdown-试运行验收)。
 
 ## [2026-12-14] review | architecture.keep-repositories
 
@@ -35,3 +35,11 @@ W04 已批准四组迁移。现行规划、概要、P0 详细设计和工程规�
 ## [2026-12-14] update | contracts.packaging
 
 发布计划改用绑定代码和安装文件摘要的[构建凭证](active/contracts/packaging.md#发布计划与构建凭证)。在临时仓库使用 `python tests/release_flow.py` 验证三工具交接，普通 `verify` 不代替计划验收。
+
+## [2026-12-14] update | wiki.index
+
+以 `34f1a6cb14` 为基线，区分[现行设计与契约](index.md)、产品验收和已结项的生态试运行记录。兼容矩阵及打包契约改指回迁后的 Portico 主工作树。全量巡检：`zig-wiki report --format json --output docs/wiki-health/2026-12-14/03.json`。
+
+## [2026-12-14] review | wiki.index
+
+基于 `34f1a6cb14` 核对 8 个活动页的历史验证范围与实现入口。[系统现状](../docs/README.md)与[归档](../docs/archive/ecosystem/17-Zig应用生态统一实施任务列表.md)分开维护。全量复核使用 `zig-wiki check --format json` 和 `zig-wiki report --format json`，结果见 `docs/archive/wiki-health/2026-12-14/04.json`。

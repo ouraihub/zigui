@@ -1,6 +1,6 @@
 # Zig 应用生态统一详细设计
 
-> 状态：已批准详细设计，尚未实施。本文定义第一版公共合同，不立即修改 zigui/portico 的运行时 API；CLI、文档迁移和自动归档均须按任务列表分阶段验收。
+> **已结项 · 详细设计基线。** 下文的命令、字段和路径是当时的设计示例。现行规则见[打包契约](../../../wiki/active/contracts/packaging.md)与[Wiki 维护协议](../../../wiki/schema/AGENTS.md)，工具参数以各工具当前版本为准。
 
 ## 1. `zig-publish.json`
 

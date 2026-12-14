@@ -1,13 +1,13 @@
 # Wiki 健康巡检
 
-每轮知识库变更结束时执行；持续维护期间每周至少保留一轮。由维护者从项目根手动运行，报告与评审记录放在 Wiki 外的 `docs/wiki-health/YYYY-MM-DD/`，同日按 `01`、`02` 递增。不要覆盖上轮或把报告当成现行合同。
+每轮知识库变更结束时执行；持续维护期间每周至少保留一轮。由维护者从项目根手动运行，报告与评审记录放在 Wiki 外的 `docs/archive/wiki-health/YYYY-MM-DD/`，同日按 `01`、`02` 递增。不要覆盖上轮或把报告当成现行合同。
 
 ## 采集
 
 先创建日期目录，在已配置 `zig-wiki` 的终端执行（示例为 PowerShell）：
 
 ```powershell
-$dir = 'docs/wiki-health/' + (Get-Date -Format yyyy-MM-dd)
+$dir = 'docs/archive/wiki-health/' + (Get-Date -Format yyyy-MM-dd)
 New-Item -ItemType Directory -Force $dir | Out-Null
 $round = '01'  # 同日已有报告时换下一个编号
 zig-wiki report --format json --output "$dir/$round.json"
@@ -31,7 +31,7 @@ jq -s '
   if length != 2 or .[0].diff != .[1].diff then error("need two reports with the same scope")
   else (.[0] | findings) as $a | (.[1] | findings) as $b
     | {files:map(.files), blocking:map(.blocking), added_or_changed:($b-$a), removed_or_changed:($a-$b)}
-  end' docs/wiki-health/2026-12-14/01.json docs/wiki-health/2026-12-14/02.json
+  end' docs/archive/wiki-health/2026-12-14/01.json docs/archive/wiki-health/2026-12-14/02.json
 ```
 
 1. 检查 `broken_links`、`invalid_metadata`、`stale_code_refs` 和 `orphans`。另查缺失交叉链接：从索引逐页核对依赖、决策和消费者，列出只有索引入链的活动页。它们是复核候选，不等于孤儿。片段锚点须另查。

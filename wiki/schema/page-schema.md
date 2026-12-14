@@ -13,7 +13,7 @@ code_refs:
   - build.zig
   - examples/ecosystem/src/ # optional composition adapters
 contract_refs:
-  - docs/14-Zig应用生态统一规划设计.md
+  - docs/archive/ecosystem/14-Zig应用生态统一规划设计.md
 supersedes: []
 verified_by: []
 ---

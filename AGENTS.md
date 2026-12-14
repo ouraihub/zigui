@@ -1,26 +1,14 @@
 # Zigui Agent Instructions
 
-## 第 17 号生态计划：先恢复进度
+## 开始工作
 
-1. 先读 [README](README.md) 与 [实施清单 · 接手先读](docs/17-Zig应用生态统一实施任务列表.md#接手先读)，再看清单末尾最新检查点。按该页的暂停或恢复指令行事，不从头重做。产品 `docs/04` 的相同编号属于另一份计划。
-2. 对照工作区地图检查各项目现有改动和未跟踪文件。读 [工程规范](wiki/active/zigui/engineering.md)、[Wiki 索引](wiki/index.md) 和目标项目自己的规则。设计文档只描述目标，不能证明已经实现。
-3. 任务开始、产出可交接改动、验证返回或出现阻塞时，当场更新清单对应行和汇总。切换项目或暂停前追加日期、任务 ID、文件、命令与结果、未验收项和下一步。不要只更新聊天 Todo，也不要把缓存命中写成新执行的测试。
-4. 只在第 17 号清单维护实时进度；其他入口只指向它。交接不授权发布、提交、打标签或推送。
+1. 从 [Wiki 索引](wiki/index.md) 找到目标模块的现行设计、契约和决策。遵守[工程规范](wiki/active/zigui/engineering.md)。运行、打包和排障见 [README](README.md)。
+2. 以本次需求确定范围，先核对目标工作树的改动和未跟踪文件。只在任务涉及其他仓库时读取该仓库的规则，不要求同级仓库存在。
+3. 产品任务按 [04 产品清单](docs/tasks/04-实施任务列表.md) 的 ID 和验收条件执行，在任务下记录本轮证据。其他工作使用其自己的任务记录，不恢复已结项计划。
 
-## zig-wiki 工具约束
+## 验证与交接
 
-Read README.md and the consumer repository's root AGENTS.md before changing behavior.
-
-This is a standalone read-only documentation analysis tool. It must not depend on zigui or portico, execute untrusted release commands, modify wiki pages, commit, tag or push. Keep every source/test file under 500 lines.
-
-Commit protocol:
-
-```text
-<type>(<scope>): <subject>
-Change-Class: api|behavior|internal|build|docs|security|test
-Docs-Impact: none|review|update
-Affected: <path>
-Verification: <actual command>
-```
-
-Test with temporary fixtures. Preserve deterministic output, relative paths, symlink refusal and exit codes 0 clean, 1 findings, 2 input/usage errors.
+- 行为以代码和实际验证为据。区分通过、失败、缓存命中、跳过和未执行；自动检查不代替实窗验收。保留用户改动和数据。
+- `docs/` 顶层只写当前能力、边界和工程入口。结项规划、评审和过程记录归 `docs/archive/`；整理历史时从证据反查，不从旧任务推断现状。
+- 契约变更按 [Wiki 维护协议](wiki/schema/AGENTS.md) 更新相应现行页、索引和日志。不要改写来源、历史快照或既有验收报告。
+- 按[工程规范的提交协议](wiki/active/zigui/engineering.md#111-提交协议与-ai-变更追踪)记录变更。交接不授权提交、打标签、发布或推送。

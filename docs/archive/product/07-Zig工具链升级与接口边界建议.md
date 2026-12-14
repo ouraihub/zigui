@@ -1,7 +1,7 @@
 # Zig 工具链升级与接口边界建议
 
-> 状态：已评审并部分采纳，实施见[工具链维护](04-实施任务列表.md#工具链维护)。TC01、TC02 已完成；
-> 未验证 Zig 0.18 兼容。本文不替代[工程规范](../wiki/active/zigui/engineering.md)。关联[概要设计](../wiki/active/zigui/architecture.md)和[版本问题](../版本问题.md)。
+> 状态：已评审并部分采纳，实施见[工具链维护](../../tasks/04-实施任务列表.md#工具链维护)。TC01、TC02 已完成；
+> 未验证 Zig 0.18 兼容。本文不替代[工程规范](../../../wiki/active/zigui/engineering.md)。关联[概要设计](../../../wiki/active/zigui/architecture.md)。原评审另引 `版本问题.md`，归档时仓库未收录该文件。
 
 ## 1. 目标：把升级改动留在少数模块
 
@@ -15,19 +15,19 @@
 
 | 边界 | 建议 |
 |---|---|
-| 应用 → UI | 普通页面从 `zigui_ui` 的 [`root.zig`](../pkg/ui/src/root.zig) 消费 `ui.button`、`ui.textField` 等公开入口，不导入包内文件。视图消费快照和受控状态，返回交互结果；不在绘制中联网、写库或启动进程。 |
-| UI → 文字、渲染、平台 | 使用 Zigui 自有的 `TextStyle`、`Line`、逻辑坐标和输入事件。Win32、IME、DirectWrite 和 D3D11 的具体调用放在平台模块；确需访问原生行为的宿主代码可以显式使用 [`ui.platform`](../pkg/ui/src/platform/root.zig)，不把平台依赖扩散到通用控件。 |
+| 应用 → UI | 普通页面从 `zigui_ui` 的 [`root.zig`](../../../pkg/ui/src/root.zig) 消费 `ui.button`、`ui.textField` 等公开入口，不导入包内文件。视图消费快照和受控状态，返回交互结果；不在绘制中联网、写库或启动进程。 |
+| UI → 文字、渲染、平台 | 使用 Zigui 自有的 `TextStyle`、`Line`、逻辑坐标和输入事件。Win32、IME、DirectWrite 和 D3D11 的具体调用放在平台模块；确需访问原生行为的宿主代码可以显式使用 [`ui.platform`](../../../pkg/ui/src/platform/root.zig)，不把平台依赖扩散到通用控件。 |
 | 宿主 → I/O 和后台服务 | `std.Io` 可以由宿主显式注入窗口与后台服务，不应成为普通控件参数。若应用只需要业务结果，不把 `std.http.Client` 的错误集合直接透传给它；在网络或宿主边界保留可区分的失败、取消和超时语义。不为 `std.mem.Allocator` 单独包一层。 |
 | 资源对象 → 调用方 | 用 `struct` 方法封装生命周期、状态转换和不变量，避免调用方靠改字段驱动拥有资源的对象。简单边界用模块和公开函数即可；只有确需隐藏对象布局时才考虑 `opaque`。 |
 
 面向对象和面向接口不是二选一：前者管对象如何维护自己的状态，后者管调用方可以依赖什么。Zig 不需要为每个控件创建 `IButton` 或模拟继承。**有生产后端、离屏替身或运行期替换需求，再用 `ptr + vtable`；只有一个实现时，先用直接调用和模块边界。**
 
-现有的 [`TextSystem`](../pkg/ui/src/text.zig#L193) 已经证明这条路可行：真实窗口使用 DirectWrite，离屏测试使用 `FakeText`，布局和控件调用同一组测宽、换行和字形接口。若 DirectWrite 绑定变化，但接口行为仍满足契约，调用方不必修改。契约还应说明单位、文本偏移、借用寿命、线程约束和错误语义；参数名不变并不代表行为兼容。
+现有的 [`TextSystem`](../../../pkg/ui/src/text.zig)（原评审定位 `#L193`，行号已变化）已经证明这条路可行：真实窗口使用 DirectWrite，离屏测试使用 `FakeText`，布局和控件调用同一组测宽、换行和字形接口。若 DirectWrite 绑定变化，但接口行为仍满足契约，调用方不必修改。契约还应说明单位、文本偏移、借用寿命、线程约束和错误语义；参数名不变并不代表行为兼容。
 
 ## 3. 已知风险和建议优先级
 
-1. **发布锁版（TC01）。** [`build.zig.zon`](../build.zig.zon) 的 `minimum_zig_version` 只声明下限；
-   [`scripts/build-app.bat`](../scripts/build-app.bat) 已选定一个可执行文件并核验完整版本 `0.17.1`。
+1. **发布锁版（TC01）。** [`build.zig.zon`](../../../build.zig.zon) 的 `minimum_zig_version` 只声明下限；
+   [`scripts/build-app.bat`](../../../scripts/build-app.bat) 已选定一个可执行文件并核验完整版本 `0.17.1`。
    升级试验使用独立工具链，不改生产构建默认值。
 2. **迁移弃用接口（TC02）。** 按 [Zig 0.17 官方发布说明](https://ziglang.org/download/0.17.0/release-notes.html#C-Translation-Moving-to-External-Package)，
    SQLite 已从 `b.addTranslateC` 迁移到锁定的官方 `translate-c`，保持 `zigui_db` 使用方契约不变。
@@ -39,7 +39,7 @@
 ## 4. 升级验收建议
 
 - 并装候选工具链，在隔离分支先验证构建配置，再跑 `zig build test-ui` 和 Windows 上的 `zig build test-native`。如果迁移涉及 `base`、`net`、`proc` 或 `db`，再运行对应包的既有回归。
-- 用未修改业务调用的 [Counter](../examples/counter.zig)、[控件示例](../examples/controls.zig) 和既有工作台视图重新构建。若必须修改应用侧，记录是语言变化、公开接口泄漏，还是原有契约本身需要变更。
+- 用未修改业务调用的 [Counter](../../../examples/counter.zig)、[控件示例](../../../examples/controls.zig) 和既有工作台视图重新构建。若必须修改应用侧，记录是语言变化、公开接口泄漏，还是原有契约本身需要变更。
 - 不以编译成功代替行为相容：检查布局、焦点、文字换行和 CPU/D3D11 渲染；IME、DPI、UIA 等仍按项目规范做实窗验证。不要为了让测试通过而直接重录截图基线。
 - 评审迁移时列出实际改动的文件、需要迁移的下游调用和未通过的验收。在构建与行为证据齐备前，不把候选工具链切成发布默认值。
 

@@ -8,7 +8,7 @@ code_refs:
   - build.zig.zon
   - scripts/build-app.bat
 contract_refs:
-  - docs/14-Zig应用生态统一规划设计.md
+  - docs/archive/ecosystem/14-Zig应用生态统一规划设计.md
 verified_by:
   - 7ed288ecf5f63a22a17945fb699347c9b2f8b854
 supersedes: []
@@ -21,7 +21,7 @@ supersedes: []
 | 工作树 / origin | 基线分支与提交 | 包版本、平台、实际调用者 |
 |---|---|---|
 | `.` [ouraihub/zigui](https://github.com/ouraihub/zigui.git) | main `7ed288ecf5f63a22a17945fb699347c9b2f8b854` | 0.0.1，Windows x64，Autocode、Demo；zig-desk 当前直接依赖 zig-kit，不计作已迁移 |
-| `../portico` [ouraihub/portico](https://github.com/ouraihub/portico.git) | 本地主工作树 `e636806`。P26/R02 使用 `../portico-p26` 的 `3ea45f1acc9139b78bed5840b622c8582c65baa5` 及本地试验配置 | 0.1.0，Query、hello/users、四个独立示例。WebView2 或 Linux WebKitGTK 仅桌面选用 |
+| `../portico` [ouraihub/portico](https://github.com/ouraihub/portico.git) | 初始基线 `e636806`，P26/R02 以 `3ea45f1` 隔离试验。五目标配置已随 `c84a2de1c06c434187e336a74fd17a8750ad29d3` 回迁本地主分支 | 0.1.0，Query、hello/users、四个独立示例。WebView2 或 Linux WebKitGTK 仅桌面选用 |
 | `../zig-release` [topaihub/zig-release](https://github.com/topaihub/zig-release.git) | master `90ec462a1ef1e757fab5c4fdc2c9418d60fb8c1e` | 0.2.0，原有版本工具，工作树增加 plan/finalize，不要求框架链接 |
 
 Zigui 的[包清单证据](../summaries/zigui-7ed288e.md)仅支持该基线的包版本和最低 Zig 版本。正式发布使用的编译器另按[工程规范 §1](zigui/engineering.md#1-工具与格式)核验。

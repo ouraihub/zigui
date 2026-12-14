@@ -11,8 +11,9 @@ code_refs:
   - examples/ecosystem/build.zig.zon
   - examples/ecosystem/src/seats.zig
 contract_refs:
-  - docs/14-Zig应用生态统一规划设计.md
-verified_by: []
+  - docs/archive/ecosystem/14-Zig应用生态统一规划设计.md
+verified_by:
+  - 34f1a6cb1448b0ae97846a6bf74d3146a103be7c
 supersedes: []
 ---
 
@@ -20,7 +21,7 @@ supersedes: []
 
 ## Decision — approved (E05)
 
-批准依据：[生态规划 §7](../../../docs/14-Zig应用生态统一规划设计.md#7-已批准决策与下一步边界)和[实际模块边界](../contracts/dependencies.md)。不批准物理合仓、重命名或引入对方作为必需依赖。
+批准依据：[生态规划 §7](../../../docs/archive/ecosystem/14-Zig应用生态统一规划设计.md#7-已批准决策与下一步边界)和[实际模块边界](../contracts/dependencies.md)。不批准物理合仓、重命名或引入对方作为必需依赖。
 
 Do not physically merge the zigui and portico repositories now. Build an ecosystem through explicit optional dependencies, application composition roots, shared tool contracts and independent consumers.
 
@@ -36,9 +37,11 @@ Do not physically merge the zigui and portico repositories now. Build an ecosyst
 
 The Zigui counter renderer produced a 320×160 PNG from the Zigui root. From the Portico root, `zig build` compiled `hello` and `users` and `zig build test-users --summary all` passed 27 tests. Each control uses its own framework's build graph.
 
-The [combined seat counter](../../../examples/ecosystem/README.md) imports both public modules in its application build. With a fresh local cache, its test step passed all four cases: UI click and HTTP read, HTTP POST and UI refresh, listener shutdown, and capacity failure with recovery. The combined executable also compiled and installed to a temporary prefix. The comparison of release processes and maintenance costs is tracked separately in the [implementation list](../../../docs/17-Zig应用生态统一实施任务列表.md#p4试运行与迁移决策).
+The [combined seat counter](../../../examples/ecosystem/README.md) imports both public modules in its application build. With a fresh local cache, its test step passed all four cases: UI click and HTTP read, HTTP POST and UI refresh, listener shutdown, and capacity failure with recovery. The combined executable also compiled and installed to a temporary prefix. The comparison of release processes and maintenance costs is tracked separately in the [implementation list](../../../docs/archive/ecosystem/17-Zig应用生态统一实施任务列表.md#p4试运行与迁移决策).
 
 ## Repository review (R05)
+
+**验证范围**：`34f1a6c` 收录[独立构建与组合测试](../../../docs/archive/ecosystem/17-Zig应用生态统一实施任务列表.md#2026-12-14--e10--e11--r03--独立构建与组合试运行验收)及[边界复评](../../../docs/archive/ecosystem/17-Zig应用生态统一实施任务列表.md#2026-12-14--r05--仓库边界复评)。核对两个框架的包清单及[组合示例清单](../../../examples/ecosystem/build.zig.zon)，证据支持独立消费，不是合仓性能对照。
 
 **维持 Zigui、Portico 独立仓库和独立发布。** 两个框架通过公开模块供应用选用。三个发布与文档工具继续独立维护，通过清单和报告交接。
 
@@ -49,7 +52,7 @@ The [combined seat counter](../../../examples/ecosystem/README.md) imports both 
 | 发布 | R04 六组冷构建对照覆盖不同目标的产物、验收和清理边界。桌面 Workbench 的私有 Zig 工具链、前端、双构建及旧产物迁移仍需要目标自己的编排。正式入口保持 BAT，CLI 预检可独立复用。 |
 | 治理 | 两仓各自负责版本、回滚和消费者兼容性。组合验收需要协调版本，兼容矩阵和固定范围报告可以记录这项成本。源码合并还需要明确发布权、CI 责任与回滚边界，这些收益和成本尚未量化。 |
 
-依据见 [组合契约](../contracts/application-composition.md)、[打包入口评估](../../../docs/17-Zig应用生态统一实施任务列表.md#2026-12-14--r04--打包入口评估)和[兼容矩阵](../compatibility.md)。
+依据见 [组合契约](../contracts/application-composition.md)、[打包入口评估](../../../docs/archive/ecosystem/17-Zig应用生态统一实施任务列表.md#2026-12-14--r04--打包入口评估)和[兼容矩阵](../compatibility.md)。
 
 ## Revisit condition
 

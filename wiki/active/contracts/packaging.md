@@ -11,12 +11,16 @@ code_refs:
   - tools/build_default_icons.zig
   - zig-publish.json
 contract_refs:
-  - docs/13-Windows打包与清理规范.md
-verified_by: []
+  - docs/topics/13-Windows打包与清理规范.md
+verified_by:
+  - 7ed288ecf5f63a22a17945fb699347c9b2f8b854
+  - 34f1a6cb1448b0ae97846a6bf74d3146a103be7c
 supersedes: []
 ---
 
 # Windows 发布差异
+
+**验证范围**：`7ed288e` 记录 BAT 隐藏冒烟、安装和清理通过，10 个非发布文件摘要未变。`34f1a6c` 的[交付复验](../../../docs/archive/ecosystem/17-Zig应用生态统一实施任务列表.md#2026-12-14--跨仓最终评审修复)中，`zig-publish check` 展开 5070 项，另在临时仓库验证计划凭证；未重跑六组冷构建。
 
 各工作树以自身 `scripts/build-app.bat` 和 `scripts/clean.bat` 为正式入口。模式 none 不删、成功默认 light、单独清理默认 full；full 只额外删除白名单文件。下表是现行脚本的行为，非自动迁移声明。验收 PS1 不算发布入口。
 
@@ -29,7 +33,7 @@ supersedes: []
 
 所有项目先完成验收再清理，清理入口保留 `dist/`。输入工具链见[兼容矩阵](../compatibility.md)。
 
-R04 对照后，Zigui 与 Portico 的正式入口继续使用 `scripts/build-app.bat`。`zig-publish` 可用于试验打包、产物核验与清理预览。桌面 Workbench 的编排及旧产物迁移职责收敛后，再复评入口切换。实测见[打包入口评估](../../../docs/17-Zig应用生态统一实施任务列表.md#2026-12-14--r04--打包入口评估)。
+R04 对照后，Zigui 与 Portico 的正式入口继续使用 `scripts/build-app.bat`。`zig-publish` 可用于试验打包、产物核验与清理预览。桌面 Workbench 的编排及旧产物迁移职责收敛后，再复评入口切换。实测见[打包入口评估](../../../docs/archive/ecosystem/17-Zig应用生态统一实施任务列表.md#2026-12-14--r04--打包入口评估)。
 
 ## 发布计划与构建凭证
 
@@ -37,7 +41,7 @@ R04 对照后，Zigui 与 Portico 的正式入口继续使用 `scripts/build-app
 
 ## Portico 发布试运行 R02
 
-[脚本变更 `e636806..3ea45f1`](https://github.com/ouraihub/portico/compare/e6368069f95401d3c8f999c05b65852fb5fa1887..3ea45f1acc9139b78bed5840b622c8582c65baa5)为根目录和四个示例引入统一的 BAT 入口，桌面 Workbench 的原 BAT/PowerShell 发布链由新的 `scripts/build-app.bat` 接手。P26 的五份 `zig-publish.json` 位于同一基线的 `../portico-p26` 隔离工作树。各目标须在自己的项目根执行。BAT 是正式发布入口。
+[脚本变更 `e636806..3ea45f1`](https://github.com/ouraihub/portico/compare/e6368069f95401d3c8f999c05b65852fb5fa1887..3ea45f1acc9139b78bed5840b622c8582c65baa5)为根目录和四个示例引入统一的 BAT 入口，桌面 Workbench 的原 BAT/PowerShell 发布链由新的 `scripts/build-app.bat` 接手。五份 `zig-publish.json` 已回迁 Portico 主工作树，版本见[兼容矩阵](../compatibility.md)。在下表各项目根执行，无需试验工作树。BAT 是正式发布入口。
 
 | 目标 | 管理的 `dist/` 相对路径 | 验收 |
 |---|---|---|
@@ -48,5 +52,5 @@ R04 对照后，Zigui 与 Portico 的正式入口继续使用 `scripts/build-app
 | `examples/workbench-desktop` | `workbench-desktop.exe`、`WebView2Loader.dll`、`WebView2-LICENSE.txt`、`data/README-setup.txt`、`workbench-desktop-windows-x64.zip` | 前端检查和 Zig 测试，控制台验收程序通过隔离 `/login`，ZIP 包含其余四份发布文件 |
 
 - `light` 只回收本项目 `.zig-cache/`。`full` 追加 `zig-out/bin/` 和 `zig-out/portico-release/bin/` 中清单列出的 EXE/PDB，以及桌面目标的 Loader 和许可。桌面 Workbench 还纳入 `zig-out/portico-acceptance/bin/` 的对应文件。根清理不进入示例项目。
-- 清理保护发布目录、数据库及 WAL/SHM、配置、插件、日志、内嵌资产、SDK、`node_modules`、`zig-pkg` 和全局缓存。桌面 Workbench 的 BAT 安装含旧版迁移，会移除 `dist/` 下 `personal-workbench.exe` 和 `personal-workbench-windows-x64.zip`。试验 CLI 保留这两个文件。见[实施清单 P26 与 R02](../../../docs/17-Zig应用生态统一实施任务列表.md)。
+- 清理保护发布目录、数据库及 WAL/SHM、配置、插件、日志、内嵌资产、SDK、`node_modules`、`zig-pkg` 和全局缓存。桌面 Workbench 的 BAT 安装含旧版迁移，会移除 `dist/` 下 `personal-workbench.exe` 和 `personal-workbench-windows-x64.zip`。试验 CLI 保留这两个文件。见[实施清单 P26 与 R02](../../../docs/archive/ecosystem/17-Zig应用生态统一实施任务列表.md)。
 - 在五个项目根分别运行 `zig-publish check`、`zig-publish verify` 和 `zig-publish clean --dry-run --mode none|light|full`（每次指定一种模式）。`verify` 检查已安装文件。构建、冒烟和真实清理证据见 P26。

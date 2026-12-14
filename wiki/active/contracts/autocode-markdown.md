@@ -28,8 +28,8 @@ code_refs:
   - tests/windows/dwrite_test.zig
   - tools/build_autocode.zig
 contract_refs:
-  - docs/04-实施任务列表.md
-  - docs/06-Autocode工作台设计与交接.md
+  - docs/tasks/04-实施任务列表.md
+  - docs/topics/06-Autocode工作台设计与交接.md
 verified_by:
   - 4c8bce499a2f5a46a5174446534635bd1f449b74
 supersedes: []
@@ -37,7 +37,7 @@ supersedes: []
 
 # Autocode Markdown 渲染与导航
 
-对应产品任务 [A04](../../../docs/04-实施任务列表.md#p1-agent-工作台)，功能范围见[工作台设计 §3](../../../docs/06-Autocode工作台设计与交接.md#3-zig-实施顺序与所有权)。生态试运行范围为 `b35f1fd..4c8bce4`，复验记录见[第 17 号清单 R01](../../../docs/17-Zig应用生态统一实施任务列表.md)。
+对应产品任务 [A04](../../../docs/tasks/04-实施任务列表.md#p1-agent-工作台)，功能范围见[工作台设计 §3](../../../docs/topics/06-Autocode工作台设计与交接.md#3-zig-实施顺序与所有权)。生态试运行范围为 `b35f1fd..4c8bce4`，复验记录见[第 17 号清单 R01](../../../docs/archive/ecosystem/17-Zig应用生态统一实施任务列表.md)。
 
 | 所有者 | 可观察合同 | 验证入口 |
 |---|---|---|

@@ -1,12 +1,16 @@
 # Zig 应用生态统一实施任务列表
 
-> **当前检查点：W08 两轮健康报告已归档，第 17 号计划 34 项全部完成。** 本文件是第 17 号计划的唯一进度表。设计目标看 [14](14-Zig应用生态统一规划设计.md)、[15](15-Zig应用生态统一概要设计.md)、[16](16-Zig应用生态统一详细设计.md)，实际完成度只看下表和验收记录。不要把产品任务表中同名的 E/R 编号混进来。
+> **已结项 · 历史验收记录，停止续写。** 本文保存生态试运行的 34 项验收和交付修订。下文的规则、暂停指令和恢复顺序只适用于当时的计划，不是当前待办。新任务从 [Wiki 索引](../../../wiki/index.md) 开始；[产品清单](../../tasks/04-实施任务列表.md)独立编号、独立验收。
+>
+> 原设计：[14 规划](14-Zig应用生态统一规划设计.md) · [15 概要](15-Zig应用生态统一概要设计.md) · [16 详细设计](16-Zig应用生态统一详细设计.md)。
 
-## 接手先读
+<a id="接手先读"></a>
+
+## 结项概览
 
 **34 项：完成 34，待验收 0，进行中 0，阻塞 0，待开始 0。** “待验收”表示已有实现或文件，不代表已通过。
 
-| 阶段 | 完成 / 总数 | 现在卡在哪里 |
+| 阶段 | 完成 / 总数 | 结项结果 |
 |---|---:|---|
 | P0 盘点 | 5 / 5 | 已有兼容矩阵、依赖图、脚本差异、文档索引和独立仓库决策 |
 | P1 契约 | 4 / 4 | 两个框架独立编译，组合四项行为已实际复验 |
@@ -14,7 +18,9 @@
 | P3 知识库 | 10 / 10 | 只读来源、摘要模板与两轮健康巡检已验收 |
 | P4 试运行 | 5 / 5 | 完成仓库边界复评，维持独立仓库与独立发布 |
 
-**本清单已结项。** 后续维护按[巡检说明](../wiki/schema/health-report.md)生成新报告，参考[最近一次对照](wiki-health/2026-12-14/stale-report.md)。各仓独立本地交付，不等于正式发布、产品实窗验收或授权推送。
+**本清单已结项。** 后续维护按[巡检说明](../../../wiki/schema/health-report.md)生成新报告，参考[结项时对照](../wiki-health/2026-12-14/stale-report.md)。各仓独立本地交付，不等于正式发布、产品实窗验收或授权推送。
+
+归档说明（2026-12-14）：34/34 结项状态不变。产品现状从[读者入口](../../README.md)查阅，8 页历史证据和本次迁移的检查结果见[第 04 轮复核](../wiki-health/2026-12-14/stale-report-04.md)。未重跑产品测试，未执行发布。
 
 ### 结项后校正（单独验收，不计入 34 项）
 
@@ -22,7 +28,7 @@
 |---|---|---|
 | P1-01–05 | 完成 | 文件保护、计划凭证、保留目录、初始化文件和 ZIP 实际内容通过针对性回归 |
 | P2-01–08 | 完成 | 提交日志、严格版本、逐提交文档、Wiki 复算、清单和嵌套编译器、并发 UI 回归通过 |
-| 架构与两项交付 | 完成 | 发布工具分层并保留 `addReleaseStep`。Portico 主树已快进且保留 SQL 差异。各仓本地提交见下表，Zigui 以包含本记录的提交为准 |
+| 架构与两项交付 | 完成 | 发布工具分层并保留 `addReleaseStep`。Portico 主树已快进且保留 SQL 差异。各仓本地提交见下表，Zigui 以当时的交付提交为准 |
 
 ### 工作区地图
 
@@ -30,13 +36,15 @@
 
 | 仓库 | 本地修订 | 交接边界 |
 |---|---|---|
-| Zigui | 包含本记录的提交 | [Wiki 索引](../wiki/index.md)、`examples/ecosystem`、打包清单和布局检查；组合示例使用同级 `portico` |
+| Zigui | `34f1a6cb1448b0ae97846a6bf74d3146a103be7c` | [Wiki 索引](../../../wiki/index.md)、`examples/ecosystem`、打包清单和布局检查；组合示例使用同级 `portico` |
 | Portico | `c84a2de1c06c434187e336a74fd17a8750ad29d3` | `master` 快进至 `ecosystem/p26-publish` 的交付点。原 MSSQL 注册与测试留在主工作树，未纳入交付 |
 | zig-publish | `a5ecbfd5f5915685b05acf7b321bafc253697299` | 构建凭证、文件保护及工具链 |
 | zig-wiki | `a38183652dfce08fcd54ed91606b3c19fdd677c0` | 独立核对仓库、提交、文档及 trailers |
 | zig-release | `7b4dbca2c03356dfefa78dadbe59fae850dec49a` | CLI、用例、核心规则、适配层；三工具临时仓库验收入口 `tests/release_flow.py` |
 
 ## 规则
+
+> 以下为试运行期间的记录规则，结项后不再执行。
 
 1. 任务状态只用：待开始 / 进行中 / 待验收 / 阻塞 / 完成。
 2. 失败、跳过、缓存复用和未执行的人工验收分开记录。
@@ -51,20 +59,20 @@
 
 | ID | 状态 | 任务与验收条件 | 实施证据、验收结果或缺口 |
 |---|---|---|---|
-| E01 | 完成 | 固定三仓、分支、工具链和消费者，可复核远程与版本 | [兼容矩阵](../wiki/active/compatibility.md)列出三个仓库的路径、远程、基线 SHA、包版本与消费者 |
-| E02 | 完成 | 模块图及禁止依赖表与构建导入一致 | [依赖边界](../wiki/active/contracts/dependencies.md)按两个框架的构建声明核对，区分可选模块与必需依赖 |
-| E03 | 完成 | 盘点 BAT/PS1 的构建、冒烟、安装、清理和保留范围 | [流程差异表](../wiki/active/contracts/packaging.md)列出九个目标，区分发布入口与人工验收脚本；不是 CLI 对照结果 |
-| E04 | 完成 | 盘点当前、历史及过时文档，活动页有状态和代码引用 | [索引](../wiki/index.md)已分类 01–17，六个活动页已写 `status/code_refs`；机器校验另计 W02 |
-| E05 | 完成 | 评审“不物理合并、先组合”，明确依据 | [已批准 ADR](../wiki/active/decisions/architecture.keep-repositories.md)记录禁止边和重审条件；不等于 R05 复评 |
+| E01 | 完成 | 固定三仓、分支、工具链和消费者，可复核远程与版本 | [兼容矩阵](../../../wiki/active/compatibility.md)列出三个仓库的路径、远程、基线 SHA、包版本与消费者 |
+| E02 | 完成 | 模块图及禁止依赖表与构建导入一致 | [依赖边界](../../../wiki/active/contracts/dependencies.md)按两个框架的构建声明核对，区分可选模块与必需依赖 |
+| E03 | 完成 | 盘点 BAT/PS1 的构建、冒烟、安装、清理和保留范围 | [流程差异表](../../../wiki/active/contracts/packaging.md)列出九个目标，区分发布入口与人工验收脚本；不是 CLI 对照结果 |
+| E04 | 完成 | 盘点当前、历史及过时文档，活动页有状态和代码引用 | [索引](../../../wiki/index.md)已分类 01–17，六个活动页已写 `status/code_refs`；机器校验另计 W02 |
+| E05 | 完成 | 评审“不物理合并、先组合”，明确依据 | [已批准 ADR](../../../wiki/active/decisions/architecture.keep-repositories.md)记录禁止边和重审条件；不等于 R05 复评 |
 
 ## P1：生态契约
 
 | ID | 状态 | 任务与验收条件 | 实施证据、验收结果或缺口 |
 |---|---|---|---|
-| E10 | 完成 | Zig、Allocator、Io、错误、日志、取消；两边示例分别编译 | [运行时合同](../wiki/active/contracts/runtime.md)。Zigui `test-ui check-layout` 9/9 步、140/140 测试通过，Portico `test-users` 11/11 步、27/27 测试通过 |
+| E10 | 完成 | Zig、Allocator、Io、错误、日志、取消；两边示例分别编译 | [运行时合同](../../../wiki/active/contracts/runtime.md)。Zigui `test-ui check-layout` 9/9 步、140/140 测试通过，Portico `test-users` 11/11 步、27/27 测试通过 |
 | E11 | 完成 | 应用组合边界；最小应用不引入另一框架也能构建 | Zigui `snapshot` 3/3 步，生成 320×160 PNG；Portico `zig build` 5/5 步，编译并安装 hello/users。命令从各自仓根执行 |
-| E12 | 完成 | 独立可选示例，不改消费者；UI、HTTP、关闭和失败各有测试 | [组合根](../examples/ecosystem/src/app.zig)和[四个用例](../examples/ecosystem/tests/main.zig)已落盘。独立临时本地缓存复验 4/4 测试，组合应用重新编译并安装至临时前缀 |
-| E13 | 完成 | 兼容矩阵及 Zig/pnpm/WebView/Node 隔离升级验收模板 | [兼容矩阵](../wiki/active/compatibility.md)已逐项列出独立输入、缓存、命令、结果、回滚要求；未实际升级工具链 |
+| E12 | 完成 | 独立可选示例，不改消费者；UI、HTTP、关闭和失败各有测试 | [组合根](../../../examples/ecosystem/src/app.zig)和[四个用例](../../../examples/ecosystem/tests/main.zig)已落盘。独立临时本地缓存复验 4/4 测试，组合应用重新编译并安装至临时前缀 |
+| E13 | 完成 | 兼容矩阵及 Zig/pnpm/WebView/Node 隔离升级验收模板 | [兼容矩阵](../../../wiki/active/compatibility.md)已逐项列出独立输入、缓存、命令、结果、回滚要求；未实际升级工具链 |
 
 ## P2：zig-publish 设计和原型
 
@@ -77,7 +85,7 @@
 | P22 | 完成 | 命令按阶段执行，失败保留现场、退出码稳定 | 版本、子进程、冒烟失败分别返回 4/6/7。暂存 EXE 被 Windows 锁住时安装成功、清理返回 11，安装文件和用户数据保留。README 已同步 |
 | P23 | 完成 | PE/架构/子系统、SHA-256、许可、ZIP 清单；Query 和 Workbench 夹具通过 | `src/verify_tests.zig` 3/3 通过，覆盖错误架构、子系统、截断、摘要错误、空许可、ZIP 漏项/多项及本地记录不一致 |
 | P24 | 完成 | 逐文件原子安装；十个保留文件摘要不变，锁定和链接目标失败 | `tests/safety.zig` 通过首次初始化、重复安装、十文件摘要、变更检测、锁和真实硬链接断言。隔离 CLI 安装与显式清理后用户数据保留 |
-| P25 | 完成 | Zigui 试验配置替代脚本，先与 BAT 对照再迁移 | [zig-publish.json](../zig-publish.json) 的隔离 `full` 对照通过。两边均完成隐藏冒烟，`dist` 路径集合一致，非 EXE 文件摘要一致，三 EXE 摘要不同且 CLI 产物通过 PE 校验。清理范围及七个保留夹具断言通过 |
+| P25 | 完成 | Zigui 试验配置替代脚本，先与 BAT 对照再迁移 | [zig-publish.json](../../../zig-publish.json) 的隔离 `full` 对照通过。两边均完成隐藏冒烟，`dist` 路径集合一致，非 EXE 文件摘要一致，三 EXE 摘要不同且 CLI 产物通过 PE 校验。清理范围及七个保留夹具断言通过 |
 | P26 | 完成 | Portico 根和四示例分别配置，产物与清理边界对齐 | `../portico-p26` 五目标通过隔离 BAT/CLI 对照。共核验 13 项发布文件，根配置首次创建与重装保留、两个 Workbench 冒烟、四项 ZIP 内容和三种清理模式均通过 |
 | P27 | 完成 | 三工具通过文件交接，发布默认不构建、不推送 | 临时仓库 `plan → report → build/verify → finalize` 通过。产物缺失时拒绝且未启动构建。旧入口确认后仅本地落 tag，`finalize` 默认未推送至隔离远端 |
 | P28 | 完成 | `plan` 校验 type/scope/body/trailer；缺关键字段时 finalize 拒绝 | 分别缺失 `Affected`、`Verification`、`Docs-Impact` 时标记 incomplete 并拒绝 finalize，HEAD、版本文件和 tag 保持原样。破坏性变更与多行迁移说明对照通过 |
@@ -89,26 +97,26 @@
 
 | ID | 状态 | 任务与验收条件 | 实施证据、验收结果或缺口 |
 |---|---|---|---|
-| W01 | 完成 | 新会话可定位 active/archive/sources 和 AI 操作协议 | [维护协议](../wiki/schema/AGENTS.md)已区分当前合同、历史和只读来源；目录内容分别见 W04、W07 |
-| W02 | 完成 | front matter、稳定 ID、page-schema 和初始页面；检查通过 | [schema](../wiki/schema/page-schema.md) 已接入索引，六个初始活动页有稳定 ID，真实 `check --format json` 扫描 10 页，退出 0 |
-| W03 | 完成 | active、索引和追加日志；全部活动页有索引与入链 | [索引](../wiki/index.md)、[日志](../wiki/log.md) 与六个活动页验收通过。真实检查无孤儿、重复 ID 或无效日志项，原初始化记录保留 |
-| W04 | 完成 | 迁移现行规划、概要、详细、规范；原版归档并双向关联 | [四份现行页及原版映射](../wiki/index.md#zigui-现行设计与规范)已获批准。四份快照正文比对通过，双入口检查 19 页，无断链、孤儿或元数据错误 |
+| W01 | 完成 | 新会话可定位 active/archive/sources 和 AI 操作协议 | [维护协议](../../../wiki/schema/AGENTS.md)已区分当前合同、历史和只读来源；目录内容分别见 W04、W07 |
+| W02 | 完成 | front matter、稳定 ID、page-schema 和初始页面；检查通过 | [schema](../../../wiki/schema/page-schema.md) 已接入索引，六个初始活动页有稳定 ID，真实 `check --format json` 扫描 10 页，退出 0 |
+| W03 | 完成 | active、索引和追加日志；全部活动页有索引与入链 | [索引](../../../wiki/index.md)、[日志](../../../wiki/log.md) 与六个活动页验收通过。真实检查无孤儿、重复 ID 或无效日志项，原初始化记录保留 |
+| W04 | 完成 | 迁移现行规划、概要、详细、规范；原版归档并双向关联 | [四份现行页及原版映射](../../../wiki/index.md#zigui-现行设计与规范)已获批准。四份快照正文比对通过，双入口检查 19 页，无断链、孤儿或元数据错误 |
 | W05 | 完成 | Git diff 影响分析覆盖 build、API、目录变更 | 临时 Git 仓库跑 `impact --diff <base>..<head> --format json`，按提交范围命中 build 修改、API 新增/删除及改名前后路径。目录前缀近似项进入 `missing_docs`，工作树仍干净 |
 | W06 | 完成 | `check` 报告失效路径、状态、断链 | 临时项目双根结果一致，坏状态和断链退出 1。P25 配置和 schema 落盘后，真实知识库检查 10 页，退出 0。首次失败证据见检查点 |
 | W06a | 完成 | 只读 Markdown/JSON，陈旧、影响、冲突、孤儿、人工确认；退出码稳定 | 最终单测 5/5。临时项目验证双格式、0/1/2、日志校验、重复 ID、孤儿页、拒绝写入 Wiki 与覆盖既有输出。报告提示未验证引用并阻断仍处于 active 的互替冲突；正文矛盾由人工复核 |
 | W06b | 完成 | 消费 `report --release-plan`，预览仅展示，不作事实 | `src/release_plan.zig` 复算 Git 范围、提交集和真实 trailers。伪造路径或验证字段被拒绝，预览修改只改展示，后续文档提交未扩展代码范围。验证声明仍标为 `unverified` |
-| W07 | 完成 | 只读来源与摘要模板，附证据和置信度 | [模板](../wiki/schema/source-summary.md)与[样例](../wiki/summaries/zigui-7ed288e.md)区分事实、推断与采纳决定。原件 SHA-256 与固定提交一致，检查与报告前后不变，21 页无阻塞 |
-| W08 | 完成 | 每轮/每周健康报告，可归档比较，不自动修改活动页或历史 | [两轮摘要](wiki-health/2026-12-14/stale-report.md)与原始 JSON 已归档。无结构阻塞，8 条证据提示不变。独立复核列出 2 处补链建议和 1 处正文表述风险 |
+| W07 | 完成 | 只读来源与摘要模板，附证据和置信度 | [模板](../../../wiki/schema/source-summary.md)与[样例](../../../wiki/summaries/zigui-7ed288e.md)区分事实、推断与采纳决定。原件 SHA-256 与固定提交一致，检查与报告前后不变，21 页无阻塞 |
+| W08 | 完成 | 每轮/每周健康报告，可归档比较，不自动修改活动页或历史 | [两轮摘要](../wiki-health/2026-12-14/stale-report.md)与原始 JSON 已归档。无结构阻塞，8 条证据提示不变。独立复核列出 2 处补链建议和 1 处正文表述风险 |
 
 ## P4：试运行与迁移决策
 
 | ID | 状态 | 任务与验收条件 | 实施证据、验收结果或缺口 |
 |---|---|---|---|
-| R01 | 完成 | UI 需求试运行，变更、合同、任务、进度和 stale report 可追踪 | `b35f1fd..4c8bce4` 的 54 个变更文件均可追踪，可复算报告退出 0。[Markdown 合同](../wiki/active/contracts/autocode-markdown.md)关联产品 A04 和工作台设计。五个自动化测试目标 417/417 通过。详见[验收记录](#2026-12-14--r01--autocode-markdown-试运行验收) |
-| R02 | 完成 | Portico 脚本试运行，同步产物、清理、工具链合同 | 五目标清单、13 项已安装产物和三种清理预览通过，40 个 `dist` 文件的摘要保持一致。固定范围报告命中打包和工具链两页，完成发布相关项复核。详见[打包合同](../wiki/active/contracts/packaging.md#portico-发布试运行-r02)、[工具链矩阵](../wiki/active/compatibility.md#portico-windows-发布)与文末验收记录 |
-| R03 | 完成 | 组合需求试运行，示例和 ADR 证明独立复用 | 独立临时本地缓存执行组合测试 4/4，组合可执行文件 3/3 步构建成功。E11 独立对照与组合证据已记入 [ADR](../wiki/active/decisions/architecture.keep-repositories.md#composition-pilot-r03) |
+| R01 | 完成 | UI 需求试运行，变更、合同、任务、进度和 stale report 可追踪 | `b35f1fd..4c8bce4` 的 54 个变更文件均可追踪，可复算报告退出 0。[Markdown 合同](../../../wiki/active/contracts/autocode-markdown.md)关联产品 A04 和工作台设计。五个自动化测试目标 417/417 通过。详见[验收记录](#2026-12-14--r01--autocode-markdown-试运行验收) |
+| R02 | 完成 | Portico 脚本试运行，同步产物、清理、工具链合同 | 五目标清单、13 项已安装产物和三种清理预览通过，40 个 `dist` 文件的摘要保持一致。固定范围报告命中打包和工具链两页，完成发布相关项复核。详见[打包合同](../../../wiki/active/contracts/packaging.md#portico-发布试运行-r02)、[工具链矩阵](../../../wiki/active/compatibility.md#portico-windows-发布)与文末验收记录 |
+| R03 | 完成 | 组合需求试运行，示例和 ADR 证明独立复用 | 独立临时本地缓存执行组合测试 4/4，组合可执行文件 3/3 步构建成功。E11 独立对照与组合证据已记入 [ADR](../../../wiki/active/decisions/architecture.keep-repositories.md#composition-pilot-r03) |
 | R04 | 完成 | 比较冷构建、失败边界、维护成本与可读性，决定是否替换 BAT | 六组冷构建及产物对照通过，完成失败边界和维护成本评估，BAT 保持正式入口。见文末 R04 验收 |
-| R05 | 完成 | 根据共享代码、构建、发布与治理成本复评合仓 | [现有 ADR](../wiki/active/decisions/architecture.keep-repositories.md#repository-review-r05)记录四项复评、证据边界和重新评估条件。维持两仓独立及应用可选组合 |
+| R05 | 完成 | 根据共享代码、构建、发布与治理成本复评合仓 | [现有 ADR](../../../wiki/active/decisions/architecture.keep-repositories.md#repository-review-r05)记录四项复评、证据边界和重新评估条件。维持两仓独立及应用可选组合 |
 
 ## 推荐实施顺序
 
@@ -121,6 +129,8 @@ E01-E05 -> 提交协议 -> E10-E13 -> P20-P24 -> W01-W08 -> Release Plan 交接 
 先做事实和契约，后做工具；先做 Wiki 最小闭环，后迁移历史文档。任何阶段都可以停止物理合并，但不应因此阻塞独立框架和应用开发。
 
 ## 检查点与恢复顺序
+
+以下按时间保留各轮记录，后续复验可取代早期结论。追溯最终版本请看[工作区地图](#工作区地图)和[跨仓最终评审修复](#2026-12-14--跨仓最终评审修复)。
 
 ### 2026-12-14 · 暂停开发，保存跨仓交接
 
@@ -193,7 +203,7 @@ E01-E05 -> 提交协议 -> E10-E13 -> P20-P24 -> W01-W08 -> Release Plan 交接 
 
 ### 2026-12-14 · R01 · Autocode Markdown 试运行验收
 
-- 固定范围 `b35f1fdeab124deaeeedbb50a698054e4735a1a5..4c8bce499a2f5a46a5174446534635bd1f449b74` 覆盖 54 个变更文件。新建 [Markdown 合同](../wiki/active/contracts/autocode-markdown.md)，从 Wiki 索引可达，指向产品 A04、工作台设计 §3、独立解析模块、会话和预览渲染、Windows 宿主与验证入口。用于复验的代码与构建入口和该范围末提交一致。
+- 固定范围 `b35f1fdeab124deaeeedbb50a698054e4735a1a5..4c8bce499a2f5a46a5174446534635bd1f449b74` 覆盖 54 个变更文件。新建 [Markdown 合同](../../../wiki/active/contracts/autocode-markdown.md)，从 Wiki 索引可达，指向产品 A04、工作台设计 §3、独立解析模块、会话和预览渲染、Windows 宿主与验证入口。用于复验的代码与构建入口和该范围末提交一致。
 - `zig-wiki impact --diff b35f1fd..4c8bce4 --format json` 首次退出 1，有 49 个无归属文件与 2 条过期引用。补齐合同归属后 54 个文件均命中该页，退出 0。登记复验证据后，Markdown 合同无过期引用。依赖图和打包合同各剩 1 条提示，均指向 `tools/build_autocode.zig`。人工复核确认该处为工作台新增 `zigui_svg` 导入，保留两页各自的验证记录。
 - `zig build test-markdown test-autocode-shell test-svg --summary all` 通过 229/229 项（19、203、7）。Shell 测试执行并复用编译缓存。`zig build test-autocode-integration test-native --summary new` 通过 188/188 项（162、26）。桌面测试输出 `Unsupported marker type 0xd9`，构建统计为 40/40 步成功。
 - 产品 A04 的真实模型流式输出及人工实窗验收待执行。下一项 R04 从 P25/P26 的打包对照和清理边界继续。
@@ -221,7 +231,7 @@ Zigui `7ed288e` 与 Portico `3ea45f1` 各目标使用源码归档及 P25/P26 试
 ### 2026-12-14 · R05 · 仓库边界复评
 
 - 核对 Zigui、Portico 的根 `build.zig.zon` 和组合示例的 `build.zig`、`build.zig.zon`。跨框架依赖与共享 `Seats` 服务由组合示例持有。构建、发布和维护证据沿用 R03、R04 的实测记录。
-- 更新[仓库边界 ADR](../wiki/active/decisions/architecture.keep-repositories.md#repository-review-r05)及 Wiki 日志。结论为独立仓库、独立发布和可选组合。候选合仓结构的构建、治理和回滚成本尚无实测，重评条件在 ADR 中列明。
+- 更新[仓库边界 ADR](../../../wiki/active/decisions/architecture.keep-repositories.md#repository-review-r05)及 Wiki 日志。结论为独立仓库、独立发布和可选组合。候选合仓结构的构建、治理和回滚成本尚无实测，重评条件在 ADR 中列明。
 - 在 Zigui 根运行 `zig-wiki check --format json`，扫描 11 页，退出 0。下一步 W04，从现行文档和归档关系梳理开始。
 
 ### 2026-12-14 · W04 · 现行文档与原版归档
@@ -233,13 +243,13 @@ Zigui `7ed288e` 与 Portico `3ea45f1` 各目标使用源码归档及 P25/P26 试
 
 ### 2026-12-14 · W07 · 只读来源与摘要
 
-- 以 `git cat-file blob 7ed288ecf5f63a22a17945fb699347c9b2f8b854:build.zig.zon` 首次导入[原件](../wiki/sources/zigui/7ed288e/build.zig.zon)，不覆盖同名路径。[摘要](../wiki/summaries/zigui-7ed288e.md)逐条列出 `evidence` 与 `confidence`，兼容矩阵补充出处。最低版本声明不能证明候选工具链可用于发布，未更改发布规则。
+- 以 `git cat-file blob 7ed288ecf5f63a22a17945fb699347c9b2f8b854:build.zig.zon` 首次导入[原件](../../../wiki/sources/zigui/7ed288e/build.zig.zon)，不覆盖同名路径。[摘要](../../../wiki/summaries/zigui-7ed288e.md)逐条列出 `evidence` 与 `confidence`，兼容矩阵补充出处。最低版本声明不能证明候选工具链可用于发布，未更改发布规则。
 - Zigui 根执行 `zig-wiki check --format json` 和 `zig-wiki report --format json`，均扫描 21 个 Markdown 文件并退出 0。报告中 8 页缺 `verified_by` 提交证据，均为非阻塞提示。检查前后 `sha256sum -c -` 均通过，原件与 Git 来源摘要一致。未执行产品测试或候选升级。下一项 W08。
 
 ### 2026-12-14 · W08 · 健康报告与结项
 
-- Zigui 根执行 `zig-wiki report --format json --output docs/wiki-health/2026-12-14/<轮次>.json`，保存 [01](wiki-health/2026-12-14/01.json) 与 [02](wiki-health/2026-12-14/02.json)。同日基线和新增巡检说明后分别扫描 21、22 页，均退出 0，按 `jq -s` 分组比较无新增、消失或数量变化的发现。
-- [复核摘要](wiki-health/2026-12-14/stale-report.md)区分结构检查、活动页间链接与正文判断。检查未自动修订合同或历史。缺少提交证据的 8 页仍需按实际验收补证。以后每轮或每周按[说明](../wiki/schema/health-report.md)手动巡检，另存新轮次。未配置定时任务，未执行产品构建、发布或推送。
+- Zigui 根执行 `zig-wiki report --format json --output docs/wiki-health/2026-12-14/<轮次>.json`，保存 [01](../wiki-health/2026-12-14/01.json) 与 [02](../wiki-health/2026-12-14/02.json)。同日基线和新增巡检说明后分别扫描 21、22 页，均退出 0，按 `jq -s` 分组比较无新增、消失或数量变化的发现。
+- [复核摘要](../wiki-health/2026-12-14/stale-report.md)区分结构检查、活动页间链接与正文判断。检查未自动修订合同或历史。缺少提交证据的 8 页仍需按实际验收补证。以后每轮或每周按[说明](../../../wiki/schema/health-report.md)手动巡检，另存新轮次。未配置定时任务，未执行产品构建、发布或推送。
 - 临时 Wiki 中 `report` 同时检出孤儿、断链和活动页替代冲突，退出 1；覆盖已有报告、写入 `active/` 或 `archive/` 均被拒绝，退出 2。夹具原文及已有报告的 SHA-256 不变。真实 `zig-wiki check --format json` 扫描 22 页无阻塞；两轮归档摘要校验通过，实时报告与第二轮一致，34 个任务 ID 唯一且全部完成。
 
 ### 2026-12-14 · 跨仓最终评审修复

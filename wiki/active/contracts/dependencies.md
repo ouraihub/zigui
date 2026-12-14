@@ -9,7 +9,7 @@ code_refs:
   - tools/build_support.zig
   - tools/build_autocode.zig
 contract_refs:
-  - docs/15-Zig应用生态统一概要设计.md
+  - docs/archive/ecosystem/15-Zig应用生态统一概要设计.md
 verified_by:
   - 7ed288ecf5f63a22a17945fb699347c9b2f8b854
 supersedes: []
