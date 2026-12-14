@@ -19,8 +19,8 @@ pub fn main(init: std.process.Init) !void {
                 // Standalone examples have their own generated build trees.
                 if (std.mem.eql(u8, root, "examples") and
                     (std.mem.eql(u8, entry.basename, ".zig-cache") or
-                    std.mem.eql(u8, entry.basename, "zig-out") or
-                    std.mem.eql(u8, entry.basename, "zig-pkg"))) continue;
+                        std.mem.eql(u8, entry.basename, "zig-out") or
+                        std.mem.eql(u8, entry.basename, "zig-pkg"))) continue;
                 try walker.enter(io, entry);
                 continue;
             }
