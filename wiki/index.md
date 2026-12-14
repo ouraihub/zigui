@@ -39,6 +39,7 @@
 
 - [产品验收记录](../docs/archive/product/10-进度记录.md) · [工具链评审](../docs/archive/product/07-Zig工具链升级与接口边界建议.md) · [复用评审](../docs/archive/product/08-Zigui与ZigDesk复用评审建议.md) · [日志项目](../docs/archive/product/12-Autocode日志系统改进.md)。
 - 生态试运行已结项：[14 规划](../docs/archive/ecosystem/14-Zig应用生态统一规划设计.md) · [15 概要](../docs/archive/ecosystem/15-Zig应用生态统一概要设计.md) · [16 详细设计](../docs/archive/ecosystem/16-Zig应用生态统一详细设计.md) · [17 验收记录](../docs/archive/ecosystem/17-Zig应用生态统一实施任务列表.md)。编号和完成度独立于产品清单。
+- 开发工具链已结项：[18 CLI 设计](../docs/archive/toolchain/18-Zig开发工具链统一与CLI易用性设计.md) · [19 实施与发布验收](../docs/archive/toolchain/19-Zig开发工具链实施任务列表.md)。
 
 ## 历史快照（非现行合同）
 

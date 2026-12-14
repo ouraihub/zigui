@@ -53,3 +53,15 @@ W04 已批准四组迁移。现行规划、概要、P0 详细设计和工程规�
 `v0.0.1` 候选 `7ed288e..59cb691` 的 `zig-wiki report --release-plan .zig-release/candidate.json` 命中 11 页、56 个路径。82 条引用中 81 条确认（包括 10 个迁移前路径），1 条澄清[组合示例的退出顺序](active/contracts/runtime.md)：监听器不借用窗口，服务与 I/O 必须覆盖后台任务的生命周期。窗口析构顺序依据源码，不属于关闭测试的断言。
 
 11 条 `Verification` 在各自提交的独立检出上复跑，均退出 0。`34f1a6c`：组合测试 4/4（Portico `c84a2de`）、布局、发布清单及 Wiki；`749bf5c`：Wiki 检查和全量报告；`f789417`：版本与更新检查 5/5（输入 `1.2.3`）、布局、发布清单及 Wiki；`59cb691`：布局及格式。复跑不是提交当时的执行记录。原始报告仍按固定范围提示，不能替代实窗验收或发版批准。
+
+## [2026-12-14] update | contracts.packaging
+
+基于 `a869eeb` 区分项目依赖与独立命令入口，保留审核计划路径和凭证要求。核对 `zig-wiki check` 及[工具链验收清单](../docs/archive/toolchain/19-Zig开发工具链实施任务列表.md)。
+
+## [2026-12-14] review | contracts.packaging
+
+基于 `a869eeb` 补充审核发布的暂存与版本约束；`zig-publish check` 检查项目清单，`zig-wiki check` 检查链接，跨工具回归见[验收清单](../docs/archive/toolchain/19-Zig开发工具链实施任务列表.md)。
+
+## [2026-12-14] archive | contracts.packaging
+
+三工具正式发布（`159713120e`、`6340f39371`、`99a646aa99`）后，[18 号设计](../docs/archive/toolchain/18-Zig开发工具链统一与CLI易用性设计.md)与[19 号验收记录](../docs/archive/toolchain/19-Zig开发工具链实施任务列表.md)转入历史归档。现行要求见[打包与审核式发布](active/contracts/packaging.md)，链接检查用 `zig-wiki check`。

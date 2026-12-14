@@ -46,6 +46,12 @@ Zigui 通过[独立 CLI](../../../README.md#版本发布审核式)管理版本�
 - **版本**：`zig build release` 生成计划，`zig-publish build --release-plan .zig-release/plan.json` 将 `proposed_version` 作为 `-Drelease-version` 传给构建。AutoCode 更新检查和三个 EXE 的 Windows 版本资源使用同一输入。普通编译仍取 `build.zig.zon`，即使存在旧计划。版本为三段十进制数，每段不超过 65535，PE 文件和产品版本的第 4 段固定为 0。
 - **核验**：安装前和 `zig-publish verify --release-plan .zig-release/plan.json` 均核对三份 PE 版本。`zig-out/zig-publish-receipt.json` 绑定代码提交、计划和清单摘要、目标及已安装文件摘要；凭证只在可信本机有效，不提交，不是签名。`reviewedOnly` 禁用传统交互入口。`release-finalize` 用同一配置重算标签与计划，并复查 Wiki、影响报告和凭证；不能代替严格测试、人工验收和发布批准。
 
+### 工具调用方式
+
+新版审核构建只接受本轮重新生成的暂存文件，旧版凭证需重新构建。EXE 审核发布使用完整清单，构建参数显式传 `{release-version}`，每份 EXE 均启用 `check_release_version`。简化配置仅用于日常打包和运行。Zigui 现有清单已经声明两项要求。此前发布的历史凭证不作改写。
+
+独立 CLI 与项目级构建依赖使用同一份项目配置。`--planned` 是默认计划路径的显式短写；自定义计划仍用 `--release-plan FILE`。Zigui 沿用上面的独立 CLI 入口，原打包脚本与本地版本确认分开。历史设计与发布范围见[工具链验收归档](../../../docs/archive/toolchain/19-Zig开发工具链实施任务列表.md)。
+
 ## Portico 发布试运行 R02
 
 [脚本变更 `e636806..3ea45f1`](https://github.com/ouraihub/portico/compare/e6368069f95401d3c8f999c05b65852fb5fa1887..3ea45f1acc9139b78bed5840b622c8582c65baa5)为根目录和四个示例引入统一的 BAT 入口，桌面 Workbench 的原 BAT/PowerShell 发布链由新的 `scripts/build-app.bat` 接手。五份 `zig-publish.json` 已回迁 Portico 主工作树，版本见[兼容矩阵](../compatibility.md)。在下表各项目根执行，无需试验工作树。BAT 是正式发布入口。
