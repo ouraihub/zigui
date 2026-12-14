@@ -3,6 +3,7 @@ const std = @import("std");
 
 pub fn addWorkbench(
     b: *std.Build,
+    release: @import("build_release.zig"),
     target: std.Build.ResolvedTarget,
     optimize: std.builtin.OptimizeMode,
     ui: *std.Build.Module,
@@ -54,15 +55,7 @@ pub fn addWorkbench(
         },
     });
     const update_options = b.addOptions();
-    var manifest_diagnostics: std.zon.parse.Diagnostics = undefined;
-    const manifest = std.zon.parse.fromSlice(struct { version: []const u8 }, .{
-        .gpa = b.allocator,
-        .arena = b.allocator,
-        .source = @embedFile("../build.zig.zon"),
-        .diagnostics = &manifest_diagnostics,
-        .ignore_unknown_fields = true,
-    }) catch @panic("could not read build.zig.zon version");
-    update_options.addOption([]const u8, "version", manifest.version);
+    update_options.addOption([]const u8, "version", release.version);
     update.addOptions("autocode_update_options", update_options);
     const locale = b.createModule(.{
         .root_source_file = b.path("app/autocode/i18n/root.zig"),
@@ -387,6 +380,7 @@ pub fn addWorkbench(
     exe.root_module.linkSystemLibrary("ole32", .{});
     exe.root_module.linkSystemLibrary("shlwapi", .{});
     exe.root_module.linkSystemLibrary("advapi32", .{});
+    exe.root_module.addWin32ResourceFile(.{ .file = release.resource });
     const icon_dir = "app/autocode/platform/windows/";
     exe.root_module.addWin32ResourceFile(.{
         .file = b.path(icon_dir ++ "autocode.rc"),
@@ -473,6 +467,7 @@ pub fn addWorkbench(
         }),
     });
     extension_cli.subsystem = .console;
+    extension_cli.root_module.addWin32ResourceFile(.{ .file = release.resource });
     check.dependOn(&extension_cli.step);
     b.getInstallStep().dependOn(&b.addInstallArtifact(extension_cli, .{
         .dest_dir = .{ .override = .prefix },

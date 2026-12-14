@@ -6,16 +6,16 @@
     { "program": "zig", "args": ["fmt", "--check", "build.zig", "app", "pkg/ui/src"] }
   ],
   "build": [
-    { "program": "zig", "args": ["build", "{target}", "{optimize}", "--prefix", "zig-out/publish", "--prefix-exe-dir", ".", "install"] }
+    { "program": "zig", "args": ["build", "{target}", "{optimize}", "{release-version}", "--prefix", "zig-out/publish", "--prefix-exe-dir", ".", "install"] }
   ],
   "smoke": [
     { "program": "zig-out/publish/demos/zigui-demo.exe", "args": ["--hidden-smoke"] },
     { "program": "zig-out/publish/autocode.exe", "args": ["--hidden-smoke"] }
   ],
   "artifacts": [
-    { "source": "zig-out/publish/demos/zigui-demo.exe", "destination": "demos/zigui-demo.exe", "kind": "pe-x64", "subsystem": 2 },
-    { "source": "zig-out/publish/autocode.exe", "destination": "autocode.exe", "kind": "pe-x64", "subsystem": 2 },
-    { "source": "zig-out/publish/autocode-extensions.exe", "destination": "autocode-extensions.exe", "kind": "pe-x64", "subsystem": 3 },
+    { "source": "zig-out/publish/demos/zigui-demo.exe", "destination": "demos/zigui-demo.exe", "kind": "pe-x64", "subsystem": 2, "check_release_version": true },
+    { "source": "zig-out/publish/autocode.exe", "destination": "autocode.exe", "kind": "pe-x64", "subsystem": 2, "check_release_version": true },
+    { "source": "zig-out/publish/autocode-extensions.exe", "destination": "autocode-extensions.exe", "kind": "pe-x64", "subsystem": 3, "check_release_version": true },
     { "source": "zig-out/publish/licenses/Symbols-LICENSE.txt", "destination": "licenses/Symbols-LICENSE.txt", "kind": "license" }
   ],
   "assets": [

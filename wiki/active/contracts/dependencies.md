@@ -7,6 +7,7 @@ updated: 2026-12-14
 code_refs:
   - build.zig
   - tools/build_support.zig
+  - pkg/ui/src/root.zig
   - tools/build_autocode.zig
 contract_refs:
   - docs/archive/ecosystem/15-Zig应用生态统一概要设计.md

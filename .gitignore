@@ -1,6 +1,7 @@
 .zig-cache/
 zig-out/
 /zig-pkg/
+/.zig-release/
 /dist/
 tests/snapshots/*.actual.png
 tests/snapshots/*.diff.png

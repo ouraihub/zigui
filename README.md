@@ -22,6 +22,33 @@
 
 各项目的正式入口、产物和保护范围见[打包契约](wiki/active/contracts/packaging.md)。给其他项目适配脚本时参考 [Windows 打包与清理规范](docs/topics/13-Windows打包与清理规范.md)。
 
+## 版本发布（审核式）
+
+`zig build release` **只生成计划**，不改版本、不提交、不打标签。发布使用 PATH 上的 [zig-release](https://github.com/topaihub/zig-release)、[zig-wiki](https://github.com/ouraihub/zig-wiki) 和 [zig-publish](https://github.com/ouraihub/zig-publish)，不把它们引入公共包。需要支持 `initialBase`、`reviewedOnly` 和 `check_release_version` 的版本；旧 CLI 不适用。普通编译和 BAT 打包不需要这三个工具。
+
+在干净的非浅克隆根目录操作，先同步全部标签，确认 `origin`、分支和待发提交。首次按[配置](zig-release.json)的历史分界审核，**不是**把 ZON 里的开发版本当作已发布标签。下面用 PowerShell 7.3+ 演示，版本策略可换成 `minor`、`major` 或明确的三段版本号。
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+zig-publish check
+zig build release -- --bump patch
+$plan = '.zig-release/plan.json'
+$p = Get-Content -Raw $plan | ConvertFrom-Json
+$p | Select-Object base_ref,code_head,proposed_version,proposed_tag,changelog_preview
+zig-wiki report --release-plan $plan
+```
+
+对照 [发布契约](wiki/active/contracts/packaging.md#发布计划与构建凭证)审核范围、变更说明和每条验证证据。未解决的阻塞项不得继续。通过[Windows 严格发布测试](wiki/active/zigui/engineering.md#windows-发布前置条件)和必需的人工验收后，再构建该计划的候选包：
+
+```powershell
+zig build test-release -Dtarget=x86_64-windows-gnu -Doptimize=ReleaseSafe "-Drelease-version=$($p.proposed_version)" --summary all
+zig-publish build --release-plan $plan --mode none
+zig-publish verify --release-plan $plan
+```
+
+核对 `dist/` 后仅在授权发版时执行 `zig build release-finalize -- --yes`。它会复核计划、Wiki、EXE 版本和构建凭证，更新 `build.zig.zon` 与 `CHANGELOG.md`，生成本地提交和标签。不会自动推送或创建 GitHub Release。计划文件不覆盖；下轮先将旧计划移出默认路径。失败先查工作树、提交和标签，不盲目重试。
+
 ## 语言与调试
 
 - 在可信工作区中，调试面板的「+」打开「运行 / 调试 / 附加 / 启动」；选择任务或启动目标后直接执行，无需再次授权。

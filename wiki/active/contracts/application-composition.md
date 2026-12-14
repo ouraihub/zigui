@@ -7,6 +7,7 @@ updated: 2026-12-14
 code_refs:
   - build.zig
   - examples/ecosystem/build.zig
+  - examples/ecosystem/build.zig.zon
   - examples/ecosystem/src/ # optional UI/HTTP adapters and domain
   - examples/ecosystem/tests/main.zig
 contract_refs:

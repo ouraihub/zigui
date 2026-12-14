@@ -8,6 +8,9 @@ code_refs:
   - scripts/build-app.bat
   - scripts/clean.bat
   - tools/build_autocode.zig
+  - tools/build_release.zig
+  - app/autocode/features/update_check.zig
+  - zig-release.json
   - tools/build_default_icons.zig
   - zig-publish.json
 contract_refs:
@@ -37,7 +40,11 @@ R04 对照后，Zigui 与 Portico 的正式入口继续使用 `scripts/build-app
 
 ## 发布计划与构建凭证
 
-使用 `zig-release finalize` 前，从干净的项目根运行 `zig-publish build --release-plan .zig-release/plan.json`，随后用相同计划执行 `zig-publish verify --release-plan .zig-release/plan.json`。构建凭证保留在本地 `zig-out/zig-publish-receipt.json`，记录代码提交、计划和清单摘要、目标及已安装产物的摘要，不提交。仅有普通 `verify` 结果或上轮 `dist` 不能作为本轮构建证明。凭证依赖可信的本地构建环境，不是签名。计划工作流不替代正式 BAT 发布和严格测试门禁。
+Zigui 通过[独立 CLI](../../../README.md#版本发布审核式)管理版本，BAT 仍是日常正式打包入口。审核式版本发布使用计划绑定的候选包，不能用普通 BAT 输出代替凭证，也不能在确认前用 BAT 重装 `dist/`。
+
+- **范围**：[配置](../../../zig-release.json)指定 `initialBase` 为最后一笔旧协议提交 `7ed288ecf5f63a22a17945fb699347c9b2f8b854`。该提交及其祖先不进入提交审核或自动更新日志，不代表它们通过审核。首次计划需确认 `base_ref` 为此完整 SHA，逐笔检查之后的非合并提交，包括 `34f1a6c` 和 `749bf5c`。没有可达版本标签时按 `0.0.0` 计算首次递增；有真实版本标签后按标签起算。不得移动分界来跳过新提交，不得用临时标签代替历史审核。
+- **版本**：`zig build release` 生成计划，`zig-publish build --release-plan .zig-release/plan.json` 将 `proposed_version` 作为 `-Drelease-version` 传给构建。AutoCode 更新检查和三个 EXE 的 Windows 版本资源使用同一输入。普通编译仍取 `build.zig.zon`，即使存在旧计划。版本为三段十进制数，每段不超过 65535，PE 文件和产品版本的第 4 段固定为 0。
+- **核验**：安装前和 `zig-publish verify --release-plan .zig-release/plan.json` 均核对三份 PE 版本。`zig-out/zig-publish-receipt.json` 绑定代码提交、计划和清单摘要、目标及已安装文件摘要；凭证只在可信本机有效，不提交，不是签名。`reviewedOnly` 禁用传统交互入口。`release-finalize` 用同一配置重算标签与计划，并复查 Wiki、影响报告和凭证；不能代替严格测试、人工验收和发布批准。
 
 ## Portico 发布试运行 R02
 

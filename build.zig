@@ -5,6 +5,7 @@ const std = @import("std");
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    const release = @import("tools/build_release.zig").init(b);
 
     const base = b.addModule("zigui_base", .{
         .root_source_file = b.path("pkg/base/src/root.zig"),
@@ -99,6 +100,13 @@ pub fn build(b: *std.Build) void {
 
     const suites = @import("tools/build_test_policy.zig").Suites.init(b, target, snapshot_update);
     const test_step = suites.common;
+    const version_tests = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("tools/build_release.zig"),
+        .target = b.graph.host,
+    }) }));
+    b.step("test-release-version", "Check Windows release version bounds")
+        .dependOn(&version_tests.step);
+    test_step.dependOn(&version_tests.step);
     const check = b.step("check", "Check source layout and compile without running product tests");
     const layout = b.addRunArtifact(b.addExecutable(.{
         .name = "check-layout",
@@ -190,6 +198,7 @@ pub fn build(b: *std.Build) void {
     );
     @import("tools/build_autocode.zig").addWorkbench(
         b,
+        release,
         target,
         optimize,
         ui,
@@ -228,6 +237,7 @@ pub fn build(b: *std.Build) void {
     if (target.result.os.tag == .windows) {
         const demo = addTool(b, "demo", "Open the controls and IME demo", deps);
         demo.subsystem = .windows;
+        demo.root_module.addWin32ResourceFile(.{ .file = release.resource });
         demo.root_module.addImport("autocode_runtime_dirs", b.createModule(.{
             .root_source_file = b.path("app/autocode/startup/runtime_dirs.zig"),
             .target = target,

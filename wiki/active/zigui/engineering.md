@@ -10,6 +10,7 @@ code_refs:
   - scripts/build-app.bat
   - pkg/base/src/log.zig
 contract_refs:
+  - docs/ # 读者指南、专题、任务和归档的目录边界与迁移
   - docs/topics/13-Windows打包与清理规范.md
   - wiki/active/zigui/architecture.md
 supersedes: [archive.zigui.05]
@@ -256,6 +257,8 @@ verified_by:
 - **素材可移植**。仓库内置 SVG 必测；Rust 图标兼容测试用 `zig build test-svg-reference -Dsvg-reference=<file_icons目录>`，不要硬编码开发机路径。显式运行但未配置、目录不可读、素材无效或数量不足均失败。
 
 ### Windows 发布前置条件
+
+普通 BAT 打包不创建版本。正式版本使用[审核式发布](../contracts/packaging.md#发布计划与构建凭证)，按计划目标版本执行下列严格验证；读者指南、任务和归档的迁移须复核索引和证据路径。
 
 - 使用本地固定磁盘上的临时目录。Windows 发布账户须已获创建符号链接的权限，或运行在允许创建非特权链接的开发者模式下。测试不修改机器策略。先运行 `zig build test-integration -Dstrict-tests=true` 验证真实文件、目录链接及工具。
 - `AUTOCODE_TEST_ZLS` 指向可信、兼容的本机 `zls.exe` 绝对路径（Zig 0.17.1 对应 [ZLS 0.17.0](https://github.com/zigtools/zls/releases/tag/0.17.0)）；未设置可在日常测试中跳过，配置错误不可跳过。Prettier 变更拒绝用例使用隔离夹具，不需要安装真实 Prettier。

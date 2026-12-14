@@ -26,7 +26,7 @@ supersedes: []
 
 Zigui 的[包清单证据](../summaries/zigui-7ed288e.md)仅支持该基线的包版本和最低 Zig 版本。正式发布使用的编译器另按[工程规范 §1](zigui/engineering.md#1-工具与格式)核验。
 
-`../zig-wiki` 和 `../zig-publish` 是独立本机工具，分别检查知识库和交付文件。
+上表是试运行快照，不是当前发布工具的最低修订。当前[审核式发布](contracts/packaging.md#发布计划与构建凭证)要求 `zig-release` 支持 `initialBase` 和 `reviewedOnly`，`zig-publish` 支持 `{release-version}` 和 `check_release_version`，`zig-wiki` 可复算 `--release-plan` 的固定范围。三者从 PATH 调用，不要求同级工作树。
 
 ### Portico Windows 发布
 

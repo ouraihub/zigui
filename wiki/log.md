@@ -43,3 +43,7 @@ W04 已批准四组迁移。现行规划、概要、P0 详细设计和工程规�
 ## [2026-12-14] review | wiki.index
 
 基于 `34f1a6cb14` 核对 8 个活动页的历史验证范围与实现入口。[系统现状](../docs/README.md)与[归档](../docs/archive/ecosystem/17-Zig应用生态统一实施任务列表.md)分开维护。全量复核使用 `zig-wiki check --format json` 和 `zig-wiki report --format json`，结果见 `docs/archive/wiki-health/2026-12-14/04.json`。
+
+## [2026-12-14] update | contracts.packaging
+
+基于 `749bf5c` 接入[审核式发布](active/contracts/packaging.md#发布计划与构建凭证)。首轮从旧协议分界 `7ed288e` 后检查，版本以计划为准。复核入口：`zig-wiki report --release-plan .zig-release/plan.json` 和 `zig-publish verify --release-plan .zig-release/plan.json`。
