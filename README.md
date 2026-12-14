@@ -1,5 +1,9 @@
 # AutoCode
 
+[Wiki 索引](wiki/index.md) · [规划](wiki/active/zigui/plan.md) · [概要](wiki/active/zigui/architecture.md) · [P0 详细设计](wiki/active/zigui/p0.md) · [工程规范](wiki/active/zigui/engineering.md)
+
+**生态计划交接**：从[第 17 号实施清单](docs/17-Zig应用生态统一实施任务列表.md#接手先读)查看各项目进度、阻塞、验证证据和恢复顺序。开始工作前先读[协作指引](AGENTS.md)。
+
 ## Windows 打包与清理
 
 `scripts\build-app.bat [none|light|full]` 使用 Zig 0.17.1 构建 Windows x64 ReleaseSafe，隐藏窗口冒烟通过后安装到 `dist\`。
@@ -13,6 +17,8 @@
 清理保留 `dist\`（含用户数据）、运行日志、验收截图、全局 Zig 缓存和项目依赖。构建、冒烟或安装失败时保留中间产物。
 清理失败时脚本返回非零状态，已安装的发布文件仍可使用。可单独重试 `scripts\clean.bat light`。
 直接运行 `scripts\clean.bat` 默认使用 `full`。清理前请先结束使用本地缓存的其他构建。
+
+其他项目可沿用同一发布流程和清理规则，按各自的工具链、产物和缓存路径配置脚本。[Windows 打包与清理规范](docs/13-Windows打包与清理规范.md)
 
 ## 语言与调试
 

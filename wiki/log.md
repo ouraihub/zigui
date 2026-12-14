@@ -1,0 +1,37 @@
+# Wiki Change Log
+
+## [2026-12-14] initialize | ecosystem-pilot
+
+Created the active index, maintenance protocol and initial contract pages for the ecosystem wiki pilot. No historical docs were moved; this is an overlay pilot.
+
+## [2026-12-14] verify | architecture.keep-repositories
+
+Recorded the independent framework builds and combined seat counter results in the repository boundary ADR. Verified the combined working tree with `zig build test --cache-dir <temporary directory> --summary all`.
+
+## [2026-10-10] verify | contracts.packaging
+
+同步 Portico `e636806..3ea45f1` 的产物、清理和工具链合同。隔离工作树的五个目标通过 `zig-publish check`、`zig-publish verify` 和三种清理预览。临时 Portico Wiki 以该范围运行 `zig-wiki impact --diff e636806..3ea45f1 --format json`，命中打包与工具链两页。完整结果见 [R02 验收记录](../docs/17-Zig应用生态统一实施任务列表.md)。
+
+## [2026-12-14] verify | contracts.autocode-markdown
+
+将 `b35f1fd..4c8bce4` 的 Markdown 解析、渲染和导航变更关联到产品任务 A04。`zig-wiki impact --diff b35f1fd..4c8bce4` 和五个相关 Zig 测试目标通过。详见 [R01 验收记录](../docs/17-Zig应用生态统一实施任务列表.md#2026-12-14--r01--autocode-markdown-试运行验收)。
+
+## [2026-12-14] review | architecture.keep-repositories
+
+基于 R03 的独立消费与应用组合结果、R04 的冷构建与发布维护成本，维持 Zigui、Portico 独立仓库及独立发布。复评条件见 [仓库边界 ADR](active/decisions/architecture.keep-repositories.md#repository-review-r05)。
+
+## [2026-12-14] migrate | zigui.plan
+
+W04 已批准四组迁移。现行规划、概要、P0 详细设计和工程规范见[索引](index.md#zigui-现行设计与规范)。原版按工作树内容归档，保留历史表述，重定位相对链接。检查入口：`zig-wiki check --format json`。
+
+## [2026-12-14] ingest | zigui.manifest.7ed288e
+
+从 `7ed288ecf5f63a22a17945fb699347c9b2f8b854` 导入包清单原件。[来源摘要](summaries/zigui-7ed288e.md)区分最低版本声明和发布资格；兼容矩阵补充出处，未调整支持范围。原件用 `sha256sum -c -` 复核，链接用 `zig-wiki check --format json` 检查。
+
+## [2026-12-14] review | wiki.health
+
+在 `7ed288ecf5f63a22a17945fb699347c9b2f8b854` 基础上的本地工作树使用 `zig-wiki report --format json` 进行两轮全量巡检。第一轮为 W07 后的基线，第二轮纳入[巡检说明](schema/health-report.md)和导航。报告归档在 `docs/wiki-health/2026-12-14/`，不参与 Wiki 扫描。
+
+## [2026-12-14] update | contracts.packaging
+
+发布计划改用绑定代码和安装文件摘要的[构建凭证](active/contracts/packaging.md#发布计划与构建凭证)。在临时仓库使用 `python tests/release_flow.py` 验证三工具交接，普通 `verify` 不代替计划验收。

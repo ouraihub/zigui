@@ -1,0 +1,11 @@
+.{
+    .name = .ecosystem,
+    .version = "0.1.0",
+    .fingerprint = 0xabe8fb39d693a3d9,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .zigui = .{ .path = "../.." },
+        .portico = .{ .path = "../../../portico" },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "src", "tests", "README.md" },
+}

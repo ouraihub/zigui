@@ -1,0 +1,61 @@
+---
+id: contracts.dependencies
+kind: contract
+status: active
+owner: ecosystem
+updated: 2026-12-14
+code_refs:
+  - build.zig
+  - tools/build_support.zig
+  - tools/build_autocode.zig
+contract_refs:
+  - docs/15-Zig应用生态统一概要设计.md
+verified_by:
+  - 7ed288ecf5f63a22a17945fb699347c9b2f8b854
+supersedes: []
+---
+
+# 框架模块依赖
+
+箭头从导入者到被导入者。仅画公共模块关键直接边，不把产品内部模块或测试依赖算进运行时。版本见[矩阵](../compatibility.md)。
+
+```mermaid
+flowchart LR
+  zigui_model_services_view --> zigui_ui
+  zigui_package_install_view --> zigui_ui
+  zigui_ui --> zigui_base
+  zigui_ui --> zigui_svg
+  zigui_net --> zigui_base
+  zigui_package_install --> zigui_proc
+  zigui_db --> sqlite_c
+  zigui_markdown
+  zigui_text
+  zigui_toml
+  portico --> app
+  app --> server
+  app --> middleware
+  app --> config
+  server --> router
+  server --> di
+  di --> log
+  middleware --> extract
+  router --> extract
+  router --> base
+  extract --> response
+  response --> core
+  portico_sql --> myzql
+  portico_sql --> log
+  portico_sql --> core
+  portico_desktop
+```
+
+Portico `build.zig` 的 `portico` 门面还直接公开 base/router/di/middleware/extract/response/log/config/core/testing/server；`testing` 依赖 base。SQL 仅显式启用；SQLite 由调用方注入。desktop 按平台选 WebView2 / WebKitGTK，既不是 server 的依赖，也不是原生 UI 的依赖。
+
+| 边界 | 禁止导入 | 替代方式 |
+|---|---|---|
+| Zigui 公共模块 | Portico、Autocode、发布工具 | 产品组合根注入服务 |
+| Portico 公共模块 | Zigui、示例、发布工具 | 应用注册路由和协议 |
+| UI、HTTP 处理器 | 对方可变状态、对方资源句柄 | 请求值、意图和带代次的结果 |
+| 领域合同 | Win32、SQL 驱动、WebView | 适配器管理 I/O 与生命周期 |
+
+调整任一 `addImport` 时同时核对[仓库边界决策](../decisions/architecture.keep-repositories.md)、[组合边界](application-composition.md)和独立消费者构建，不据同名类型抽公共包。

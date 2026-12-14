@@ -4,7 +4,7 @@
 
 ## 1. 入口与参考范围
 
-- 实现仓库：`zigui/`。在 `app/autocode/` 下，`main.zig` 装配应用，`startup/` 处理启动，`workbench.zig` 调度帧，`host/<功能>/` 协调任务与窗口，`shell/<功能>/` 负责视图。新增文件先查[目录归属表](05-工程规范.md#autocode-文件归属含-ai-生成代码)和[概要设计 §8](02-概要设计.md#8-autocode-应用结构)。
+- 实现仓库：`zigui/`。在 `app/autocode/` 下，`main.zig` 装配应用，`startup/` 处理启动，`workbench.zig` 调度帧，`host/<功能>/` 协调任务与窗口，`shell/<功能>/` 负责视图。新增文件先查[目录归属表](../wiki/active/zigui/engineering.md#autocode-文件归属含-ai-生成代码)和[概要设计 §8](../wiki/active/zigui/architecture.md#8-autocode-应用结构)。
 - 只读参考：`E:/workspace/autocode-dev/autocode`，Zed 派生的 Rust 版，使用 GPUI。源码表路径相对此参考根目录，按符号定位。交互独立实现；活动栏的项目和管理使用原版 SVG，Agent 对话使用 Tabler Cat。
 - 视觉目标：图 2 的深色对话工作台。窄活动栏、可搜索的左侧会话列表、中央会话标签和限宽正文、底部输入框，以及仅占中央列的终端。文件树及预览从活动栏进入；截图不用于推断实际字体或 DPI。
 
@@ -137,7 +137,7 @@ Rust 参考：`editor/src/editor.rs::register_visible_buffers` 注册文档，`a
    键盘激活、焦点返回、右键和拖放；未执行的项留空。通过 `scripts\build-app.bat` 发布到 `dist/`。
 
 任务状态与当前入口见 [实施任务列表](04-实施任务列表.md)，产品范围和依赖顺序见
-[规划设计](01-规划设计.md)。A01 已完成的是基础外壳，不代表六项入口或交互已复刻。
+[规划设计](../wiki/active/zigui/plan.md)。A01 已完成的是基础外壳，不代表六项入口或交互已复刻。
 
 ## 8. 产品用例如何驱动 `pkg/`
 

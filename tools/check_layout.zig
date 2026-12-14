@@ -12,14 +12,22 @@ pub fn main(init: std.process.Init) !void {
     for ([_][]const u8{ "app", "pkg", "tools", "tests", "examples" }) |root| {
         const dir = try cwd.openDir(io, root, .{ .iterate = true, .follow_symlinks = false });
         defer dir.close(io);
-        var walker = try dir.walk(gpa);
+        var walker = try dir.walkSelectively(gpa);
         defer walker.deinit();
         while (try walker.next(io)) |entry| {
+            if (entry.kind == .directory) {
+                // Standalone examples have their own generated build trees.
+                if (std.mem.eql(u8, root, "examples") and
+                    (std.mem.eql(u8, entry.basename, ".zig-cache") or
+                    std.mem.eql(u8, entry.basename, "zig-out") or
+                    std.mem.eql(u8, entry.basename, "zig-pkg"))) continue;
+                try walker.enter(io, entry);
+                continue;
+            }
             if (entry.kind != .file or !std.mem.endsWith(u8, entry.basename, ".zig")) continue;
             if (std.mem.eql(u8, root, "app") and !allowed(entry.path)) {
-                std.debug.print("app/{s}: choose a feature directory (docs/05 section 4)\n", .{
-                    entry.path,
-                });
+                const guide = "wiki/active/zigui/engineering.md section 4";
+                std.debug.print("app/{s}: choose a feature directory ({s})\n", .{ entry.path, guide });
                 failed = true;
             }
             if (try oversized(dir, io, entry.path, root)) failed = true;

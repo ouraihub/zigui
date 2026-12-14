@@ -1,5 +1,6 @@
 //! zigui's immediate-mode native UI. A view is a function of the app's state, run again on
-//! every event; widget state is kept by box id between frames. See docs/02-概要设计.md §3.
+//! every event; widget state is kept by box id between frames. See wiki/active/zigui/architecture.md
+//! §3 for the frame loop.
 const widgets = @import("widgets.zig");
 const canvas_mod = @import("canvas.zig");
 const controls = @import("controls.zig");

@@ -1,5 +1,5 @@
 //! zigui: one build for every package. Each package is a module that imports only the modules
-//! declared here, which is how the dependency direction in docs/02-概要设计.md is enforced.
+//! declared here. See wiki/active/zigui/architecture.md §2 for the dependency rules.
 const std = @import("std");
 
 pub fn build(b: *std.Build) void {

@@ -6,7 +6,8 @@
 //!
 //! Field values are checked at compile time: integers, floats, booleans, enums (including
 //! `Code`, `TraceId`, and `SpanId`) and constants from `safe`. A runtime string, slice or
-//! arbitrary struct does not compile, keeping user data out of logs by default. See docs/05 §8.
+//! arbitrary struct does not compile, keeping user data out of logs by default.
+//! See wiki/active/zigui/engineering.md §8.
 const std = @import("std");
 const failure = @import("failure.zig");
 const records = @import("log_record.zig");

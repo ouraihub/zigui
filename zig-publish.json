@@ -1,0 +1,50 @@
+{
+  "toolchain": { "zig": "0.17.1" },
+  "target": "x86_64-windows-gnu",
+  "optimize": "ReleaseSafe",
+  "verify": [
+    { "program": "zig", "args": ["fmt", "--check", "build.zig", "app", "pkg/ui/src"] }
+  ],
+  "build": [
+    { "program": "zig", "args": ["build", "{target}", "{optimize}", "--prefix", "zig-out/publish", "--prefix-exe-dir", ".", "install"] }
+  ],
+  "smoke": [
+    { "program": "zig-out/publish/demos/zigui-demo.exe", "args": ["--hidden-smoke"] },
+    { "program": "zig-out/publish/autocode.exe", "args": ["--hidden-smoke"] }
+  ],
+  "artifacts": [
+    { "source": "zig-out/publish/demos/zigui-demo.exe", "destination": "demos/zigui-demo.exe", "kind": "pe-x64", "subsystem": 2 },
+    { "source": "zig-out/publish/autocode.exe", "destination": "autocode.exe", "kind": "pe-x64", "subsystem": 2 },
+    { "source": "zig-out/publish/autocode-extensions.exe", "destination": "autocode-extensions.exe", "kind": "pe-x64", "subsystem": 3 },
+    { "source": "zig-out/publish/licenses/Symbols-LICENSE.txt", "destination": "licenses/Symbols-LICENSE.txt", "kind": "license" }
+  ],
+  "assets": [
+    { "index": "examples/extensions/catppuccin", "source": "zig-out/publish/catalog/catppuccin", "destination": "catalog/catppuccin", "suffixes": ["extension.toml", "LICENSE", ".json"] },
+    { "index": "examples/extensions/zig", "source": "zig-out/publish/catalog/zig", "destination": "catalog/zig", "suffixes": [".toml", ".scm", "LICENSE"] },
+    { "index": "examples/extensions/platformio", "source": "zig-out/publish/catalog/platformio", "destination": "catalog/platformio", "suffixes": [".toml", ".scm", "LICENSE"] },
+    { "index": "examples/extensions/c-cpp", "source": "zig-out/publish/catalog/c-cpp", "destination": "catalog/c-cpp", "suffixes": [".toml", ".scm", "LICENSE"] },
+    { "index": "examples/extensions/csharp", "source": "zig-out/publish/catalog/csharp", "destination": "catalog/csharp", "suffixes": [".toml", ".scm", "LICENSE"] },
+    { "index": "examples/extensions/python", "source": "zig-out/publish/catalog/python", "destination": "catalog/python", "suffixes": [".toml", ".scm", "LICENSE"] },
+    { "index": "examples/extensions/typescript", "source": "zig-out/publish/catalog/typescript", "destination": "catalog/typescript", "suffixes": [".toml", ".scm", "LICENSE"] },
+    { "index": "examples/extensions/css", "source": "zig-out/publish/catalog/css", "destination": "catalog/css", "suffixes": [".toml", ".scm", "LICENSE"] },
+    { "index": "examples/extensions/svelte", "source": "zig-out/publish/catalog/svelte", "destination": "catalog/svelte", "suffixes": [".toml", ".scm", "LICENSE"] },
+    { "index": "examples/extensions/tailwindcss", "source": "zig-out/publish/catalog/tailwindcss", "destination": "catalog/tailwindcss", "suffixes": [".toml", ".scm", "LICENSE"] },
+    { "index": "examples/extensions/astro", "source": "zig-out/publish/catalog/astro", "destination": "catalog/astro", "suffixes": [".toml", ".scm", "LICENSE"] },
+    { "index": "examples/extensions/keil-task-in-autocode", "source": "zig-out/publish/catalog/keil-task-in-autocode", "destination": "catalog/keil-task-in-autocode", "suffixes": ["extension.toml"] },
+    { "index": "examples/extensions/catppuccin-icons", "source": "zig-out/publish/catalog/catppuccin-icons", "destination": "catalog/catppuccin-icons", "suffixes": ["extension.toml", "LICENSE", ".json", ".svg"] }
+  ],
+  "preserve": ["dist/data", "dist/logs", "dist/demos/data", "dist/demos/logs"],
+  "clean": {
+    "light": [".zig-cache"],
+    "full": [
+      ".zig-cache",
+      "zig-out/publish/autocode.exe", "zig-out/publish/autocode-extensions.exe", "zig-out/publish/demos/zigui-demo.exe",
+      "zig-out/zigui-demo.exe", "zig-out/zigui-demo.pdb", "zig-out/demo.pdb", "zig-out/autocode.exe", "zig-out/autocode.pdb", "zig-out/autocode-extensions.exe", "zig-out/autocode-extensions.pdb",
+      "zig-out/bin/zigui-demo.exe", "zig-out/bin/zigui-demo.pdb", "zig-out/bin/demo.pdb", "zig-out/bin/autocode.exe", "zig-out/bin/autocode.pdb", "zig-out/bin/autocode-extensions.exe", "zig-out/bin/autocode-extensions.pdb",
+      "zig-out/bin/demos/zigui-demo.exe", "zig-out/bin/demos/zigui-demo.pdb", "zig-out/bin/demos/demo.pdb", "zig-out/bin/demos/autocode.exe", "zig-out/bin/demos/autocode.pdb", "zig-out/bin/demos/autocode-extensions.exe", "zig-out/bin/demos/autocode-extensions.pdb",
+      "zig-out/demos/zigui-demo.exe", "zig-out/demos/zigui-demo.pdb", "zig-out/demos/demo.pdb", "zig-out/demos/autocode.exe", "zig-out/demos/autocode.pdb", "zig-out/demos/autocode-extensions.exe", "zig-out/demos/autocode-extensions.pdb",
+      "zig-out/acceptance-release/zigui-demo.exe", "zig-out/acceptance-release/zigui-demo.pdb", "zig-out/acceptance-release/demo.pdb", "zig-out/acceptance-release/autocode.exe", "zig-out/acceptance-release/autocode.pdb", "zig-out/acceptance-release/autocode-extensions.exe", "zig-out/acceptance-release/autocode-extensions.pdb",
+      "zig-out/acceptance-release/bin/zigui-demo.exe", "zig-out/acceptance-release/bin/zigui-demo.pdb", "zig-out/acceptance-release/bin/demo.pdb", "zig-out/acceptance-release/bin/autocode.exe", "zig-out/acceptance-release/bin/autocode.pdb", "zig-out/acceptance-release/bin/autocode-extensions.exe", "zig-out/acceptance-release/bin/autocode-extensions.pdb"
+    ]
+  }
+}
