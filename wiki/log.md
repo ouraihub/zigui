@@ -47,3 +47,9 @@ W04 已批准四组迁移。现行规划、概要、P0 详细设计和工程规�
 ## [2026-12-14] update | contracts.packaging
 
 基于 `749bf5c` 接入[审核式发布](active/contracts/packaging.md#发布计划与构建凭证)。首轮从旧协议分界 `7ed288e` 后检查，版本以计划为准。复核入口：`zig-wiki report --release-plan .zig-release/plan.json` 和 `zig-publish verify --release-plan .zig-release/plan.json`。
+
+## [2026-12-14] review | contracts.runtime
+
+`v0.0.1` 候选 `7ed288e..59cb691` 的 `zig-wiki report --release-plan .zig-release/candidate.json` 命中 11 页、56 个路径。82 条引用中 81 条确认（包括 10 个迁移前路径），1 条澄清[组合示例的退出顺序](active/contracts/runtime.md)：监听器不借用窗口，服务与 I/O 必须覆盖后台任务的生命周期。窗口析构顺序依据源码，不属于关闭测试的断言。
+
+11 条 `Verification` 在各自提交的独立检出上复跑，均退出 0。`34f1a6c`：组合测试 4/4（Portico `c84a2de`）、布局、发布清单及 Wiki；`749bf5c`：Wiki 检查和全量报告；`f789417`：版本与更新检查 5/5（输入 `1.2.3`）、布局、发布清单及 Wiki；`59cb691`：布局及格式。复跑不是提交当时的执行记录。原始报告仍按固定范围提示，不能替代实窗验收或发版批准。
