@@ -81,3 +81,7 @@ W04 已批准四组迁移。现行规划、概要、P0 详细设计和工程规�
 ## [2026-12-15] review | zigui.architecture
 
 复核 `v0.0.1..f243711` 的发布范围，将 Git 写后刷新、工作区切换及模型服务适配回归关联到[现行概要设计](active/zigui/architecture.md)。验证入口为 `zig-wiki check` 和 `zig-wiki report --planned`。
+
+## [2026-12-15] update | zigui.architecture
+
+基于 `v0.0.2` 修正[启动与日志浏览](active/zigui/architecture.md)和[下拉菜单身份](active/zigui/p0.md)。验证入口：`zig build test-autocode-agent-chat test-autocode-logging test-ui check-layout`，`zig-wiki check`。

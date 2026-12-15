@@ -286,9 +286,25 @@ test "log viewer detached switch respects pinned and live log levels" {
     settings_changes.saveGeneral(&app, .{ .log_level = .err });
     try t.expectEqual(.info, app.shell.preferences.logs.level);
     try t.expect(logger.enabled(.info));
+    threshold.store(@backingInt(base.log.Level.warn), .monotonic);
+    settings_projection.projectGeneral(&app);
+    try t.expectEqual(.warn, app.shell.preferences.logs.level);
+    try t.expectEqual(.info, config.general.log_level);
     app.log_level_pinned = false;
-    for (std.enums.values(base.log.Level)) |minimum| {
-        settings_changes.saveGeneral(&app, .{ .log_level = minimum });
+    settings_projection.projectGeneral(&app);
+    child.frame();
+    try clickWindow(child, "显示后台日志");
+    child.frame();
+    const names = [_][]const u8{ "调试", "信息", "警告", "错误" };
+    for (std.enums.values(base.log.Level), names) |minimum, name| {
+        try clickWindow(child, "日志级别");
+        try clickWindow(child, name);
+        child.frame();
+        try t.expectEqual(minimum, app.shell.preferences.logs.level);
+        try t.expectEqual(@as(u32, 0), child.ctx.duplicates);
+        var reloaded = try settings.Config.load(t.allocator, t.io, tmp.dir);
+        defer reloaded.deinit();
+        try t.expectEqual(minimum, reloaded.general.log_level);
         for (std.enums.values(base.log.Level)) |level| {
             try t.expectEqual(@backingInt(level) >= @backingInt(minimum), logger.enabled(level));
         }

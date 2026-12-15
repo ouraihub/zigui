@@ -61,21 +61,25 @@ test "log viewer shows preferences when hidden and exposes structured rows when 
     try tester.expectText("Failed 67 ms · E0009");
     try tester.expectText("23:59:59");
     try tester.expectText("00:00:00");
+    try t.expect(!tester.has("ui.search.step"));
+    try t.expectEqual(@as(u32, 0), tester.ctx.duplicates);
+    fixture.page.logs.level = .debug;
+    tester.frame(view);
     try tester.expectText("ui.search.step");
     try t.expect(!tester.has(begin));
     try tester.click("Filter by event");
     try tester.click("Failed");
     try tester.expectText("app.search.failed");
     try t.expect(!tester.has("app.search.started") and !tester.has("ui.search.step"));
-    try tester.click("Filter by layer");
+    try tester.click("Filter by module");
     try tester.click("ui");
     try tester.expectText("No matching logs.");
     try tester.click("Filter by event");
     try tester.click("All events");
     try tester.expectText("ui.search.step");
     try t.expect(!tester.has("app.search.failed"));
-    try tester.click("Filter by layer");
-    try tester.click("All layers");
+    try tester.click("Filter by module");
+    try tester.click("All modules");
 
     try tester.click("Search logs");
     tester.typeText("SEARCH.FAILED");
@@ -108,6 +112,8 @@ test "log viewer shows preferences when hidden and exposes structured rows when 
     try tester.click("Filter trace abcdef00 · app.search.failed");
     try tester.click("Filter trace abcdef00 · app.search.failed");
     try tester.expectText("ui.search.step");
+    fixture.page.logs.level = .info;
+    tester.frame(view);
     try t.expect(!tester.has("Debug"));
     try tester.click("Log level");
     try t.expect((try tester.node("Info")).semantic.button.selected.?);
@@ -119,6 +125,17 @@ test "log viewer shows preferences when hidden and exposes structured rows when 
         fixture.page.logs.level = value;
         fixture.page.logs.requested = null;
         tester.frame(view);
+        try t.expectEqual(value == .debug, tester.has("ui.search.step"));
+        try t.expectEqual(value == .debug or value == .info, tester.has("app.search.started"));
+        try t.expectEqual(value != .err, tester.has("app.search.failed"));
+        if (value == .err) {
+            try tester.expectText("Showing 0 records · Local time · refreshes every 2 s");
+            try t.expect((try tester.node("Copy current logs")).semantic.button.disabled);
+        }
+        if (value == .warn) {
+            try tester.click("Copy current logs");
+            try t.expectEqualStrings(done ++ "\n", tester.clip.text.?);
+        }
         try tester.click("Log level");
         try t.expect((try tester.node(name)).semantic.button.selected.?);
         tester.key(.escape, .{});

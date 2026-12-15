@@ -90,7 +90,8 @@ pub fn select(
         }
         media.icon(c, if (opts.compact) .chevrons else .chevron_down, null);
     }
-    box.end();
+    // Scope the popup and its focus state to this trigger, even when the list is closed.
+    defer box.end();
     if (it.clicked and !opts.disabled and !state.open) {
         state.open = true;
         state.fresh = true;

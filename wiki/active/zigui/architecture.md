@@ -9,6 +9,16 @@ code_refs:
   - tools/build_support.zig
   - tools/build_autocode.zig
   - app/autocode/main.zig
+  - app/autocode/shell/root.zig
+  - app/autocode/shell/root_test.zig
+  - app/autocode/shell/chat/conversation.zig
+  - app/autocode/shell/chat/conversation_sidebar.zig
+  - app/autocode/shell/chat/conversation_test.zig
+  - app/autocode/host/agents/conversation_history.zig
+  - app/autocode/host/settings/settings_projection.zig
+  - app/autocode/shell/logging/ # 日志级别、列表筛选和复制范围
+  - app/autocode/startup/startup_smoke.zig
+  - app/autocode/startup/startup_headless.zig
   - app/autocode/workbench.zig
   - app/autocode/host/git/git_panel_host.zig
   - app/autocode/host/git/git_actions_host.zig
@@ -112,6 +122,10 @@ verified_by:
 ## 8. Autocode 应用结构
 
 [main.zig](../../../app/autocode/main.zig) 解析启动参数、打开配置和日志目录，按设置尝试把目标转发到现有窗口。新实例装配 DirectWrite、会话、模型服务、扩展和 Shell，注册工作台帧钩子。普通启动处理目标或恢复会话，再进入窗口消息循环；隐藏冒烟与截图使用单独的无界面流程。
+
+普通启动不打开空白对话标签，也不把占位会话列入历史。没有要恢复的文档时显示欢迎页；选择历史会话或从「＋」新建后才打开对话。显式回放仍显示录制内容或导入失败提示。
+
+日志页使用生效的最低级别筛选已解析的历史记录，计数和复制均按筛选结果。模块筛选与严重程度独立。更改级别不会改写历史文件。
 
 | 用户操作 | 主要代码位置（相对 `app/autocode/`） |
 |---|---|

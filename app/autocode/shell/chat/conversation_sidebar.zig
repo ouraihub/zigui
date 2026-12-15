@@ -140,6 +140,7 @@ pub fn sidebar(self: *Conversation, c: *ui.Context, locale: Locale) bool {
     for ([_]bool{ true, false }) |pinned| {
         for (0..self.sessions.items.len + 1) |reverse| {
             const index = self.sessions.items.len - reverse;
+            if (index == 0 and self.first_reserved) continue;
             const session = self.sessionAt(index);
             if (session.deleted or session.pinned != pinned) continue;
             const name = sessionTitle(self, c, locale, index, false);
@@ -167,7 +168,13 @@ pub fn sidebar(self: *Conversation, c: *ui.Context, locale: Locale) bool {
             }
         }
     }
-    if (visible == 0) ui.text(c, text.no_matches, .{ .color = th.muted, .wrap = true });
+    if (visible == 0) {
+        const empty = if (self.search.text().len != 0)
+            text.no_matches
+        else
+            tr(locale, "No chats yet. Use + to start one.", "暂无对话，点击＋新建。");
+        ui.text(c, empty, .{ .color = th.muted, .wrap = true });
+    }
     return selected;
 }
 

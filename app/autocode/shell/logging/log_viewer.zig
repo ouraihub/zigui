@@ -89,25 +89,12 @@ pub const State = struct {
         defer card.end();
         const inner = @max(0, content_w - 2 * card_pad);
         const rows = if (self.snapshot) |s| s.rows.items else &.{};
-        const header = controls.drawHeader(
-            c,
-            l,
-            inner,
-            rows.len,
-            &self.issues,
-            self.source != null,
-            self.source != null and self.source.?.folder != null,
-        );
-        if (header.refresh) self.refresh_requested = true;
-        if (header.open) self.open_requested = true;
-        const toolbar = self.drawFilters(c, l, inner, rows);
-        const reset = self.reveal or header.changed or toolbar.changed;
-        self.reveal = false;
         const filter: data.Filter = .{
             .query = std.mem.trim(u8, self.query.?.text(), " \t\r\n"),
             .trace = self.trace,
             .trace_short = true,
             .issues = self.issues,
+            .minimum = self.level,
             .category = self.category,
             .layer = if (self.layer) |*name| name.slice() else null,
         };
@@ -118,6 +105,25 @@ pub const State = struct {
             count += 1;
         };
         const matching = visible_rows[0..count];
+        const header = controls.drawHeader(
+            c,
+            l,
+            inner,
+            count,
+            &self.issues,
+            self.source != null,
+            self.source != null and self.source.?.folder != null,
+        );
+        if (header.refresh) self.refresh_requested = true;
+        if (header.open) self.open_requested = true;
+        const toolbar = self.drawFilters(c, l, inner, rows);
+        if (header.changed or toolbar.changed) {
+            self.reveal = true;
+            c.changed = true;
+            return toolbar.focus orelse prefs.focus;
+        }
+        const reset = self.reveal;
+        self.reveal = false;
         if (self.trace) |id| {
             var hex: [16]u8 = undefined;
             const clear = c.alloc().print("{s} {s} ×", .{ tr(l, "Clear trace", "清除调用链筛选"), traceHex(&hex, id)[0..8] }) catch "";
@@ -138,7 +144,8 @@ pub const State = struct {
                 tr(l, "Loading logs…", "正在加载日志…")
             else if (rows.len == 0)
                 tr(l, "No logs yet.", "还没有日志。")
-            else if (self.issues and filter.query.len == 0 and self.category == null and self.layer == null and self.trace == null)
+            else if (self.issues and self.level != .err and filter.query.len == 0 and
+                self.category == null and self.layer == null and self.trace == null)
                 tr(l, "No warnings or errors.", "没有警告或错误。")
             else
                 tr(l, "No matching logs.", "没有符合筛选的日志。");
@@ -176,7 +183,7 @@ pub const State = struct {
         }
         var layers: [32][]const u8 = undefined;
         var n: usize = 1;
-        layers[0] = tr(l, "All layers", "全部层级");
+        layers[0] = tr(l, "All modules", "全部模块");
         if (self.layer) |*selected| {
             layers[n] = selected.slice();
             n += 1;
@@ -194,7 +201,12 @@ pub const State = struct {
         const stable = c.alloc().alloc([]const u8, n) catch return .{ .changed = changed, .focus = null };
         stable[0] = layers[0];
         for (layers[1..n], stable[1..]) |name, *out| out.* = own(c, name);
-        const layer_pick = ui.select(c, tr(l, "Filter by layer", "按层级筛选"), stable, if (self.layer == null) 0 else 1, .{ .key = "log-layers", .width = @min(width, menu_w), .compact = true });
+        const module_label = tr(l, "Filter by module", "按模块筛选");
+        const layer_pick = ui.select(c, module_label, stable, if (self.layer == null) 0 else 1, .{
+            .key = "log-layers",
+            .width = @min(width, menu_w),
+            .compact = true,
+        });
         if (layer_pick.picked) |i| {
             self.layer = if (i == 0) null else Layer.init(stable[i]);
             changed = true;

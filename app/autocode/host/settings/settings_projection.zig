@@ -112,11 +112,17 @@ pub fn projectGeneral(self: *Workbench) void {
     const viewer = &page.logs;
     if (viewer.visible != self.config.general.log_visible) self.log_refresh_at = null;
     viewer.visible = self.config.general.log_visible;
-    viewer.level = self.config.general.log_level;
     viewer.level_pinned = self.log_level_pinned;
-    if (!viewer.level_pinned) if (self.log_level_runtime) |threshold| {
-        threshold.store(@backingInt(viewer.level), .monotonic);
-    };
+    var level = self.config.general.log_level;
+    if (self.log_level_runtime) |threshold| {
+        if (viewer.level_pinned) {
+            level = @fromBackingInt(@as(u2, @intCast(threshold.load(.monotonic))));
+        } else {
+            threshold.store(@backingInt(level), .monotonic);
+        }
+    }
+    if (viewer.level != level) viewer.reveal = true;
+    viewer.level = level;
 }
 
 /// Rebinds terminal preferences after startup or configuration replacement.

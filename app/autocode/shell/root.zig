@@ -124,13 +124,13 @@ pub const Shell = struct {
     path_dialog_submit: bool = false,
     path_dialog_failed: bool = false,
 
-    /// Starts in the conversation workspace, with files available from the activity rail.
+    /// Attach the chat sidebar and show the welcome page when no chat is open.
     pub fn showConversationWorkspace(s: *Shell, chat: *Conversation, terminal: *TerminalPane) void {
         s.conversation = chat;
         s.terminal = terminal;
         s.left.panel.open = true;
         s.left.active = .conversations;
-        s.active_tab = .chat;
+        s.active_tab = if (s.hasChatTab()) .chat else .overview;
         s.workspace_open = false;
     }
 

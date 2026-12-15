@@ -25,6 +25,36 @@ const Fixture = struct {
     }
 };
 
+test "sibling dropdowns have independent overlays and restore their own focus" {
+    const Pair = struct {
+        picks: [2]usize = .{ 0, 0 },
+
+        fn draw(self: *@This(), c: *ui.Context) void {
+            for ([_][]const u8{ "First", "Second" }, &self.picks) |label, *choice| {
+                const result = ui.select(c, label, &.{ "A", "B" }, choice.*, .{});
+                if (result.picked) |index| choice.* = index;
+            }
+        }
+    };
+    var pair: Pair = .{};
+    var t = try ui.Tester.init(testing.allocator, .{});
+    defer t.deinit();
+    const view = ui.View.init(&pair, Pair.draw);
+    t.frame(view);
+    t.frame(view);
+    try testing.expectEqual(@as(u32, 0), t.ctx.duplicates);
+    try t.click("First");
+    t.key(.down, .{});
+    t.key(.enter, .{});
+    try testing.expectEqual((try t.node("First")).id, t.ctx.focus);
+    try testing.expectEqual([2]usize{ 1, 0 }, pair.picks);
+    try t.click("Second");
+    try t.click("B");
+    try testing.expectEqual((try t.node("Second")).id, t.ctx.focus);
+    try testing.expectEqual([2]usize{ 1, 1 }, pair.picks);
+    try testing.expectEqual(@as(u32, 0), t.ctx.duplicates);
+}
+
 test "keyboard opens at the current value, moves, picks and returns focus" {
     var f: Fixture = .{};
     var t = try ui.Tester.init(testing.allocator, .{ .size = .{ .w = 300, .h = 240 } });

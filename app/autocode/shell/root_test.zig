@@ -3,6 +3,34 @@ const std = @import("std");
 const ui = @import("zigui_ui");
 const shell = @import("root.zig");
 
+test "Agent Chat startup shows the welcome page until a conversation is created" {
+    const t = std.testing;
+    var chat = shell.Conversation.init(t.allocator);
+    defer chat.deinit();
+    var terminal: shell.TerminalPane = .{};
+    var app: shell.Shell = .{ .locale = .en };
+    defer app.deinit(t.allocator);
+    chat.hideEmptyInitialTab();
+    app.showConversationWorkspace(&chat, &terminal);
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 960, .h = 680 } });
+    defer tester.deinit();
+    tester.frame(ui.View.init(&app, shell.Shell.view));
+    try tester.expectText(app.locale.text(.heading));
+    try t.expect(!app.hasChatTab() and !tester.has("Write a message…"));
+    try t.expect(!tester.has("Conversations: New conversation 1"));
+    try t.expect(!tester.has("New conversation 1"));
+    try tester.expectText("No chats yet. Use + to start one.");
+    try tester.click("New conversation");
+    try tester.click("Local only");
+    try tester.expectText("New conversation 1");
+    try tester.expectText("Write a message…");
+    tester.typeText("draft");
+    try tester.click("New Chat");
+    try tester.click("OMP");
+    try t.expect(chat.activeBackend() == .omp);
+    try t.expectEqualStrings("draft", chat.first.draft.text());
+}
+
 test "Agent toolbar creates a separate OMP chat without an open project" {
     const t = std.testing;
     var chat = shell.Conversation.init(t.allocator);

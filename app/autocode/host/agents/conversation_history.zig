@@ -300,6 +300,12 @@ test "local chat history retains concurrent additions and honors deletions" {
     defer restored.deinit();
     try reader.load(&restored);
     try t.expectEqual(@as(usize, 2), restored.sessions.items.len);
+    restored.hideEmptyInitialTab();
+    try t.expect(!restored.first.tab_open);
+    restored.select(1);
+    try t.expectEqual(@as(usize, 0), try restored.newSession(.omp));
+    try t.expect(restored.activeBackend() == .omp);
+    restored.closeTab(1);
     const saved = restored.sessionAt(1);
     try t.expect(saved.pinned and !saved.tab_open);
     try t.expectEqualStrings("Unsent draft", saved.draft.text());

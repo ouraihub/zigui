@@ -162,10 +162,13 @@ pub const Filter = struct {
     /// from raw matching so short trace IDs are never searched accidentally.
     trace_short: bool = false,
     issues: bool = false,
+    minimum: Level = .debug,
     category: ?Category = null,
     layer: ?[]const u8 = null,
 
     pub fn matches(f: Filter, row: Row) bool {
+        // Keep unparsed records available for diagnosis; they have no severity.
+        if (row.level) |level| if (@backingInt(level) < @backingInt(f.minimum)) return false;
         if (f.issues and row.level != .warn and row.level != .err) return false;
         if (f.trace_invalid or (f.trace != null and row.trace != f.trace)) return false;
         if (f.category) |category| if (row.category() != category) return false;

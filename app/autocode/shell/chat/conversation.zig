@@ -93,6 +93,7 @@ pub const Conversation = struct {
     allocator: Allocator,
     // The first session is inline so opening the conversation never allocates.
     first: Session,
+    first_reserved: bool = false,
     sessions: std.ArrayList(Session) = .empty,
     active: usize = 0,
     search: ui.EditBuffer,
@@ -247,12 +248,23 @@ pub const Conversation = struct {
     }
 
     pub fn select(self: *Conversation, index: usize) void {
+        if (index == 0) self.first_reserved = false;
         self.active = index;
         self.sessionAtMut(index).tab_open = true;
         self.model_popup.open = false;
         self.model_popup.visible = false;
         self.model_refresh = false;
         self.dictation_target = null;
+    }
+
+    /// After loading history, reserve the unused inline slot for the first explicit chat.
+    pub fn hideEmptyInitialTab(self: *Conversation) void {
+        const first = &self.first;
+        if (first.kind != .local or first.backend != null or first.history_id != null or
+            first.deleted or first.pinned or first.title_override != null or
+            first.transcript.transcript().len != 0 or first.draft.text().len != 0) return;
+        first.tab_open = false;
+        self.first_reserved = true;
     }
 
     pub fn closeTab(self: *Conversation, index: usize) void {
@@ -308,7 +320,11 @@ pub const Conversation = struct {
 
     /// Creates a chat with a fixed backend. Null is a local note, not an Agent.
     pub fn newSession(self: *Conversation, backend: ?events.Backend) Allocator.Error!usize {
-        var session = Session.init(self.allocator);
+        const id = if (self.first_reserved) 0 else self.sessions.items.len + 1;
+        if (!self.first_reserved) {
+            try self.sessions.append(self.allocator, Session.init(self.allocator));
+        }
+        const session = self.sessionAtMut(id);
         session.backend = backend;
         if (backend) |engine| {
             const index = @backingInt(engine);
@@ -325,9 +341,8 @@ pub const Conversation = struct {
                 .max => .max,
             };
         }
-        try self.sessions.append(self.allocator, session);
-        self.select(self.sessions.items.len);
-        return self.active;
+        self.select(id);
+        return id;
     }
 
     pub fn activeBackend(self: *const Conversation) ?events.Backend {

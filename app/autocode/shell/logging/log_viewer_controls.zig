@@ -50,7 +50,7 @@ pub fn drawPreferences(
     const level_hint = if (prefs.level_pinned)
         tr(l, "Controlled by AUTOCODE_LOG.", "已由环境变量 AUTOCODE_LOG 指定，此处设置不生效。")
     else
-        tr(l, "Use Debug for troubleshooting. Changes apply immediately.", "排查问题时打开调试级别，立即生效。");
+        tr(l, "Show and record this level and above.", "显示并写入所选级别及以上的日志，立即生效。");
     const hint_width = if (stacked) width else width - select_width - m.gap;
     preferenceText(c, hint_width, level_label, level_hint);
     if (!stacked) ui.spacer(c);
@@ -115,7 +115,7 @@ pub fn drawHeader(
         .weight = .semibold,
     });
     ui.textf(c, .{ .size = rowFont(c), .color = c.theme.muted, .wrap = true }, "{s}{d}{s}", .{
-        tr(l, "Recent ", "最近 "),
+        tr(l, "Showing ", "显示 "),
         count,
         tr(l, " records · Local time · refreshes every 2 s", " 条 · 本地时间 · 每 2 秒刷新"),
     });

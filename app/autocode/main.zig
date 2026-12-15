@@ -124,6 +124,7 @@ pub fn main(init: std.process.Init) !void {
         chat.showReplayFailure();
         log.warn("app.replay.import_failed", .{});
     };
+    chat.hideEmptyInitialTab();
     StartupTiming.mark(&timing, .chat_history);
     var terminal: shell.TerminalPane = .{};
     var window: ui.platform.Window = undefined;

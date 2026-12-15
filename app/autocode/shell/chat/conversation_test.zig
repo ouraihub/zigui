@@ -114,6 +114,8 @@ test "a recording renders read-only while a new conversation remains editable" {
         \\{"type":"turn.completed"}
     ;
     try chat.importCodex(recording);
+    chat.hideEmptyInitialTab();
+    try t.expect(chat.first.tab_open);
     try t.expectError(error.InvalidReplay, chat.importCodex(recording ++ "\nnot JSON"));
     var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 1040, .h = 740 } });
     defer tester.deinit();

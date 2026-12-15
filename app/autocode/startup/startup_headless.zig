@@ -164,6 +164,7 @@ fn captureChatPicker(app: *Workbench, path: []const u8) !void {
     } };
     const index = try chat.newSession(.omp);
     chat.sessionAtMut(index).source = null;
+    app.shell.revealConversation(&window.ctx);
     window.frame();
     const zh = app.shell.locale == .zh_cn;
     try clickWindow(window, if (zh) "OMP · 引擎默认" else "OMP · Engine default");
