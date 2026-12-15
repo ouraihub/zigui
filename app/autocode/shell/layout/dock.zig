@@ -270,8 +270,7 @@ fn sidePane(s: *Shell, c: *ui.Context, kind: Sidebar, dock: Dock, extent: f32, p
             if (chat.history_ui.draw(chat, c, s.locale)) s.revealConversation(c);
             if (chat.history_ui.delete_request) |index| {
                 chat.history_ui.delete_request = null;
-                s.closeConversation(c, index);
-                chat.delete(index);
+                s.deleteConversation(c, index);
                 s.focus_request = .sidebar;
             }
         }

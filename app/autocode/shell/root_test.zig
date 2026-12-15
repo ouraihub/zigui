@@ -199,6 +199,27 @@ test "close active on Windows closes a tab before honoring the empty-window poli
     try t.expectEqual(@import("builtin").os.tag == .windows, tester.ctx.action == .close);
 }
 
+test "deleting the last conversation keeps the workbench open" {
+    const t = std.testing;
+    var chat = shell.Conversation.init(t.allocator);
+    defer chat.deinit();
+    var terminal: shell.TerminalPane = .{};
+    var app: shell.Shell = .{ .locale = .en };
+    defer app.deinit(t.allocator);
+    app.showConversationWorkspace(&chat, &terminal);
+    chat.hideEmptyInitialTab();
+    const index = try chat.newSession(null);
+    try chat.sessionAtMut(index).transcript.addLocal("history");
+    var tester = try ui.Tester.init(t.allocator, .{});
+    defer tester.deinit();
+    tester.frame(ui.View.init(&app, shell.Shell.view));
+    app.deleteConversation(&tester.ctx, index);
+    try t.expect(tester.ctx.action == null);
+    try t.expect(!app.hasChatTab());
+    try t.expectEqual(shell.Tab.overview, app.active_tab);
+    try t.expect(chat.sessionAt(index).deleted);
+}
+
 test "accessible navigation can be invoked with the project dock folded" {
     const t = std.testing;
     var app: shell.Shell = .{ .locale = .en };

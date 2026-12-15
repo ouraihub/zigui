@@ -191,6 +191,29 @@ pub const Shell = struct {
         c.changed = true;
     }
 
+    /// Deletes history and closes the corresponding tab as one state transition.
+    pub fn deleteConversation(s: *Shell, c: *ui.Context, index: usize) void {
+        const chat = s.conversation orelse return;
+        const active = chat.active == index;
+        chat.delete(index);
+        if (active and !s.hasChatTab()) {
+            s.center.split = null;
+            s.center.zoomed = false;
+            if (s.active_tab == .chat) {
+                s.active_tab = if (s.workspace_open)
+                    .workspace
+                else if (s.extensions_open)
+                    .extensions
+                else if (s.keymap.open)
+                    .keymap
+                else
+                    .overview;
+            }
+        }
+        s.focus_request = .center;
+        c.changed = true;
+    }
+
     pub fn canCloseActive(s: *const Shell) bool {
         return (s.active_tab == .workspace and s.workspace_open) or
             (s.active_tab == .extensions and s.extensions_open) or
