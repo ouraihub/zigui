@@ -22,8 +22,11 @@ pub const Suites = struct {
         const release = b.step("test-release", "Verify Windows release with required prerequisites");
         daily.dependOn(common);
         const enabled = target.result.os.tag == .windows and b.graph.host.result.os.tag == .windows;
+        const pinned = std.mem.eql(u8, @import("builtin").zig_version_string, "0.17.1");
         if (!enabled) {
             release.dependOn(&b.addFail("test-release requires a Windows host and target").step);
+        } else if (!pinned) {
+            release.dependOn(&b.addFail("test-release requires Zig 0.17.1").step);
         } else if (update_snapshots) {
             release.dependOn(&b.addFail("test-release cannot update snapshot baselines").step);
         } else {
@@ -39,7 +42,7 @@ pub const Suites = struct {
             .common = common,
             .daily = daily,
             .integration = integration,
-            .release = if (enabled and !update_snapshots) release else null,
+            .release = if (enabled and pinned and !update_snapshots) release else null,
             .local_policy = if (strict) required else policy(b, false),
             .release_policy = required,
         };

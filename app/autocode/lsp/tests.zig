@@ -60,11 +60,6 @@ test "[integration] local zls honors authorization, definition, diagnostics and 
     const a = t.allocator;
     var env = try t.environ.createMap(a);
     defer env.deinit();
-    const zls = env.get("AUTOCODE_TEST_ZLS") orelse
-        return @import("test_policy").missing("local ZLS", "set AUTOCODE_TEST_ZLS to zls.exe");
-    if (@import("uri.zig").localPath(zls) == null or !std.ascii.endsWithIgnoreCase(zls, ".exe"))
-        return error.InvalidZlsPath;
-    try std.Io.Dir.accessAbsolute(io, zls, .{});
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();
     var root_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
@@ -72,6 +67,13 @@ test "[integration] local zls honors authorization, definition, diagnostics and 
     try env.put("USERPROFILE", root);
     try env.put("LOCALAPPDATA", root);
     try env.put("APPDATA", root);
+    const policy = @import("test_policy");
+    const tool = @import("zls_test_tool.zig");
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const zls = try tool.locate(arena.allocator(), io, &env, tmp.dir) orelse
+        return policy.missing("local ZLS", "set AUTOCODE_TEST_ZLS or put zls.exe on PATH");
+    try tool.checkVersion(a, io, &env, root, zls, policy.strict);
     const source = "const lib = @import(\"lib.zig\");\npub const result = lib.answer;\n";
     const broken = "pub const broken = ;\n";
     try tmp.dir.writeFile(io, .{ .sub_path = "main.zig", .data = source });

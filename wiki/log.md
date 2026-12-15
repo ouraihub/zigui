@@ -89,3 +89,7 @@ W04 已批准四组迁移。现行规划、概要、P0 详细设计和工程规�
 ## [2026-12-15] update | zigui.architecture
 
 基于 `v0.0.2` 修正[启动与日志浏览](active/zigui/architecture.md)和[下拉菜单身份](active/zigui/p0.md)。验证入口：`zig build test-autocode-agent-chat test-autocode-logging test-ui check-layout`，`zig-wiki check`。
+
+## [2026-12-16] update | zigui.engineering
+
+基于 `df55aa6` 同步[工具链与平台](active/zigui/engineering.md#工具链与平台)和 [Windows 发布前置条件](active/zigui/engineering.md#windows-发布前置条件)。Scoop 是 Windows 可选安装方式；显式 ZLS 路径优先，未指定才查 PATH。验证入口：`zig build test-integration -Dstrict-tests=true`、`zig-wiki check`。

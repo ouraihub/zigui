@@ -3,10 +3,12 @@ id: zigui.engineering
 kind: standard
 status: active
 owner: zigui
-updated: 2026-12-15
+updated: 2026-12-16
 code_refs:
   - tools/check_layout.zig
   - tools/build_test_policy.zig
+  - app/autocode/lsp/tests.zig
+  - app/autocode/lsp/zls_test_tool.zig
   - scripts/build-app.bat
   - pkg/base/src/log.zig
 contract_refs:
@@ -39,6 +41,12 @@ verified_by:
 - 命名：类型 `TitleCase`，函数 `camelCase`，变量与常量 `snake_case`，文件名 `snake_case.zig`。
   一个文件就是一个类型时（`Foo.zig` + `@This()`）用 `TitleCase` 文件名。
 - 公开声明写 `///` 文档注释：职责、所有权、失效时间、线程约束、错误含义。模块头写 `//!`。
+
+### 工具链与平台
+
+- **统一版本，不限定包管理器**。从可信来源选择与宿主系统和架构匹配的发行包，核对 `zig version`。公共包开发不要求安装 ZLS；使用语言服务时再核对 `zls --version`。不要提交本机绝对路径、工具二进制或缓存。
+- **Windows** 推荐 Scoop，也可使用官方发行包。确认 Zig 0.17.1、ZLS 0.17.0 后分别执行 `scoop hold zig`、`scoop hold zls`。锁定只阻止常规升级，不会修正已装版本。候选工具链按 [TC03](../../../docs/tasks/04-实施任务列表.md#工具链维护) 隔离验收，再切换和重新锁定。安装命令见 [README](../../../README.md#开发工具链)。
+- **macOS / Linux** 可用官方发行包、Homebrew 或发行版包管理器。用 `command -v zig` 和按需运行的 `command -v zls` 核对来源；包源版本不合适时用独立版本目录。只运行当前平台支持的检查，不要求 Scoop、BAT、Windows 可执行文件或桌面集成环境。跨目标配置成功不能代替原生验收。
 
 ### 单文件行数上限
 
@@ -283,7 +291,9 @@ verified_by:
 普通 BAT 打包不创建版本。正式版本使用[审核式发布](../contracts/packaging.md#发布计划与构建凭证)，按计划目标版本执行下列严格验证；读者指南、任务和归档的迁移须复核索引和证据路径。
 
 - 使用本地固定磁盘上的临时目录。Windows 发布账户须已获创建符号链接的权限，或运行在允许创建非特权链接的开发者模式下。测试不修改机器策略。先运行 `zig build test-integration -Dstrict-tests=true` 验证真实文件、目录链接及工具。
-- `AUTOCODE_TEST_ZLS` 指向可信、兼容的本机 `zls.exe` 绝对路径（Zig 0.17.1 对应 [ZLS 0.17.0](https://github.com/zigtools/zls/releases/tag/0.17.0)）；未设置可在日常测试中跳过，配置错误不可跳过。Prettier 变更拒绝用例使用隔离夹具，不需要安装真实 Prettier。
+- **发现 ZLS**：仅 Windows 目标注册[真实语言服务测试](../../../app/autocode/lsp/tests.zig)。若设置 `AUTOCODE_TEST_ZLS`，它必须是可信的本机 `.exe` 绝对路径；空值、相对路径或文件不存在均失败，不回退。未设置才按 `PATH` 顺序查找 `zls.exe`，忽略空项和相对目录。确保搜索目录可信；仅在未配置且找不到时允许日常测试报告跳过，严格模式必须失败。
+- **核验版本**：在隔离环境对选中的程序执行 `--version`。日常测试接受与编译器主、次版本相同的稳定版；`-Dstrict-tests=true` 和 `test-release` 要求 [ZLS 0.17.0](https://github.com/zigtools/zls/releases/tag/0.17.0)，`test-release` 还要求 Zig 0.17.1。探测失败或版本不符不得换用其他候选、跳过或放宽检查。此规则仅用于测试，不改变工作台的语言服务器授权流程。
+- Prettier 变更拒绝用例使用隔离夹具，不需要安装真实 Prettier。
 - 准备 Node.js（Forma 原生及 WASM 冒烟）、DirectWrite 所需字体、D3D11 硬件和 WARP。先用 `zig build test-native` 建立并核对本机字体快照；严格验证不得新建或更新基线。
 - 正式打包前执行 `zig build test-release -Dtarget=x86_64-windows-gnu -Doptimize=ReleaseSafe --summary all`。涵盖格式、布局、编译、日常与集成、Windows 原生及 Forma 附加测试。**零失败、零跳过**才可继续；缺少必需能力应修复环境或换合格发布机，不得改用宽松命令代替。外部参考测试和人工验收另列。
 

@@ -6,6 +6,26 @@
 - **开发与维护**：[Wiki 索引](wiki/index.md)汇总现行设计、工程规范和专题资料。编码助手另读[协作指引](AGENTS.md)。
 - **产品进度**：[实施任务列表](docs/tasks/04-实施任务列表.md)记录验收状态。
 
+## 开发工具链
+
+使用 [Zig 0.17.1](https://ziglang.org/download/)。公共包开发不要求安装 ZLS；编辑器语言服务可选用 [ZLS 0.17.0](https://zigtools.org/zls/install/)。工具来源和升级要求见[工程规范](docs/05-工程规范.md#工具链与平台)。
+
+**Windows** 可使用 Scoop。仅安装缺少的工具；先核对版本，若包源版本不符请改用匹配的官方发行包，不要锁定错误版本。
+
+```powershell
+scoop install zig zls
+zig version
+zls --version
+# 确认为 0.17.1 和 0.17.0 后：
+scoop hold zig
+scoop hold zls
+zig build test-integration -Dstrict-tests=true
+```
+
+测试默认从可信的 `PATH` 查找 `zls.exe`。需要指定版本时，在当前 PowerShell 会话设置 `$env:AUTOCODE_TEST_ZLS = Join-Path (scoop prefix zls) 'zls.exe'`，或指定其他可信安装的绝对路径。显式设置优先；旧路径失效时请修正或移除该变量。用户级环境变量变更后需重新打开终端和开发工具。
+
+**macOS / Linux** 可通过官方发行包、Homebrew 或系统包管理器安装匹配的工具，将可执行文件所在目录加入 `PATH`。用 `zig version` 和按需执行的 `zls --version` 检查版本。可从 `zig build check-layout` 或 `zig build test-base` 开始；AutoCode 原生桌面与严格发布验证目前只支持 Windows。
+
 ## Windows 打包与清理
 
 `scripts\build-app.bat [none|light|full]` 使用 Zig 0.17.1 构建 Windows x64 ReleaseSafe，隐藏窗口冒烟通过后安装到 `dist\`。
