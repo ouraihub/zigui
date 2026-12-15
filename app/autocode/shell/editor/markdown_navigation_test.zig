@@ -60,7 +60,8 @@ test "Agent Chat Markdown local anchors scroll to duplicate formatted headings w
     defer page.doc.deinit();
     try page.doc.replace("[跳转](#目标-heading-1)\n\n## 目标 **Heading**\n\n");
     for (0..25) |_| try page.doc.append("more text\n\n");
-    try page.doc.append("## 目标 **Heading**\n\nfinish");
+    // An image before the formatted label gives this heading multiple content boxes.
+    try page.doc.append("> > ## ![目标 Heading](figure.png) **Heading**\n\nfinish");
     var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 320, .h = 260 } });
     defer tester.deinit();
     tester.frame(ui.View.init(&page, Page.draw));

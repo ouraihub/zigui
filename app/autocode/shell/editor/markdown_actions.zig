@@ -1,7 +1,6 @@
 //! Frame-local Markdown actions. Only the desktop host can access files or open a browser.
 const std = @import("std");
 const ui = @import("zigui_ui");
-const md = @import("zigui_markdown");
 const footnotes = @import("markdown_notes.zig");
 
 /// Host hooks are borrowed during drawing. Neither callback may retain frame bytes.
@@ -79,38 +78,36 @@ fn slug(label: []const u8, suffix: usize) u64 {
     return hash.final();
 }
 
+pub const Heading = struct { label: []const u8, id: ui.Id };
+
 /// Resolve only on demand. Repeated headings use the usual -1, -2 suffixes.
-pub fn reveal(c: *ui.Context, doc: *const md.Document, first: u32, actions: Actions) void {
+pub fn reveal(c: *ui.Context, top: ?ui.Id, headings: []const Heading, actions: Actions) void {
     const jump = actions.jump orelse return;
     const target = jump.target orelse return;
     if (actions.viewport == 0) return;
-    var counts: std.AutoHashMapUnmanaged(u64, usize) = .empty;
-    var child = first;
-    for (doc.blocks()) |block| {
-        if (block.kind == .footnote) continue;
-        const node = c.node(child);
-        child = node.next;
-        if (node.id != c.node(first).id or target != slug("", 0)) {
-            if (block.kind != .heading) continue;
-            const heading = if (block.quote_depth > 0) c.node(node.last_child) else node;
-            const label = heading.name orelse c.node(heading.first_child).name orelse
-                block.text.slice(doc.source());
-            const key = slug(label, 0);
-            const seen = counts.getOrPut(c.alloc(), key) catch return;
-            if (!seen.found_existing) seen.value_ptr.* = 0;
-            const suffix = seen.value_ptr.*;
-            seen.value_ptr.* += 1;
-            if (slug(label, suffix) != target) continue;
+    const id = if (target == slug("", 0)) top else headingTarget(c.alloc(), headings, target);
+    if (id) |found| {
+        if (!c.revealScrollChild(actions.viewport, found)) {
+            c.changed = true;
+            return;
         }
-        if (c.revealScrollChild(actions.viewport, node.id)) {
-            jump.target = null;
-            // The click may have moved its own link off screen. Don't leave a floating
-            // destination tooltip over the heading or keep Enter bound to a hidden link.
-            c.setFocus(0);
-        } else c.changed = true;
-        return;
+        // A jump can move its activating link off screen.
+        c.setFocus(0);
     }
     jump.target = null;
+}
+
+fn headingTarget(arena: std.mem.Allocator, headings: []const Heading, target: u64) ?ui.Id {
+    var counts: std.AutoHashMapUnmanaged(u64, usize) = .empty;
+    for (headings) |heading| {
+        const key = slug(heading.label, 0);
+        const seen = counts.getOrPut(arena, key) catch @panic("Markdown anchors: out of memory");
+        if (!seen.found_existing) seen.value_ptr.* = 0;
+        const suffix = seen.value_ptr.*;
+        seen.value_ptr.* += 1;
+        if (slug(heading.label, suffix) == target) return heading.id;
+    }
+    return null;
 }
 
 /// One hit rectangle per wrapped piece. Keyboard activation uses the first piece only.

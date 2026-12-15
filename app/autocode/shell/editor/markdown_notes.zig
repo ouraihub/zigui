@@ -95,7 +95,7 @@ pub const Notes = struct {
                     defer body.end();
                     var actions = typography.actions;
                     actions.notes = null;
-                    @import("markdown_inline.zig").draw(
+                    _ = @import("markdown_inline.zig").draw(
                         c,
                         body,
                         note.body,

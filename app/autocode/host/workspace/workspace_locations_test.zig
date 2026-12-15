@@ -122,7 +122,23 @@ test "file selection reuses a project; switching and canceling do not mix previe
     locations.apply(&app, .folder, "relative");
     try t.expect(app.shell.open_failed);
     try t.expectEqual(worker, app.worker.?);
+
+    // A write invalidates both the displayed snapshot and scans that started before it.
+    const Update = @import("autocode_project").WorkerUpdate;
+    app.git_panel_request.invalidateAfterWrite(&app, false);
+    var latest: Update = .{ .git_panel = .unsupported, .git_panel_generation = app.git_panel_request.generation.value };
+    defer latest.deinit(gpa);
+    app.git_panel_request.receive(&app, &latest);
+    try t.expect(app.shell.git_panel.? == .unsupported and latest.git_panel == null);
+    var stale: Update = .{ .git_panel = .unavailable, .git_panel_generation = app.git_panel_request.generation.value };
+    defer stale.deinit(gpa);
+    app.git_panel_request.invalidateAfterWrite(&app, false);
+    app.git_panel_request.receive(&app, &stale);
+    try t.expect(app.shell.git_panel == null and stale.git_panel != null);
+    stale.git_panel_generation = app.git_panel_request.generation.value;
     locations.apply(&app, .file, outside);
+    app.git_panel_request.receive(&app, &stale);
+    try t.expect(app.shell.git_panel == null and stale.git_panel != null);
     try expectPreview(&app, "second preview");
     try t.expectEqualStrings("second", app.shell.project_name.?);
     try t.expect(!app.shell.open_failed);

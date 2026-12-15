@@ -230,7 +230,8 @@ pub const TextSystem = struct {
     pub const VTable = struct {
         lineHeight: *const fn (*anyopaque, TextStyle) f32,
         width: *const fn (*anyopaque, []const u8, TextStyle) f32,
-        /// Lines of `str` no wider than `max_w` where a break exists; `max_w` may be infinite.
+        /// Explicit line breaks are retained. Soft breaks use `max_w` only when
+        /// `style.wrap` is true. Line boundaries are UTF-8 byte offsets.
         wrap: *const fn (*anyopaque, Allocator, []const u8, TextStyle, f32) Allocator.Error![]Line,
         /// The glyphs of one line at `scale` physical pixels per point, rasterizing misses.
         shapeLine: *const fn (

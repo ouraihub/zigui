@@ -74,7 +74,9 @@ pub fn render(c: *ui.Context, key: []const u8, doc: *const markdown.Document, he
 
 /// Emit one keyed root per body block. Footnotes follow the text in citation order.
 pub fn renderBlocks(c: *ui.Context, doc: *const markdown.Document, typography: Typography) void {
-    const first: u32 = @intCast(c.nodes.items.len);
+    const jumping = if (typography.actions.jump) |jump| jump.target != null else false;
+    var top: ?ui.Id = null;
+    var headings: std.ArrayList(actions.Heading) = .empty;
     var notes = @import("markdown_notes.zig").Notes.init(c.alloc(), doc, typography.locale == .zh_cn);
     var opts = typography;
     if (notes.has_definitions) opts.actions.notes = &notes;
@@ -83,13 +85,20 @@ pub fn renderBlocks(c: *ui.Context, doc: *const markdown.Document, typography: T
     for (doc.blocks(), 0..) |block, index| {
         if (block.kind == .footnote) continue;
         c.keyInt(index);
-        renderBlock(c, doc, block, opts);
+        const rendered = renderBlock(c, doc, block, opts);
+        if (jumping) {
+            if (top == null) top = rendered.id;
+            if (rendered.heading) |label| headings.append(c.alloc(), .{ .label = label, .id = rendered.id }) catch
+                @panic("Markdown anchors: out of memory");
+        }
     }
-    actions.reveal(c, doc, first, opts.actions);
+    if (jumping) actions.reveal(c, top, headings.items, opts.actions);
     notes.draw(c, doc, opts);
 }
 
-fn renderBlock(c: *ui.Context, doc: *const markdown.Document, block: markdown.Block, typography: Typography) void {
+const RenderedBlock = struct { id: ui.Id, heading: ?[]const u8 = null };
+
+fn renderBlock(c: *ui.Context, doc: *const markdown.Document, block: markdown.Block, typography: Typography) RenderedBlock {
     const th = c.theme;
     const m = th.controls;
     const source = doc.source();
@@ -106,15 +115,18 @@ fn renderBlock(c: *ui.Context, doc: *const markdown.Document, block: markdown.Bl
     const row = ui.div(c).wFull();
     defer row.end();
     c.node(row.index).style.padding.left = indent;
+    var rendered: RenderedBlock = .{ .id = if (quote) |box| box.id() else row.id() };
     switch (block.kind) {
         .table => table(c, bytes, typography),
         .thematic_break => ui.divider(c),
         .footnote => unreachable,
         .math => {
             const trimmed = std.mem.trimEnd(u8, bytes, " \t\r\n");
-            const tail: []const u8 = if (trimmed[0] == '$') "$$" else "\\]";
-            if (trimmed.len <= 4 or !std.mem.endsWith(u8, trimmed, tail))
-                return ui.text(c, bytes, opts);
+            const tail: []const u8 = if (std.mem.startsWith(u8, trimmed, "$$")) "$$" else "\\]";
+            if (trimmed.len <= 4 or !std.mem.endsWith(u8, trimmed, tail)) {
+                ui.text(c, bytes, opts);
+                return rendered;
+            }
             const tex = std.mem.trim(u8, trimmed[2 .. trimmed.len - 2], " \t\r\n");
             const viewport = ui.div(c).wFull().scrollX().py(m.inset);
             defer viewport.end();
@@ -127,7 +139,7 @@ fn renderBlock(c: *ui.Context, doc: *const markdown.Document, block: markdown.Bl
         },
         else => {
             const prefix = if (block.kind == .list_item) listPrefix(c, source, block) else "";
-            inline_view.draw(
+            const label = inline_view.draw(
                 c,
                 row,
                 bytes,
@@ -137,8 +149,10 @@ fn renderBlock(c: *ui.Context, doc: *const markdown.Document, block: markdown.Bl
                 .left,
                 typography.actions,
             );
+            if (block.kind == .heading) rendered.heading = label;
         },
     }
+    return rendered;
 }
 
 fn listPrefix(c: *ui.Context, source: []const u8, block: markdown.Block) []const u8 {
@@ -199,7 +213,7 @@ fn tableRow(
         const value = it.next() orelse "";
         const content = ui.div(c).wFull();
         defer content.end();
-        inline_view.draw(
+        _ = inline_view.draw(
             c,
             content,
             value,

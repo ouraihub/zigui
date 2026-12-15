@@ -250,17 +250,40 @@ test "wrapping breaks between words and between CJK characters, ranges in bytes"
     try testing.expectEqualStrings("cd", nl[l3[1].start..l3[1].end]);
 }
 
-test "an overlong line without wrapping stays one line" {
+test "both text backends honor soft wrapping and preserve explicit UTF-8 line ranges" {
     var d = try system();
     defer d.deinit();
+    var fake = try ui.FakeText.init(testing.allocator);
+    defer fake.deinit();
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    var long_buf: [400]u8 = undefined;
-    @memset(&long_buf, 'x');
-    const long: []const u8 = &long_buf;
-    const lines = try d.system().wrap(arena.allocator(), long, .{ .size = 14 }, 50);
-    try testing.expectEqual(@as(usize, 1), lines.len);
-    try testing.expectEqual(@as(u32, @intCast(long.len)), lines[0].end);
+    const a = arena.allocator();
+    const first = "你好世界你好世界你好世界";
+    const second = "再见";
+    const sample = first ++ "\n" ++ second;
+    for ([_]ui.text_system.TextSystem{ d.system(), fake.system() }) |text_system| {
+        var style: ui.text_system.TextStyle = .{ .size = 14 };
+        const width = text_system.width(second, style) + 1;
+        const explicit = try text_system.wrap(a, sample, style, width);
+        try testing.expectEqual(@as(usize, 2), explicit.len);
+        try testing.expectEqualStrings(first, sample[explicit[0].start..explicit[0].end]);
+        try testing.expectEqual(@as(u32, first.len + 1), explicit[1].start);
+        try testing.expectEqualStrings(second, sample[explicit[1].start..explicit[1].end]);
+
+        style.wrap = true;
+        const wrapped = try text_system.wrap(a, sample, style, width);
+        try testing.expect(wrapped.len > explicit.len);
+        var start: u32 = 0;
+        for (wrapped[0 .. wrapped.len - 1]) |line| {
+            try testing.expectEqual(start, line.start);
+            try testing.expect(line.end > line.start and line.end <= first.len);
+            try testing.expect(std.unicode.utf8ValidateSlice(sample[line.start..line.end]));
+            start = line.end;
+        }
+        try testing.expectEqual(@as(u32, first.len), start);
+        try testing.expectEqual(@as(u32, first.len + 1), wrapped[wrapped.len - 1].start);
+        try testing.expectEqualStrings(second, sample[wrapped[wrapped.len - 1].start..wrapped[wrapped.len - 1].end]);
+    }
 }
 
 test "glyphs: one per visible character, emoji from a fallback face, all in the atlas" {

@@ -406,7 +406,7 @@ pub fn addWorkbench(
     const embedded_step = b.step("test-autocode-embedded", "Check local embedded build tasks");
     embedded_step.dependOn(&embedded_tests.step);
     embedded_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shell, .filters = &.{"embedded review"} })).step);
-    provider_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{ "provider avatar", "Git avatar PNG", "Git avatar JPEG", "invalid inline endpoint", "saved key shortcuts", "route editor saves" } })).step);
+    provider_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{ "provider avatar", "Git avatar PNG", "Git avatar JPEG", "invalid inline endpoint", "copying an inline endpoint", "saved key shortcuts", "route editor saves" } })).step);
     terminal_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{ "restricted project browses", "terminal only accepts" } })).step);
     keymap_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{ "keymap settings hands off", "preferences file preserves", "workspace drafts survive" } })).step);
     chat_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{"local chat history"} })).step);

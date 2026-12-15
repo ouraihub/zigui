@@ -46,6 +46,58 @@ test "invalid inline endpoint keeps the draft and defers navigation until a dura
     try t.expectEqualStrings(changed, reloaded.providers[0].lines[0]);
 }
 
+test "copying an inline endpoint keeps the draft and leaves storage unchanged" {
+    const t = std.testing;
+    const ui = @import("zigui_ui");
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var backend = Service.init(t.allocator, t.io, tmp.dir);
+    defer backend.deinit();
+    var host: Host = .{ .service = &backend };
+    defer host.deinit();
+    var page: Page = .{ .services = ModelPage.init(t.allocator) };
+    defer page.deinit();
+    const waker: base.Waker = .{ .ptr = &host, .wakeFn = struct {
+        fn wake(_: *anyopaque) void {}
+    }.wake };
+    host.publish(&page);
+    page.show(.services);
+    const service = &page.services.?;
+    const original = provider.presets[0];
+    service.selected = original.id;
+    const revision = backend.revision().?;
+    const address = "https://api.qnaigc.com/custom/v1";
+    const View = struct {
+        fn draw(model_page: *ModelPage, c: *ui.Context) void {
+            _ = model_page.draw(c, .en, c.size.w);
+        }
+    };
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 850, .h = 730 } });
+    defer tester.deinit();
+    const view = ui.View.init(service, View.draw);
+    tester.frame(view);
+    try tester.click("API endpoint");
+    try service.inline_endpoint.setText(address);
+    try tester.click("Copy API endpoint");
+    var rejecting = std.testing.FailingAllocator.init(t.allocator, .{ .fail_index = 0 });
+    var unavailable: ui.MemoryClipboard = .{ .gpa = rejecting.allocator() };
+    defer unavailable.deinit();
+    host.afterFrame(&page, waker, unavailable.clipboard());
+    try t.expectEqual(.clipboard_failed, service.status);
+    try t.expectEqual(revision, backend.revision().?);
+    try t.expectEqualStrings(address, service.inline_endpoint.text());
+
+    tester.frame(view);
+    try tester.click("Copy API endpoint");
+    host.afterFrame(&page, waker, tester.ctx.clipboard);
+    try t.expectEqual(.endpoint_copied, service.status);
+    try t.expectEqualStrings(address, tester.clip.text.?);
+    try t.expectEqual(revision, backend.revision().?);
+    var reloaded = try provider.load(t.allocator, t.io, tmp.dir);
+    defer reloaded.deinit();
+    try t.expectEqualStrings(original.base_url, reloaded.providers[0].lines[0]);
+}
+
 test "picker saves rendered selections immediately and only removes synced matches" {
     const t = std.testing;
     const ui = @import("zigui_ui");

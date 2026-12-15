@@ -78,7 +78,7 @@ pub const FakeText = struct {
                 continue;
             }
             if (isWide(cp.value) and cp.start > b.start) b.breakBefore(cp.start);
-            if (b.w + adv > max_w and cp.start > b.start) {
+            if (style.wrap and b.w + adv > max_w and cp.start > b.start) {
                 try lines.append(arena, b.wrapAt(cp.start));
                 continue; // place this character again, on the new line
             }
@@ -231,7 +231,7 @@ fn isWide(cp: u21) bool {
 const testing = std.testing;
 
 fn wrapOf(f: *FakeText, arena: Allocator, str: []const u8, max_w: f32) ![]text.Line {
-    return f.system().wrap(arena, str, .{ .size = 10 }, max_w);
+    return f.system().wrap(arena, str, .{ .size = 10, .wrap = true }, max_w);
 }
 
 test "widths: half a size for Latin, a whole size for CJK" {

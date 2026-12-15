@@ -108,7 +108,8 @@ const Display = struct {
     }
 };
 
-/// Draw a block or cell. Source slices are borrowed for this frame only.
+/// Draw a block or cell and return its displayed label for navigation.
+/// Source slices and the returned label are borrowed for this frame only.
 pub fn draw(
     c: *ui.Context,
     row: ui.Div,
@@ -118,7 +119,7 @@ pub fn draw(
     code: ui.TextOptions,
     alignment: markdown.tables.Alignment,
     actions: navigation.Actions,
-) void {
+) []const u8 {
     const options = Options{
         .prose = prose,
         .code = code,
@@ -131,22 +132,28 @@ pub fn draw(
         var scan = it;
         var next = first;
         var start: usize = 0;
+        var label: ?[]const u8 = null;
         while (next) |span| : (next = scan.next()) {
             if (span.kind != .image) continue;
             const image = actions.lookup(span.destination.?.slice(bytes)) orelse continue;
             const before = std.mem.trimEnd(u8, bytes[start..span.source.start], " \t\r\n");
             const marker = if (start == 0) prefix else "";
-            if (before.len != 0 or marker.len != 0) segment(c, before, marker, options);
-            picture(c, image, span.text.slice(bytes));
+            if (before.len != 0 or marker.len != 0) {
+                const displayed = segment(c, before, marker, options);
+                if (label == null) label = displayed;
+            }
+            const alt = span.text.slice(bytes);
+            picture(c, image, alt);
+            if (label == null) label = alt;
             start = span.source.end;
         }
         if (start != 0) {
             const tail = std.mem.trimStart(u8, bytes[start..], " \t\r\n");
-            if (tail.len != 0) segment(c, tail, "", options);
-            return;
+            if (tail.len != 0) _ = segment(c, tail, "", options);
+            return label.?;
         }
     }
-    layout(c, row, bytes, prefix, options, &it, first);
+    return layout(c, row, bytes, prefix, options, &it, first);
 }
 
 const Options = struct {
@@ -156,12 +163,12 @@ const Options = struct {
     actions: navigation.Actions,
 };
 
-fn segment(c: *ui.Context, bytes: []const u8, prefix: []const u8, opts: Options) void {
+fn segment(c: *ui.Context, bytes: []const u8, prefix: []const u8, opts: Options) []const u8 {
     const row = ui.div(c).wFull();
     defer row.end();
     var it = markdown.InlineIterator.init(bytes);
     const first = it.next();
-    layout(c, row, bytes, prefix, opts, &it, first);
+    return layout(c, row, bytes, prefix, opts, &it, first);
 }
 
 fn picture(c: *ui.Context, image: ui.Image, alt: []const u8) void {
@@ -186,14 +193,18 @@ fn layout(
     options: Options,
     it: *markdown.InlineIterator,
     first: ?markdown.Span,
-) void {
+) []const u8 {
     const prose = options.prose;
     const alignment = options.alignment;
     if (first == null) {
-        if (prefix.len > 0) return ui.textf(c, prose, "{s}{s}", .{ prefix, bytes });
-        if (alignment == .left or bytes.len == 0) return ui.text(c, bytes, prose);
-        const plain = [_]Run{.{ .end = bytes.len, .face = .{} }};
-        return drawRuns(c, row, bytes, &plain, options);
+        const label = if (prefix.len == 0) bytes else std.fmt.allocPrint(c.alloc(), "{s}{s}", .{ prefix, bytes }) catch @panic(oom);
+        if (prefix.len != 0 or alignment == .left or bytes.len == 0) {
+            ui.text(c, label, prose);
+        } else {
+            const plain = [_]Run{.{ .end = bytes.len, .face = .{} }};
+            drawRuns(c, row, bytes, &plain, options);
+        }
+        return label;
     }
     var display: Display = .{
         .arena = c.alloc(),
@@ -204,17 +215,19 @@ fn layout(
     display.project(it, first, .{});
     const text = display.buffer.items;
     const runs = display.runs.items;
-    if (runs.len == 0) return ui.text(c, text, prose);
+    if (runs.len == 0) {
+        ui.text(c, text, prose);
+        return text;
+    }
     const first_face = runs[0].face;
     if (alignment == .left and runs.len == 1 and !first_face.code and first_face.expression == null and
         !first_face.italic and !first_face.strike and first_face.link == null)
     {
         var opts = prose;
         if (first_face.strong) opts.weight = bold(opts.weight orelse c.theme.font_weight);
-        return ui.text(c, text, opts);
-    }
-
-    drawRuns(c, row, text, runs, options);
+        ui.text(c, text, opts);
+    } else drawRuns(c, row, text, runs, options);
+    return text;
 }
 
 // Align only after wrapping at the whole cell width. Remeasuring a centered text

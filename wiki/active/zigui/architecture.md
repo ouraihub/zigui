@@ -3,13 +3,15 @@ id: zigui.architecture
 kind: overview
 status: active
 owner: zigui
-updated: 2026-12-14
+updated: 2026-12-15
 code_refs:
   - build.zig
   - tools/build_support.zig
   - tools/build_autocode.zig
   - app/autocode/main.zig
   - app/autocode/workbench.zig
+  - app/autocode/host/git/git_panel_host.zig
+  - app/autocode/host/model_services/model_services_adapter.zig
   - app/autocode/project/worker.zig
   - pkg/ui/src/frame.zig
   - pkg/ui/src/platform/windows/window.zig
@@ -86,7 +88,7 @@ verified_by:
 ## 5. 线程模型
 
 - [工作区线程](../../../app/autocode/project/worker.zig)持有目录监听、文件读取、扫描和搜索请求。互斥锁保护请求槽和待接收结果，I/O 在锁外执行。它使用专用线程，并非所有任务都通过一个共享线程池。
-- [Workbench.beforeFrame](../../../app/autocode/workbench.zig)刷新宿主状态，取出工作区更新。搜索、选中文档和 Git 面板有各自的代次；Git 标记带内容版本时还与当前文件摘要比对。
+- [Workbench.beforeFrame](../../../app/autocode/workbench.zig)刷新宿主状态，取出工作区更新。搜索、选中文档和 Git 面板有各自的代次。Git 面板宿主管理订阅及代次，只接收当前请求的快照。Git 标记带内容版本时还与当前文件摘要比对。
 - `afterFrame` 处理确认与操作意图，并把编辑、终端、Git、扩展等动作转交对应宿主。窗口关闭前检查未保存内容；`beforeDestroy` 停止唤醒来源，`deinit` 回收工作区与界面资源。
 
 ## 6. 测试策略
@@ -116,7 +118,7 @@ verified_by:
 
 `shell/` 是表现层；它通过独立的项目与设置契约接收数据，不导入文件扫描、配置存储或服务商实现。`workbench.zig` 仍是桌面组合与帧生命周期协调入口。会话事件归约与 Codex 记录解析位于无 UI 的 `autocode_transcript` 模块。
 
-模型服务使用 `contracts/model_services.zig` 与 `features/model_services/service.zig`：后端拥有配置和探测任务，执行保存、检测、同步和取消。`host/model_services/model_services_adapter.zig` 将用例结果投影给公共组件、回收帧借用数据并处理桌面剪贴板。JSON schema、DPAPI 和请求实现仍在 `provider/`。
+模型服务使用 `contracts/model_services.zig` 与 `features/model_services/service.zig`：后端拥有配置和探测任务，执行保存、检测、同步和取消。`host/model_services/model_services_adapter.zig` 将用例结果投影给公共组件、回收帧借用数据并处理桌面剪贴板。「复制 API 地址」复制当前线路地址，包括该线路的未保存草稿。复制成功或失败均保留草稿和已保存的配置。JSON schema、DPAPI 和请求实现仍在 `provider/`。
 
 **前后端契约的例子：删除线路。** 前端只展示入口、二次确认并提交意图。后端根据观察到的版本核对目标，再校验规则并事务提交；没有 UI 时仍不能删除最后一条线路。用 `test-autocode-shell`、`test-autocode-backend`、`test-autocode-integration` 分别验证表现层、无 UI 的模型服务用例和桌面装配。验收见[前后端分离](engineering.md#前后端分离通过用例契约交互)。
 

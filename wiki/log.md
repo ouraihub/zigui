@@ -69,3 +69,11 @@ W04 已批准四组迁移。现行规划、概要、P0 详细设计和工程规�
 ## [2026-12-15] update | ecosystem.compatibility
 
 基于 Zigui `cedb7de` 更新[审核发布工具版本](active/compatibility.md#zigui-审核发布工具)。复核入口为 `zig-wiki check`、`zig-publish check` 和 `zig build release -- --bump patch`。
+
+## [2026-12-15] update | zigui.engineering
+
+基于 `8ffed01`，将 SOLID 与配套设计原则纳入[工程评审](active/zigui/engineering.md#solid-与设计评审)，以 `TextSystem` 的替换契约和应用职责边界为例。文档校验入口为 `zig-wiki check`。
+
+## [2026-12-15] update | zigui.architecture
+
+基于 `8ffed01` 补充[模型服务与 Git 面板边界](active/zigui/architecture.md)，同步 [Markdown 导航与折行契约](active/contracts/autocode-markdown.md)。`zig build test-model-services test-autocode-agent-chat test-autocode-panels test-native test-ui check-layout --summary new` 通过，回归范围见[产品清单](../docs/tasks/04-实施任务列表.md)的 A04、A08、G01。

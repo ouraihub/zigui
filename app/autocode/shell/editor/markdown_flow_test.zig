@@ -123,9 +123,11 @@ test "Agent Chat Markdown wrapped Unicode lines fit inside the decision slopes" 
     }
     try t.expect(left < right and top < bottom);
     var remaining: []const u8 = question;
+    var lines: usize = 0;
     for (cv.shapes.items) |s| {
         if (s != .text) continue;
         const run = s.text;
+        lines += 1;
         try t.expect(std.unicode.utf8ValidateSlice(run.str));
         remaining = std.mem.cutPrefix(u8, remaining, run.str) orelse return error.BadWrap;
         const w = cv.textWidth(run.str, run.style);
@@ -135,6 +137,7 @@ test "Agent Chat Markdown wrapped Unicode lines fit inside the decision slopes" 
         try t.expect(dx / (right - left) + dy / (bottom - top) < 1);
     }
     try t.expectEqualStrings("", remaining);
+    try t.expect(lines > 1);
 }
 
 test "Agent Chat Markdown reverse flow, skipped ranks and self loops stay outside boxes" {

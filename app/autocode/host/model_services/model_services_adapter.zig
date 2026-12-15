@@ -234,12 +234,19 @@ pub const Host = struct {
         }
 
         var revision = self.revision orelse return error.StorageUnavailable;
+        if (action == .copy_endpoint) {
+            const clip = clipboard orelse return error.ClipboardUnavailable;
+            const item = action.copy_endpoint;
+            const saved = try self.service.endpoint(revision, .{ .id = item.id, .index = item.index });
+            const address = if (view.inlineEdit(item.id, item.index)) |draft| draft.edit_line.url else saved;
+            if (!clip.write(address)) return error.ClipboardUnavailable;
+            return .endpoint_copied;
+        }
         const target: ?api.Target = switch (action) {
-            .detect, .sync, .copy_endpoint => |x| .{ .id = x.id, .index = x.index },
+            .detect, .sync => |x| .{ .id = x.id, .index = x.index },
             .test_key => |x| .{ .id = x.id, .index = x.index },
             else => null,
         };
-        if (action == .copy_endpoint and clipboard == null) return error.ClipboardUnavailable;
         if (target) |x| if (view.inlineEdit(x.id, x.index)) |draft| {
             const edit = draft.edit_line;
             _ = self.service.execute(revision, .{ .save_line = .{ .id = edit.id, .index = edit.index, .url = edit.url } }, waker) catch |err| {
@@ -249,11 +256,6 @@ pub const Host = struct {
             view.inline_failed = false;
             revision = self.service.revision().?;
         };
-        if (action == .copy_endpoint) {
-            const row = try self.service.endpoint(revision, target.?);
-            if (!clipboard.?.write(row)) return error.ClipboardUnavailable;
-            return .endpoint_copied;
-        }
 
         var edits: [backend.max_models]api.ModelEdit = undefined;
         const command = try toCommand(view, action, &edits);

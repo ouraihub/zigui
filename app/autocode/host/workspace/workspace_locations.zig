@@ -278,11 +278,7 @@ pub fn close(app: *Workbench) void {
     app.shell.panel_search.deinit();
     app.shell.panel_search.mode = .project;
     app.shell.outline.deinit();
-    app.git_panel_requested = false;
-    if (app.shell.git_panel) |*result| result.deinit();
-    app.shell.git_panel = null;
-    app.shell.git_diff.open = false;
-    app.shell.git_actions.reset();
+    app.git_panel_request.reset(app);
     app.shell.document_nav.open = false;
     app.shell.center.deinit(app.allocator);
     app.shell.hideWorkspace();

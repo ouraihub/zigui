@@ -66,14 +66,7 @@ pub fn handle(app: *Workbench) void {
         };
         if (err != error.IndexChanged and err != error.HeadChanged and err != error.WorkspaceChanged) return;
     }
-    // Discard pre-write scans; even without a watcher the new generation will refresh.
-    if (app.shell.git_panel) |*old| old.deinit();
-    app.shell.git_panel = null;
-    if (request != .hunk) app.shell.git_diff.open = false;
-    if (app.worker) |worker| {
-        app.git_panel_requested = true;
-        worker.requestGitPanel(app.git_panel_generation.next());
-    }
+    app.git_panel_request.invalidateAfterWrite(app, request == .hunk);
 }
 
 // The host consumes the snapshot shown in this frame. No request borrows redraw scratch memory.

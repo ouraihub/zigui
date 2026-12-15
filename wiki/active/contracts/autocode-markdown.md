@@ -3,7 +3,7 @@ id: contracts.autocode-markdown
 kind: contract
 status: active
 owner: ecosystem
-updated: 2026-12-14
+updated: 2026-12-15
 code_refs:
   - pkg/markdown/src/ # Standalone parser, source ranges and append boundaries
   - app/autocode/shell/editor/ # Preview rendering, navigation, and code, math and diagram layout
@@ -19,6 +19,7 @@ code_refs:
   - app/autocode/workbench.zig
   - pkg/svg/src/ # Bounded SVG decoding for document images
   - pkg/ui/src/text.zig
+  - pkg/ui/src/fake_text.zig
   - pkg/ui/src/text_field_viewport.zig
   - pkg/ui/src/platform/windows/dwrite.zig
   - pkg/ui/src/platform/windows/dwrite_api.zig
@@ -44,6 +45,8 @@ supersedes: []
 | `zigui_markdown` | 解析保留源范围，流式追加与整段解析等价，保留未变前缀。独立消费者通过公开模块读取列表、引用、代码、表格和行内结构。 | `zig build test-markdown` |
 | Autocode shell | 文件预览和对话共用块渲染。代码复制保留原文。标题与脚注跳转限定在当前预览或消息内。用户主动离开底部后，追加内容保留滚动位置。公式和 Mermaid 的支持范围与源码回退见工作台设计。 | `zig build test-autocode-shell` |
 | Autocode Windows 宿主 | 链接由显式手势触发。预览中的文件路径相对文档，对话中的文件路径相对工作区。宿主检查本地资源的信任、路径与隐私边界，并在信任撤销后清除图片缓存。外部图片保留替代文字。 | `zig build test-autocode-integration` |
-| 渲染依赖 | 文档 SVG 按受支持范围解析。DirectWrite 的测量、绘制和缓存区分普通与斜体。 | `zig build test-svg`、`zig build test-native` |
+| 渲染依赖 | 文档 SVG 按受支持范围解析。DirectWrite 的测量、绘制和缓存区分普通与斜体。`TextSystem` 的显式换行使用 UTF-8 字节范围，Mermaid 标签显式启用自动折行。 | `zig build test-svg`、`zig build test-native` |
+
+标题跳转用当前文档或消息渲染时登记的标题标签与控件 ID 定位。重复标题按出现顺序匹配后缀，引用块的容器层级不参与定位。
 
 A04 的真实模型流式输出和人工实窗验收仍待确认。

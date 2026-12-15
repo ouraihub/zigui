@@ -102,7 +102,9 @@ const Label = struct {
 
 fn measure(c: *ui.Context, bytes: []const u8, style: Style, ems: f32) Label {
     if (bytes.len == 0) return .{};
-    const lines = c.text.wrap(c.alloc(), bytes, style, style.size * ems) catch @panic(oom);
+    var wrapping = style;
+    wrapping.wrap = true;
+    const lines = c.text.wrap(c.alloc(), bytes, wrapping, style.size * ems) catch @panic(oom);
     var width: f32 = 0;
     for (lines) |line| width = @max(width, line.width);
     return .{

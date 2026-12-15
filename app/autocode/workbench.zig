@@ -92,8 +92,7 @@ pub const Workbench = struct {
     git_branch: @import("autocode_project").git.Branch = .{},
     title_worktree_data: ?project.git_worktrees.Snapshot = null,
     linked_title: ?project.git_worktrees.LinkedHead = null,
-    git_panel_generation: base.Generation = .{},
-    git_panel_requested: bool = false,
+    git_panel_request: @import("host/git/git_panel_host.zig").State = .{},
     git_history_request: @import("host/git/git_history_host.zig").State = .{},
     image: ?ui.Pixmap = null,
     markdown_doc: ?markdown.Document = null,
@@ -197,14 +196,7 @@ pub const Workbench = struct {
         file_scan.receive(self, &update.finder);
         defer self.git_history_request.receive(self, &update.history);
         self.git_history_request.receiveFiles(self, &update.commit_files);
-        if (update.git_panel) |result| {
-            if (self.git_panel_requested and self.git_panel_generation.isCurrent(update.git_panel_generation)) {
-                self.shell.git_diff.restore_review = null;
-                if (self.shell.git_panel) |*old| old.deinit();
-                self.shell.git_panel = result;
-                update.git_panel = null;
-            }
-        }
+        self.git_panel_request.receive(self, &update);
         const received_tree = update.tree != null;
         file_scan.receiveTree(self, &update.tree);
         const tracked = if (self.startup_timing) |t| if (t.workspace_generation == self.generation.value) t else null else null;
@@ -292,16 +284,7 @@ pub const Workbench = struct {
         if (self.shell.panelSelected(.git)) self.shell.git_dock.now = std.Io.Timestamp.now(self.io, .real).toSeconds();
         self.git_history_request.refresh(self);
         self.git_history_request.refreshFiles(self);
-        if (self.worker) |worker| {
-            const prefs = &self.config.editor;
-            const visible = !prefs.flag(.git_disable_git, null) and prefs.flag(.git_enable_status, null) and
-                (self.shell.panelSelected(.git) or self.shell.git_diff.open or (self.shell.panelSelected(.outline) and prefs.flag(.outline_panel_git_status, null)));
-            if (visible != self.git_panel_requested or (visible and refresh_git)) {
-                self.git_panel_requested = visible;
-                const generation = self.git_panel_generation.next();
-                if (visible) worker.requestGitPanel(generation) else worker.cancelGitPanel();
-            }
-        }
+        self.git_panel_request.refresh(self, refresh_git);
         const space = &self.shell.workspace;
         if (space.open_request == null) if (self.shell.outline.picked) |point| {
             if (self.shell.outline.pinned) |pin| definitions.openPinned(self, pin.path, pin.hash, point);
@@ -388,13 +371,7 @@ pub const Workbench = struct {
             worker.cancelSearch();
             _ = self.search_generation.next();
             self.shell.panel_search.clearSearch();
-            worker.cancelGitPanel();
-            _ = self.git_panel_generation.next();
-            self.git_panel_requested = false;
-            if (self.shell.git_panel) |*result| result.deinit();
-            self.shell.git_panel = null;
-            self.shell.git_diff.open = false;
-            self.shell.git_actions.reset();
+            self.git_panel_request.reset(self);
             self.git_history_request.reset(self);
             file_scan.configure(self, worker);
             if (linked) if (self.selected) |path| editor.refreshPreview(self, path);
