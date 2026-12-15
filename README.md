@@ -24,7 +24,7 @@
 
 ## 版本发布（审核式）
 
-`zig build release` **只生成计划**，不改版本、不提交、不打标签。发布使用 PATH 上的 [zig-release](https://github.com/topaihub/zig-release)、[zig-wiki](https://github.com/ouraihub/zig-wiki) 和 [zig-publish](https://github.com/ouraihub/zig-publish)，不把它们引入公共包。需要支持 `initialBase`、`reviewedOnly` 和 `check_release_version` 的版本；旧 CLI 不适用。普通编译和 BAT 打包不需要这三个工具。
+`zig build release` **只生成计划**，不改版本、不提交、不打标签。审核发布通过 PATH 调用三个独立 CLI。从[兼容矩阵](wiki/active/compatibility.md#zigui-审核发布工具)下载 Windows x64 正式版，核对 ZIP 的 SHA-256，解压后把三个 EXE 所在目录加入 PATH。打开新终端，用各工具的 `--version` 确认版本。普通编译和 BAT 打包不需要这三个工具。
 
 在干净的非浅克隆根目录操作，先同步全部标签，确认 `origin`、分支和待发提交。首次按[配置](zig-release.json)的历史分界审核，**不是**把 ZON 里的开发版本当作已发布标签。下面用 PowerShell 7.3+ 演示，版本策略可换成 `minor`、`major` 或明确的三段版本号。
 
@@ -48,6 +48,8 @@ zig-publish verify --release-plan $plan
 ```
 
 核对 `dist/` 后仅在授权发版时执行 `zig build release-finalize -- --yes`。它会复核计划、Wiki、EXE 版本和构建凭证，更新 `build.zig.zon` 与 `CHANGELOG.md`，生成本地提交和标签。不会自动推送或创建 GitHub Release。计划文件不覆盖；下轮先将旧计划移出默认路径。失败先查工作树、提交和标签，不盲目重试。
+
+工具命令失败时，用对应的 `zig-wiki logs --last`、`zig-publish logs --last` 或 `zig-release logs --last` 查看最近一条本机诊断。
 
 ## 语言与调试
 

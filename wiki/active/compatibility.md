@@ -3,7 +3,7 @@ id: ecosystem.compatibility
 kind: overview
 status: active
 owner: ecosystem
-updated: 2026-12-14
+updated: 2026-12-15
 code_refs:
   - build.zig.zon
   - scripts/build-app.bat
@@ -26,7 +26,15 @@ supersedes: []
 
 Zigui 的[包清单证据](../summaries/zigui-7ed288e.md)仅支持该基线的包版本和最低 Zig 版本。正式发布使用的编译器另按[工程规范 §1](zigui/engineering.md#1-工具与格式)核验。
 
-上表是试运行快照，不是当前发布工具的最低修订。当前[审核式发布](contracts/packaging.md#发布计划与构建凭证)要求 `zig-release` 支持 `initialBase` 和 `reviewedOnly`，`zig-publish` 支持 `{release-version}` 和 `check_release_version`，`zig-wiki` 可复算 `--release-plan` 的固定范围。三者从 PATH 调用，不要求同级工作树。
+### Zigui 审核发布工具
+
+[审核式发布](contracts/packaging.md#发布计划与构建凭证)使用下列 Windows x64 正式版。各发布页提供 ZIP 和 `.sha256` 校验文件。三个 EXE 通过 PATH 调用。
+
+| 工具 | 推荐版本 | Zigui 验证入口 |
+|---|---|---|
+| zig-wiki | [v0.2.0](https://github.com/ouraihub/zig-wiki/releases/tag/v0.2.0) | `zig-wiki check`、`zig-wiki report --release-plan <计划文件>` |
+| zig-publish | [v0.2.0](https://github.com/ouraihub/zig-publish/releases/tag/v0.2.0) | `zig-publish check` |
+| zig-release | [v0.4.0](https://github.com/topaihub/zig-release/releases/tag/v0.4.0) | `zig build release -- --bump patch` |
 
 ### Portico Windows 发布
 

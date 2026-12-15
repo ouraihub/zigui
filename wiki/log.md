@@ -65,3 +65,7 @@ W04 已批准四组迁移。现行规划、概要、P0 详细设计和工程规�
 ## [2026-12-14] archive | contracts.packaging
 
 三工具正式发布（`159713120e`、`6340f39371`、`99a646aa99`）后，[18 号设计](../docs/archive/toolchain/18-Zig开发工具链统一与CLI易用性设计.md)与[19 号验收记录](../docs/archive/toolchain/19-Zig开发工具链实施任务列表.md)转入历史归档。现行要求见[打包与审核式发布](active/contracts/packaging.md)，链接检查用 `zig-wiki check`。
+
+## [2026-12-15] update | ecosystem.compatibility
+
+基于 Zigui `cedb7de` 更新[审核发布工具版本](active/compatibility.md#zigui-审核发布工具)。复核入口为 `zig-wiki check`、`zig-publish check` 和 `zig build release -- --bump patch`。
