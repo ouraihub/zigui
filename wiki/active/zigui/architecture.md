@@ -11,7 +11,11 @@ code_refs:
   - app/autocode/main.zig
   - app/autocode/workbench.zig
   - app/autocode/host/git/git_panel_host.zig
+  - app/autocode/host/git/git_actions_host.zig
   - app/autocode/host/model_services/model_services_adapter.zig
+  - app/autocode/host/model_services/model_services_adapter_test.zig
+  - app/autocode/host/workspace/workspace_locations.zig
+  - app/autocode/host/workspace/workspace_locations_test.zig
   - app/autocode/project/worker.zig
   - pkg/ui/src/frame.zig
   - pkg/ui/src/platform/windows/window.zig
