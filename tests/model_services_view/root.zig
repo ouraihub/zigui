@@ -117,6 +117,29 @@ const PageHost = struct {
     }
 };
 
+test "a narrow model services page paints names beside badges and actions" {
+    const t = std.testing;
+    var host: PageHost = .{ .page = editor.Page.init(t.allocator) };
+    defer host.page.deinit();
+    host.rows[0].models = &.{
+        .{ .id = "gpt-6.2-sol", .settings = .{ .vision = true, .reasoning = true, .tools = true } },
+        .{ .id = "gpt-6.3-astra", .settings = .{ .name = "Astra", .reasoning = true, .tools = true } },
+    };
+    host.page.providers = &host.rows;
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 690, .h = 720 }, .scale = 1.5 });
+    defer tester.deinit();
+    tester.frame(ui.View.init(&host, PageHost.draw));
+    for ([_][]const u8{ "gpt-6.2-sol", "Astra", "gpt-6.3-astra" }) |name| {
+        const node = try tester.node(name);
+        const text = node.content.text;
+        const line = text.lines[0];
+        try t.expect(!line.ellipsis and line.width <= node.rect.w);
+        try t.expectEqualStrings(name, text.str[line.start..line.end]);
+    }
+    try tester.click("Model settings: gpt-6.2-sol");
+    try t.expect(host.page.model_settings.is_open);
+}
+
 test "standalone page saves and reopens a host protocol and exposes key and sync intents" {
     const t = std.testing;
     var host: PageHost = .{ .page = editor.Page.init(t.allocator) };

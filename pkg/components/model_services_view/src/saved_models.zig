@@ -118,7 +118,7 @@ fn row(c: *ui.Context, locale: Locale, model: catalog.Model, blocked: bool) ?Int
     const name = if (settings.name.len != 0) settings.name else id;
     avatar(c, name, 24, 6);
     {
-        const label = ui.div(c).row().w(0).grow(1).gap(6).itemsCenter().clip();
+        const label = ui.div(c).row().wFull().gap(6).itemsCenter().clip();
         defer label.end();
         ui.text(c, name, .{ .size = 14, .truncate = true });
         if (!std.mem.eql(u8, name, id)) ui.text(c, id, .{ .size = 12, .color = c.theme.muted, .truncate = true });
