@@ -138,6 +138,8 @@ verified_by:
 
 模型服务使用 `contracts/model_services.zig` 与 `features/model_services/service.zig`：后端拥有配置和探测任务，执行保存、检测、同步和取消。`host/model_services/model_services_adapter.zig` 将用例结果投影给公共组件、回收帧借用数据并处理桌面剪贴板。「复制 API 地址」复制当前线路地址，包括该线路的未保存草稿。复制成功或失败均保留草稿和已保存的配置。JSON schema、DPAPI 和请求实现仍在 `provider/`。
 
+Agent Chat 的 OMP 选择由 `host/agents/agent_chat_host.zig` 读取服务模型的 reasoning/efforts 能力；`agents/managed.zig` 将这些能力写入临时 provider 配置，`agents/omp.zig` 在 prompt 前用 `get_state` 严格回读模型和 thinkingLevel。托管配置缺少可用档位时不发送思考档位；不一致时以 selection failure 结束，保留用户消息并由 `shell/chat/conversation_view.zig` 显示失败提示。
+
 **前后端契约的例子：删除线路。** 前端只展示入口、二次确认并提交意图。后端根据观察到的版本核对目标，再校验规则并事务提交；没有 UI 时仍不能删除最后一条线路。用 `test-autocode-shell`、`test-autocode-backend`、`test-autocode-integration` 分别验证表现层、无 UI 的模型服务用例和桌面装配。验收见[前后端分离](engineering.md#前后端分离通过用例契约交互)。
 
 主题和语言独立于工作区状态。宿主把配置与系统外观解析成 `ui.Theme`，控件只消费语义样式令牌。

@@ -71,7 +71,8 @@ fn configure(link: wire.Link, model: ?events.ModelChoice, native: bool, effort: 
         if (!eq(get(actual, "provider"), choice.provider.?) or !eq(get(actual, "id"), choice.id)) return error.Protocol;
     }
     if (effort) |level| {
-        if (!eq(get(data, "thinkingLevel"), @tagName(level))) return error.Protocol;
+        const actual = text(data, "thinkingLevel") orelse return error.Protocol;
+        if (!std.mem.eql(u8, actual, @tagName(level))) return error.Protocol;
     }
 }
 

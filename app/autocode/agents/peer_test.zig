@@ -103,6 +103,7 @@ test "managed launch files select the route protocol without embedding credentia
                 .key = sealed,
                 .protocol = item.protocol,
                 .reasoning = true,
+                .efforts = 0b0010010,
             });
             const filename = projection.filename;
             {
@@ -114,6 +115,7 @@ test "managed launch files select the route protocol without embedding credentia
                 try testing.expect(std.mem.find(u8, bytes, expected_api) != null);
                 try testing.expect(std.mem.find(u8, bytes, expected_url) != null);
                 try testing.expect(std.mem.find(u8, bytes, "\"reasoning\":true") != null);
+                try testing.expect(std.mem.find(u8, bytes, "\"thinking\":{\"mode\":\"effort\",\"efforts\":[\"minimal\",\"high\"]}") != null);
                 try testing.expect(std.mem.find(u8, bytes, key) == null);
                 try testing.expectEqualStrings(key, projection.env.get("AUTOCODE_MANAGED_API_KEY").?);
                 try testing.expect(projection.env.get("OPENAI_API_KEY") == null);

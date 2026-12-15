@@ -47,6 +47,7 @@ fn agentSource(app: *Workbench, request: @import("autocode_shell").Conversation.
         .key = source.key,
         .protocol = source.protocol,
         .reasoning = source.reasoning,
+        .efforts = source.efforts,
     };
 }
 

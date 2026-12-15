@@ -18,9 +18,10 @@ pub const Selection = struct {
     key: []const u8,
     protocol: Protocol = .openai_chat,
     reasoning: bool = false,
+    efforts: u8 = 0,
 
     pub fn clone(self: Selection, a: Allocator) Allocator.Error!Selection {
-        return .{ .dir = self.dir, .id = self.id, .name = try a.dupe(u8, self.name), .url = try a.dupe(u8, self.url), .model = try a.dupe(u8, self.model), .key = try a.dupe(u8, self.key), .protocol = self.protocol, .reasoning = self.reasoning };
+        return .{ .dir = self.dir, .id = self.id, .name = try a.dupe(u8, self.name), .url = try a.dupe(u8, self.url), .model = try a.dupe(u8, self.model), .key = try a.dupe(u8, self.key), .protocol = self.protocol, .reasoning = self.reasoning, .efforts = self.efforts };
     }
 };
 
@@ -89,7 +90,15 @@ fn wipeMap(env: *Map) void {
 }
 
 fn encode(a: Allocator, out: *Io.Writer, backend: Backend, source: Selection, route: []const u8) !void {
-    const model = .{ .id = source.model, .name = source.model, .input = [_][]const u8{"text"}, .contextWindow = 128_000, .maxTokens = 8192, .reasoning = source.reasoning };
+    var effort_names: [7][]const u8 = undefined;
+    var effort_count: usize = 0;
+    for ([_][]const u8{ "minimal", "low", "medium", "high", "xhigh", "max" }, 1..) |name, bit| {
+        if (source.efforts & (@as(u8, 1) << @as(u3, @intCast(bit))) != 0) {
+            effort_names[effort_count] = name;
+            effort_count += 1;
+        }
+    }
+    const model = .{ .id = source.model, .name = source.model, .input = [_][]const u8{"text"}, .contextWindow = 128_000, .maxTokens = 8192, .reasoning = source.reasoning, .thinking = if (source.reasoning and effort_count != 0) .{ .mode = "effort", .efforts = effort_names[0..effort_count] } else null };
     const api = switch (source.protocol) {
         .openai_chat => "openai-completions",
         .openai_responses => "openai-responses",
@@ -118,7 +127,7 @@ fn encode(a: Allocator, out: *Io.Writer, backend: Backend, source: Selection, ro
     try out.writeAll("export default function (pi) { pi.registerProvider(");
     try std.json.Stringify.value(route, .{}, out);
     try out.writeAll(", ");
-    const item = .{ .id = model.id, .name = model.name, .input = model.input, .contextWindow = model.contextWindow, .maxTokens = model.maxTokens, .reasoning = model.reasoning, .cost = .{ .input = 0, .output = 0, .cacheRead = 0, .cacheWrite = 0 } };
+    const item = .{ .id = model.id, .name = model.name, .input = model.input, .contextWindow = model.contextWindow, .maxTokens = model.maxTokens, .reasoning = model.reasoning, .thinking = model.thinking, .cost = .{ .input = 0, .output = 0, .cacheRead = 0, .cacheWrite = 0 } };
     if (backend == .pi) {
         try std.json.Stringify.value(.{ .name = source.name, .baseUrl = source.url, .api = api, .apiKey = "$" ++ env_key, .models = .{item} }, .{}, out);
     } else {

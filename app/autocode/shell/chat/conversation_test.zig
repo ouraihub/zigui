@@ -315,3 +315,20 @@ test "backend selection sends only a host intent and retry preserves the prompt 
     try t.expectEqual(@as(usize, 2), chat.sessionAt(1).transcript.transcript().len);
     try t.expectError(error.StaleTurn, chat.apply(run, .{ .text_delta = "late" }));
 }
+
+test "model selection rejection is visible in the composer" {
+    const t = std.testing;
+    const View = struct {
+        fn draw(chat: *Conversation, c: *ui.Context) void {
+            _ = chat.view(c, .en, .{});
+        }
+    };
+    var chat = Conversation.init(t.allocator);
+    defer chat.deinit();
+    chat.first.backend = .omp;
+    chat.modelRejected(0);
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 640, .h = 360 } });
+    defer tester.deinit();
+    tester.frame(ui.View.init(&chat, View.draw));
+    try tester.expectText("Engine did not confirm the selected model or effort; message not sent.");
+}

@@ -186,7 +186,7 @@ pub const Conversation = struct {
             .backend = session.backend orelse return null,
             .source = session.source,
             .model = session.model,
-            .effort = session.effort,
+            .effort = if (session.backend == .omp and session.source == null and session.model == null) null else session.effort,
             .prompt = prompt,
         };
     }
