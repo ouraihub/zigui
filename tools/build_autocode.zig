@@ -134,7 +134,7 @@ pub fn addWorkbench(
         .target = target,
         .optimize = optimize,
     });
-    const shell = b.createModule(.{
+    const shell_options: std.Build.Module.CreateOptions = .{
         .root_source_file = b.path("app/autocode/shell/root.zig"),
         .target = target,
         .optimize = optimize,
@@ -155,7 +155,23 @@ pub fn addWorkbench(
             .{ .name = "autocode_debugger_trace", .module = debugger_contract },
             .{ .name = "autocode_syntax", .module = syntax },
         },
-    });
+    };
+    // Only the local composition root supplies the unpublished diagram dependency.
+    const external = b.pkg_hash.len != 0 and (b.option(
+        bool,
+        "external-diagram",
+        "Expose the AutoCode shell for diagram injection by the parent build",
+    ) orelse false);
+    const shell = if (external) b.addModule("autocode_shell", shell_options) else blk: {
+        const standalone = b.createModule(shell_options);
+        standalone.addAnonymousImport("autocode_diagram", .{
+            .root_source_file = b.path("app/autocode/shell/editor/markdown_diagram.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "zigui_ui", .module = ui }},
+        });
+        break :blk standalone;
+    };
     const test_workbench = b.step(
         "test-workbench",
         "Run workspace, project, settings and extension tests",
@@ -164,6 +180,9 @@ pub fn addWorkbench(
     b.step("test-autocode-update", "Test update checks with local metadata only").dependOn(&update_tests.step);
     test_workbench.dependOn(&update_tests.step);
     all.dependOn(&update_tests.step);
+    const diagrams = b.addTest(.{ .root_module = shell, .filters = &.{"Agent Chat Markdown"} });
+    b.step("test-autocode-mermaid", "Check Markdown including Mermaid fences, geometry and copy")
+        .dependOn(&b.addRunArtifact(diagrams).step);
     const shell_unit = b.addTest(.{ .root_module = shell });
     check.dependOn(&shell_unit.step);
     const shell_tests = b.addRunArtifact(shell_unit);

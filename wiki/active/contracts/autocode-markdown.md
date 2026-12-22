@@ -3,7 +3,7 @@ id: contracts.autocode-markdown
 kind: contract
 status: active
 owner: ecosystem
-updated: 2026-12-15
+updated: 2026-12-22
 code_refs:
   - pkg/markdown/src/ # Standalone parser, source ranges and append boundaries
   - app/autocode/shell/editor/ # Preview rendering, navigation, and code, math and diagram layout
@@ -28,9 +28,12 @@ code_refs:
   - tests/svg/root.zig
   - tests/windows/dwrite_test.zig
   - tools/build_autocode.zig
+  - examples/diagram/build.zig
+  - examples/diagram/build.zig.zon
 contract_refs:
   - docs/tasks/04-实施任务列表.md
   - docs/topics/06-Autocode工作台设计与交接.md
+  - wiki/active/decisions/autocode.diagram.md
 verified_by:
   - 4c8bce499a2f5a46a5174446534635bd1f449b74
 supersedes: []
@@ -48,5 +51,13 @@ supersedes: []
 | 渲染依赖 | 文档 SVG 按受支持范围解析。DirectWrite 的测量、绘制和缓存区分普通与斜体。`TextSystem` 的显式换行使用 UTF-8 字节范围，Mermaid 标签显式启用自动折行。 | `zig build test-svg`、`zig build test-native` |
 
 标题跳转用当前文档或消息渲染时登记的标题标签与控件 ID 定位。重复标题按出现顺序匹配后缀，引用块的容器层级不参与定位。
+
+## Mermaid 本地联调
+
+文件预览与 Agent Chat 共用同一个流程图入口。`autocode_diagram` 是 Shell 的私有导入名；[本地组合](../decisions/autocode.diagram.md)绑定 `zig_kit_diagram`（`design=false`），独立构建仍绑定原有实现。每次构建只选一个引擎，联调失败不换引擎重试。
+
+- `mermaid.parse` 只接受完整的被动 `graph` / `flowchart`，限制为 32 KiB、64 个节点和 128 条边。图和标签借用围栏正文与帧 arena，仅当前帧有效。
+- Shell 用当前主题测量、折行，按图索引传入新测量的节点和边标签；`layout.arrange` 返回逻辑点坐标和画布范围。Shell 按值转换矩形与路径点，负责原生绘制、横向滚动和可访问文本。
+- 解析拒绝或布局报错时不创建图形画布，仍以普通代码展示。工具栏复制原始正文，包括末尾换行。两种构建共用解析、路径与标签避让、画布、回退和复制测试。
 
 A04 的真实模型流式输出和人工实窗验收仍待确认。

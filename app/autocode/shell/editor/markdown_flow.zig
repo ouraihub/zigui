@@ -2,8 +2,8 @@
 //! the canvas; layout owns only geometry, never glyphs or frame-borrowed source text.
 const std = @import("std");
 const ui = @import("zigui_ui");
-const mermaid = @import("markdown_mermaid.zig");
-const layout = @import("markdown_flow_layout.zig");
+const mermaid = @import("autocode_diagram").mermaid;
+const layout = @import("autocode_diagram").layout;
 const Style = ui.text_system.TextStyle;
 const Point = ui.Point;
 const Rect = ui.Rect;
@@ -11,7 +11,8 @@ const oom = "out of memory drawing a flowchart";
 
 /// Draw one parsed fence in the caller's horizontal viewport. Source and graph
 /// strings must remain valid for this frame, including painting and accessibility.
-pub fn draw(c: *ui.Context, graph: mermaid.Graph, source: []const u8, size: f32) void {
+/// On layout failure leave the viewport untouched for the literal code fallback.
+pub fn draw(c: *ui.Context, graph: mermaid.Graph, source: []const u8, size: f32) bool {
     const arena = c.alloc();
     const th = c.theme;
     const body = th.textStyle(.{ .size = size });
@@ -34,7 +35,7 @@ pub fn draw(c: *ui.Context, graph: mermaid.Graph, source: []const u8, size: f32)
             .h = label.h + 6,
         } };
     }
-    const extent = layout.arrange(arena, graph, nodes, routes);
+    const extent = layout.arrange(arena, graph, nodes, routes) catch return false;
     const index: u32 = @intCast(c.nodes.items.len);
     const cv = ui.canvas(c, .{
         .width = .{ .px = @ceil(extent.w) },
@@ -48,7 +49,9 @@ pub fn draw(c: *ui.Context, graph: mermaid.Graph, source: []const u8, size: f32)
     // routing bands leave room for heads and stems on both sides of each plate.
     for (graph.edges, routes) |edge, r| {
         const color = if (nodes[edge.to].rank <= nodes[edge.from].rank) th.accent else th.muted;
-        const path = r.points[0..r.len];
+        var points: [r.points.len]Point = undefined;
+        const path = points[0..r.len];
+        for (path, r.points[0..r.len]) |*dst, p| dst.* = .{ .x = p.x, .y = p.y };
         cv.polyline(path, .{
             .width = if (edge.thick) 2.75 else 1.5,
             .color = color,
@@ -59,13 +62,15 @@ pub fn draw(c: *ui.Context, graph: mermaid.Graph, source: []const u8, size: f32)
     }
     for (routes, captions) |r, caption| {
         if (caption.lines.len == 0) continue;
-        cv.rect(r.label, th.border, th.radius);
-        cv.rect(inset(r.label, 1), th.background, th.radius);
-        caption.drawAt(cv, r.label.center(), tag, th.text);
+        const label = canvasRect(r.label);
+        cv.rect(label, th.border, th.radius);
+        cv.rect(inset(label, 1), th.background, th.radius);
+        caption.drawAt(cv, label.center(), tag, th.text);
     }
     for (graph.nodes, nodes, titles) |node, n, title| {
-        shape(cv, n.box, node.shape);
-        var center = n.box.center();
+        const box = canvasRect(n.box);
+        shape(cv, box, node.shape);
+        var center = box.center();
         if (node.shape == .cylinder) center.y += cap / 2;
         if (node.group) |i| {
             const group = groups[i];
@@ -81,6 +86,12 @@ pub fn draw(c: *ui.Context, graph: mermaid.Graph, source: []const u8, size: f32)
         }
         title.drawAt(cv, center, body, th.text);
     }
+    return true;
+}
+
+/// Convert geometry by value; diagram and canvas types need not share a memory layout.
+pub fn canvasRect(r: layout.Rect) Rect {
+    return .{ .x = r.x, .y = r.y, .w = r.w, .h = r.h };
 }
 
 const Label = struct {
@@ -118,7 +129,7 @@ fn measure(c: *ui.Context, bytes: []const u8, style: Style, ems: f32) Label {
 const badge_gap = 10;
 const cap = 12;
 
-fn bounds(kind: mermaid.Shape, title: Label, group: Label) Rect {
+fn bounds(kind: mermaid.Shape, title: Label, group: Label) layout.Rect {
     const w = @max(24, title.w, group.w + 14);
     const h = title.h + if (group.h > 0) group.h + badge_gap else 0;
     return switch (kind) {
@@ -204,5 +215,6 @@ fn arrow(cv: *ui.Canvas, prev: Point, tip: Point, color: ui.Color) void {
 }
 
 test {
+    _ = @import("markdown_mermaid_parse_test.zig");
     _ = @import("markdown_flow_test.zig");
 }

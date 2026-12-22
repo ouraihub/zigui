@@ -93,3 +93,7 @@ W04 已批准四组迁移。现行规划、概要、P0 详细设计和工程规�
 ## [2026-12-16] update | zigui.engineering
 
 基于 `df55aa6` 同步[工具链与平台](active/zigui/engineering.md#工具链与平台)和 [Windows 发布前置条件](active/zigui/engineering.md#windows-发布前置条件)。Scoop 是 Windows 可选安装方式；显式 ZLS 路径优先，未指定才查 PATH。验证入口：`zig build test-integration -Dstrict-tests=true`、`zig-wiki check`。
+
+## [2026-12-22] add | autocode.diagram
+
+G3 本地组合：记录 [Mermaid 引擎选择](active/decisions/autocode.diagram.md)、[应用依赖边界](active/contracts/dependencies.md)与[源码回退](active/contracts/autocode-markdown.md)。验证入口：`zig build test-autocode-mermaid`、在 `examples/diagram` 内执行 `zig build test`、`zig-wiki check`。

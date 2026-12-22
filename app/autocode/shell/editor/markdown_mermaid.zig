@@ -239,7 +239,3 @@ fn link(c: *Cursor) !Edge {
         .thick = thick,
     };
 }
-
-test {
-    _ = @import("markdown_mermaid_parse_test.zig");
-}

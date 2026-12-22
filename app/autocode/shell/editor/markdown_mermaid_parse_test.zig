@@ -1,5 +1,5 @@
 const std = @import("std");
-const mermaid = @import("markdown_mermaid.zig");
+const mermaid = @import("autocode_diagram").mermaid;
 const t = std.testing;
 
 fn parse(arena: *std.heap.ArenaAllocator, source: []const u8) !mermaid.Graph {

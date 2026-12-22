@@ -3,14 +3,17 @@ id: contracts.dependencies
 kind: contract
 status: active
 owner: ecosystem
-updated: 2026-12-14
+updated: 2026-12-22
 code_refs:
   - build.zig
   - tools/build_support.zig
   - pkg/ui/src/root.zig
   - tools/build_autocode.zig
+  - examples/diagram/build.zig
+  - examples/diagram/build.zig.zon
 contract_refs:
   - docs/archive/ecosystem/15-Zig应用生态统一概要设计.md
+  - wiki/active/decisions/autocode.diagram.md
 verified_by:
   - 7ed288ecf5f63a22a17945fb699347c9b2f8b854
 supersedes: []
@@ -58,5 +61,7 @@ Portico `build.zig` 的 `portico` 门面还直接公开 base/router/di/middlewar
 | Portico 公共模块 | Zigui、示例、发布工具 | 应用注册路由和协议 |
 | UI、HTTP 处理器 | 对方可变状态、对方资源句柄 | 请求值、意图和带代次的结果 |
 | 领域合同 | Win32、SQL 驱动、WebView | 适配器管理 I/O 与生命周期 |
+
+[流程图联调](../decisions/autocode.diagram.md)只增加应用边 `autocode_shell → zig_kit_diagram`。组合根通过 Zig 包依赖关闭 `design`，不接入 NanoUI。根清单和 `zigui_ui`、`zigui_markdown` 的依赖不变。
 
 调整任一 `addImport` 时同时核对[仓库边界决策](../decisions/architecture.keep-repositories.md)、[组合边界](application-composition.md)和独立消费者构建，不据同名类型抽公共包。

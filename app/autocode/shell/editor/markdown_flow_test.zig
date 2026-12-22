@@ -2,8 +2,8 @@
 const std = @import("std");
 const ui = @import("zigui_ui");
 const flow = @import("markdown_flow.zig");
-const mermaid = @import("markdown_mermaid.zig");
-const layout = @import("markdown_flow_layout.zig");
+const mermaid = @import("autocode_diagram").mermaid;
+const layout = @import("autocode_diagram").layout;
 const t = std.testing;
 
 const Fixture = struct {
@@ -13,7 +13,7 @@ const Fixture = struct {
         const viewport = ui.div(c).wFull().scrollX();
         defer viewport.end();
         const graph = mermaid.parse(c.alloc(), self.source) orelse unreachable;
-        flow.draw(c, graph, self.source, 16);
+        if (!flow.draw(c, graph, self.source, 16)) unreachable;
     }
 };
 
@@ -159,7 +159,7 @@ test "Agent Chat Markdown reverse flow, skipped ranks and self loops stay outsid
         for (graph.edges, routes) |e, *r| {
             r.* = .{ .label = if (e.label.len > 0) .{ .w = 85, .h = 28 } else .{} };
         }
-        const extent = layout.arrange(alloc, graph, nodes, routes);
+        const extent = try layout.arrange(alloc, graph, nodes, routes);
         const first = nodes[0].box.center();
         const next = nodes[1].box.center();
         try t.expect(switch (direction) {
@@ -182,11 +182,14 @@ test "Agent Chat Markdown reverse flow, skipped ranks and self loops stay outsid
                         @max(p.y, q.y) <= b.y or @min(p.y, q.y) >= b.y + b.h);
                 }
             }
-            if (r.label.isEmpty()) continue;
-            try t.expect(r.label.x > 0 and r.label.y > 0);
-            try t.expect(r.label.x + r.label.w < extent.w and r.label.y + r.label.h < extent.h);
-            for (nodes) |n| try t.expect(r.label.intersect(n.box).isEmpty());
-            for (routes[0..i]) |other| try t.expect(r.label.intersect(other.label).isEmpty());
+            const label = flow.canvasRect(r.label);
+            if (label.isEmpty()) continue;
+            try t.expect(label.x > 0 and label.y > 0);
+            try t.expect(label.x + label.w < extent.w and label.y + label.h < extent.h);
+            for (nodes) |n| try t.expect(label.intersect(flow.canvasRect(n.box)).isEmpty());
+            for (routes[0..i]) |other| {
+                try t.expect(label.intersect(flow.canvasRect(other.label)).isEmpty());
+            }
         }
     }
 }

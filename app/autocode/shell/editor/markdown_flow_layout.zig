@@ -6,6 +6,7 @@ const ui = @import("zigui_ui");
 const mermaid = @import("markdown_mermaid.zig");
 const Graph = mermaid.Graph;
 const Point = ui.Point;
+pub const Rect = ui.Rect;
 
 /// Measured node, then positioned box in canvas coordinates.
 pub const Node = struct {
@@ -64,19 +65,19 @@ pub fn arrange(
     graph: Graph,
     nodes: []Node,
     routes: []Route,
-) ui.Size {
+) std.mem.Allocator.Error!ui.Size {
     const horizontal = graph.direction == .LR or graph.direction == .RL;
     if (horizontal) {
         for (nodes) |*n| std.mem.swap(f32, &n.box.w, &n.box.h);
         for (routes) |*r| std.mem.swap(f32, &r.label.w, &r.label.h);
     }
-    const count = assignRanks(arena, graph, nodes);
-    const layers = arena.alloc(Layer, count) catch @panic("flowchart ranks");
+    const count = try assignRanks(arena, graph, nodes);
+    const layers = try arena.alloc(Layer, count);
     @memset(layers, .{});
-    placeRanks(arena, graph, nodes, layers);
+    try placeRanks(arena, graph, nodes, layers);
     var half_width: f32 = 0;
     for (layers) |l| half_width = @max(half_width, l.width / 2);
-    const slots = arena.alloc(usize, routes.len) catch @panic("flowchart slots");
+    const slots = try arena.alloc(usize, routes.len);
     for (layers, 0..) |*layer, rank| {
         half_width = @max(half_width, planGap(graph, nodes, routes, layer, rank, slots));
     }
@@ -189,8 +190,8 @@ const Transform = struct {
 
 // DFS postorder gives a topological order ignoring only edges back to ancestors.
 // Start at real sources so a forward reference can't flip the main path of a cycle.
-fn assignRanks(arena: std.mem.Allocator, graph: Graph, nodes: []Node) usize {
-    const order = arena.alloc(usize, nodes.len) catch @panic("flowchart order");
+fn assignRanks(arena: std.mem.Allocator, graph: Graph, nodes: []Node) !usize {
+    const order = try arena.alloc(usize, nodes.len);
     var len: usize = 0;
     for (graph.edges) |e| {
         nodes[e.to].parents += 1;
@@ -234,8 +235,8 @@ fn visit(graph: Graph, nodes: []Node, i: usize, order: []usize, len: *usize) voi
     len.* += 1;
 }
 
-fn placeRanks(arena: std.mem.Allocator, graph: Graph, nodes: []Node, layers: []Layer) void {
-    const row = arena.alloc(usize, nodes.len) catch @panic("flowchart row");
+fn placeRanks(arena: std.mem.Allocator, graph: Graph, nodes: []Node, layers: []Layer) !void {
+    const row = try arena.alloc(usize, nodes.len);
     for (layers, 0..) |*l, rank| {
         var len: usize = 0;
         for (nodes, 0..) |*n, i| {

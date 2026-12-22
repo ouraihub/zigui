@@ -3,7 +3,7 @@ id: zigui.architecture
 kind: overview
 status: active
 owner: zigui
-updated: 2026-12-15
+updated: 2026-12-22
 code_refs:
   - build.zig
   - tools/build_support.zig
@@ -66,6 +66,7 @@ verified_by:
 
 - 根构建分别注册 UI、基础包、网络、进程、解析器与视图模块。[支撑包构建](../../../tools/build_support.zig)另注册文本与 SQLite 模块。包的存在不等于工作台链接了它。
 - [工作台构建](../../../tools/build_autocode.zig)以独立模块组织 Shell、项目、设置、模型服务和会话。Shell 导入项目与设置契约、语法、会话和公共视图，不直接导入项目扫描或服务商实现。设置契约本身导入 UI，不能把所有应用契约都视为无 UI 依赖。
+- 只有[流程图组合入口](../decisions/autocode.diagram.md)要求依赖构建暴露 `autocode_shell` 以注入共享解析和布局；工作台和离屏测试使用同一 Shell。默认构建不暴露该产品模块。
 - 公开模块不反向导入工作台。Portico 只由[可选组合示例](../../../examples/ecosystem/README.md)引入。模块准入见[工程规范 §4](engineering.md#4-模块化)。
 
 ### 模型服务视图复用

@@ -1,0 +1,11 @@
+.{
+    .name = .autocode_diagram,
+    .version = "0.1.0",
+    .fingerprint = 0x002601c2062df0e2,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .zigui = .{ .path = "../.." },
+        .zig_kit = .{ .path = "../../../zig-kit" },
+    },
+    .paths = .{ "build.zig", "build.zig.zon" },
+}

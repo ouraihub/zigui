@@ -2,15 +2,14 @@
 const std = @import("std");
 const ui = @import("zigui_ui");
 const math = @import("markdown_math.zig");
-const mermaid = @import("markdown_mermaid.zig");
+const mermaid = @import("autocode_diagram").mermaid;
 const flow = @import("markdown_flow.zig");
 
 /// Return false without drawing if the body should remain ordinary copyable code.
 pub fn fence(c: *ui.Context, language: []const u8, text: []const u8, size: f32) bool {
     if (std.ascii.eqlIgnoreCase(language, "mermaid")) {
         const graph = mermaid.parse(c.alloc(), text) orelse return false;
-        flow.draw(c, graph, text, size);
-        return true;
+        return flow.draw(c, graph, text, size);
     }
     if (std.ascii.eqlIgnoreCase(language, "math") or
         std.ascii.eqlIgnoreCase(language, "latex") or std.ascii.eqlIgnoreCase(language, "tex"))

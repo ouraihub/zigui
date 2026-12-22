@@ -19,7 +19,7 @@
 
 - 框架边界：[仓库边界决策](active/decisions/architecture.keep-repositories.md) · [依赖图与禁止边](active/contracts/dependencies.md) · [可选组合](active/contracts/application-composition.md)
 - 运行与交付：[运行时契约](active/contracts/runtime.md) · [兼容矩阵](active/compatibility.md) · [打包与审核式发布](active/contracts/packaging.md)
-- 工作台：[Markdown 渲染与导航](active/contracts/autocode-markdown.md)
+- 工作台：[Markdown 渲染与导航](active/contracts/autocode-markdown.md) · [Mermaid 引擎选择与联调验证](active/decisions/autocode.diagram.md)
 
 ## 专题与评审资料
 
