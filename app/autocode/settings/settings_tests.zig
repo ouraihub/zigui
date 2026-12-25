@@ -316,7 +316,7 @@ fn fuzzJsonc(_: void, smith: *t.Smith) !void {
     const bytes = buffer[0..smith.sliceWithHash(&buffer, 1)];
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    const json = @import("settings_json.zig");
+    const json = @import("config/json.zig");
     _ = json.parse(arena.allocator(), gpa, bytes) catch |err| switch (err) {
         error.InvalidJson => return,
         error.OutOfMemory => return error.OutOfMemory,

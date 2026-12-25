@@ -2,9 +2,9 @@
 const std = @import("std");
 const base = @import("zigui_base");
 const Workbench = @import("../../workbench.zig").Workbench;
-const Terminal = @import("../../platform/windows/terminal.zig").Terminal;
+const Terminal = @import("../../platform/windows/terminal/terminal.zig").Terminal;
 const vt = @import("autocode_terminal_contract");
-const native = @import("../../platform/windows/terminal_win32.zig");
+const native = @import("../../platform/windows/terminal/win32.zig");
 const links = @import("../../platform/windows/links.zig");
 const trust = @import("../workspace/workspace_trust.zig");
 

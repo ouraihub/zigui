@@ -5,7 +5,7 @@ const agent = @import("autocode_transcript");
 const conversation = @import("conversation.zig");
 const Conversation = conversation.Conversation;
 const Session = conversation.Session;
-const markdown_view = @import("../editor/markdown_view.zig");
+const markdown_view = @import("../editor/markdown/view.zig");
 const events = @import("autocode_agent_events");
 const strings = @import("conversation_labels.zig");
 const Locale = @import("autocode_i18n").Locale;
@@ -90,7 +90,7 @@ fn drawTranscript(
                         .viewport = body.id(),
                         // The same slot can also host a thought disclosure after replay.
                         .jump = c.useState(
-                            @import("../editor/markdown_actions.zig").Jump,
+                            @import("../editor/markdown/actions.zig").Jump,
                             message.id() ^ 0xf327_8672_fa14_eba3,
                         ),
                     },

@@ -2,6 +2,8 @@
 const ui = @import("zigui_ui");
 const Locale = @import("autocode_i18n").Locale;
 const tr = @import("../settings/settings_content.zig").localized;
+const session_data = @import("autocode_debugger_trace").session;
+const statusLabel = @import("debugger_view_status.zig").label;
 const launcher_ui = @import("debugger_launcher.zig");
 
 pub const State = struct {
@@ -57,15 +59,15 @@ pub const State = struct {
 
     pub const Inspection = @import("autocode_debugger_trace").inspection;
     const Action = enum { none, terminal, reveal_terminal };
-    pub const Adapter = @import("debugger_adapter.zig").Adapter;
-    pub const Build = enum { none, zig, cargo };
+    pub const Adapter = session_data.Adapter;
+    pub const Build = session_data.Build;
     pub const max_sessions = 4;
     pub const Session = struct {
         title: ?[]const u8 = null,
         status: Status = .idle,
     };
 
-    pub const Status = @import("debugger_view_status.zig").Status;
+    pub const Status = session_data.Status;
 
     /// Switch profiles without reusing a target for a different executable format.
     pub fn setAdapter(self: *State, adapter: Adapter) void {
@@ -350,7 +352,7 @@ pub const State = struct {
                 ui.textf(c, .{ .mono = true, .truncate = true }, "{s} = {s}", .{ variable.name.text(), variable.value.text() });
             return;
         }
-        ui.text(c, if (self.stopping) tr(l, "Stopping…", "正在停止…") else self.status.label(l), .{ .wrap = true });
+        ui.text(c, if (self.stopping) tr(l, "Stopping…", "正在停止…") else statusLabel(self.status, l), .{ .wrap = true });
         if ((self.status == .paused or self.status == .breakpoint) and !self.supports_granularity) muted(c, tr(l, "Stepping uses the adapter’s default granularity.", "单步执行使用适配器的默认粒度。"));
         if (!self.build_in_terminal) if (self.build_output) |output| self.drawBuildOutput(c, l, output);
         if (self.hide_payloads and self.inspection.console_count != 0) muted(c, tr(l, "Output hidden by privacy settings.", "隐私设置已隐藏调试输出。"));
@@ -373,7 +375,7 @@ pub const State = struct {
             menu.setName(tr(l, "Debug sessions", "调试会话"));
             for (self.sessions, 0..) |session, at| {
                 const title = session.title orelse continue;
-                const label = c.alloc().print("{d} · {s}", .{ at + 1, if (self.hide_payloads) session.status.label(l) else title }) catch @panic("debug session title");
+                const label = c.alloc().print("{d} · {s}", .{ at + 1, if (self.hide_payloads) statusLabel(session.status, l) else title }) catch @panic("debug session title");
                 c.keyInt(at);
                 if (ui.button(c, label, .{ .selected = self.selected == at, .truncate = true }).clicked) {
                     self.select = at;
@@ -381,8 +383,8 @@ pub const State = struct {
                 }
             }
         }
-        const notice = if (self.launcher.notice) |status| status.label(l) else null;
-        launcher_ui.dialog(self, c, l, notice, self.status.label(l));
+        const notice = if (self.launcher.notice) |status| statusLabel(status, l) else null;
+        launcher_ui.dialog(self, c, l, notice, statusLabel(self.status, l));
     }
 
     fn busy(self: *const State) bool {

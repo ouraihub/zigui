@@ -25,6 +25,12 @@ pub fn main(init: std.process.Init) !void {
                 continue;
             }
             if (entry.kind != .file or !std.mem.endsWith(u8, entry.basename, ".zig")) continue;
+            if (std.mem.eql(u8, root, "pkg") and !allowedUi(entry.path)) {
+                std.debug.print("pkg/{s}: move UI implementation into its feature directory\n", .{
+                    entry.path,
+                });
+                failed = true;
+            }
             if (std.mem.eql(u8, root, "app") and !allowed(entry.path)) {
                 const guide = "wiki/active/zigui/engineering.md section 4";
                 std.debug.print("app/{s}: choose a feature directory ({s})\n", .{ entry.path, guide });
@@ -34,6 +40,19 @@ pub fn main(init: std.process.Init) !void {
         }
     }
     if (failed) return error.SourceLayoutViolation;
+}
+
+// Keep the public entry point and OS selection separate from implementation files.
+fn allowedUi(path: []const u8) bool {
+    var parts = std.mem.tokenizeAny(u8, path, "/\\");
+    if (!std.mem.eql(u8, parts.next().?, "ui")) return true;
+    const src = parts.next() orelse return true;
+    if (!std.mem.eql(u8, src, "src")) return true;
+    const group = parts.next() orelse return true;
+    const child = parts.next() orelse return std.mem.eql(u8, group, "root.zig");
+    if (!std.mem.eql(u8, group, "platform")) return true;
+    if (parts.next() == null) return std.mem.eql(u8, child, "root.zig");
+    return !std.mem.eql(u8, child, "windows") or parts.next() != null;
 }
 
 fn allowed(path: []const u8) bool {
@@ -49,11 +68,26 @@ fn allowed(path: []const u8) bool {
     for (sections) |name| {
         if (std.mem.eql(u8, group, name)) break;
     } else return false;
-    if (parts.next() != null) return !std.mem.eql(u8, child, "misc") and
-        !std.mem.eql(u8, child, "common");
-    if (std.mem.eql(u8, group, "shell")) return std.mem.eql(u8, child, "root.zig") or
-        std.mem.eql(u8, child, "root_test.zig");
-    return !std.mem.eql(u8, group, "host");
+    const file = parts.next() orelse {
+        if (std.mem.eql(u8, group, "project"))
+            return !family(child, "worker") and !family(child, "git");
+        if (std.mem.eql(u8, group, "settings"))
+            return std.mem.eql(u8, child, "root.zig") or std.mem.eql(u8, child, "settings_tests.zig");
+        if (std.mem.eql(u8, group, "shell")) return std.mem.eql(u8, child, "root.zig") or
+            std.mem.eql(u8, child, "root_test.zig");
+        return !std.mem.eql(u8, group, "host");
+    };
+    if (std.mem.eql(u8, child, "misc") or std.mem.eql(u8, child, "common")) return false;
+    if (parts.next() != null) return true;
+    if (std.mem.eql(u8, group, "platform") and std.mem.eql(u8, child, "windows"))
+        return !family(file, "terminal") and !family(file, "debugger");
+    if (std.mem.eql(u8, group, "shell") and std.mem.eql(u8, child, "editor"))
+        return !family(file, "markdown");
+    return true;
+}
+
+fn family(file: []const u8, comptime name: []const u8) bool {
+    return std.mem.eql(u8, file, name ++ ".zig") or std.mem.startsWith(u8, file, name ++ "_");
 }
 
 fn oversized(dir: Dir, io: std.Io, path: []const u8, root: []const u8) !bool {

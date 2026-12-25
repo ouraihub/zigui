@@ -19,12 +19,7 @@ pub const Navigation = @import("controller_results.zig").Navigation;
 /// A language service location in editor coordinates.
 pub const Position = View.Position;
 
-/// Host environment and directories borrowed for the controller's lifetime.
-pub const Runtime = struct {
-    env: *const std.process.Environ.Map,
-    config: Dir,
-    exe: Dir,
-};
+const Runtime = launch.Runtime;
 
 const Plan = struct {
     candidate: launch.Candidate,

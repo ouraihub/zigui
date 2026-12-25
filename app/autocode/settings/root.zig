@@ -1,27 +1,27 @@
 //! A02 config model. Builds an immutable snapshot from defaults and explicit Autocode JSONC.
 const std = @import("std");
 const contract = @import("autocode_settings_contract");
-const json = @import("settings_json.zig");
-const themes = @import("settings_theme.zig");
-const layer_merge = @import("config_layers.zig");
-const theme_save = @import("theme_save.zig");
-const contributions = @import("config_extensions.zig");
-const general_settings = @import("settings_general.zig");
-const editor_settings = @import("settings_editor.zig");
+const json = @import("config/json.zig");
+const themes = @import("preferences/theme.zig");
+const layer_merge = @import("config/layers.zig");
+const json_patch = @import("persistence/json_patch.zig");
+const contributions = @import("config/extensions.zig");
+const general_settings = @import("preferences/general.zig");
+const editor_settings = @import("preferences/editor.zig");
 /// Validates enabled theme contributions for `autocode_extensions` changes.
-pub const extension_themes = @import("extension_themes.zig");
+pub const extension_themes = @import("registry/extension_themes.zig");
 const extensions = @import("autocode_extensions");
 /// Icon theme contributions and their package resources.
-pub const extension_icons = @import("extension_icons.zig");
+pub const extension_icons = @import("registry/extension_icons.zig");
 pub const icons = @import("autocode_icons");
-pub const language_registry = @import("language_registry.zig");
-pub const server_registry = @import("server_registry.zig");
-pub const server_settings = @import("server_settings.zig");
+pub const language_registry = @import("registry/languages.zig");
+pub const server_registry = @import("registry/servers.zig");
+pub const server_settings = @import("registry/server_settings.zig");
 pub const catalog_json = json;
 pub const HighlightSpan = contract.HighlightSpan;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
-const files = @import("config_files.zig");
+const files = @import("config/files.zig");
 const readOptional = files.readOptional;
 const settings_file = files.settings_file;
 
@@ -43,7 +43,7 @@ pub const BaseKeymap = contract.BaseKeymap;
 /// An action name and optional JSON input, borrowed from Config.
 pub const Action = contract.Action;
 pub const Terminal = contract.Terminal;
-pub const IconThemeSetting = @import("icon_theme_setting.zig").IconThemeSetting;
+pub const IconThemeSetting = @import("preferences/icon_theme.zig").IconThemeSetting;
 pub const General = contract.General;
 pub const Profiles = general_settings.Profiles;
 pub const AppearanceSettings = contract.AppearanceSettings;
@@ -161,7 +161,7 @@ pub const Config = struct {
         const change: General.Change = switch (edit) {
             inline else => |value, tag| @unionInit(General.Change, @tagName(tag), value),
         };
-        const patch = try theme_save.patchGeneral(arena, before orelse "{}\n", change);
+        const patch = try json_patch.patchGeneral(arena, before orelse "{}\n", change);
         const root = try json.parse(arena, gpa, patch);
         var general: General = .{};
         try general_settings.apply(&general, arena, root);
@@ -182,7 +182,7 @@ pub const Config = struct {
         defer scratch.deinit();
         const arena = scratch.allocator();
         const before = try readOptional(arena, io, dir, "keymap.json");
-        const patch = try theme_save.patchKeymap(arena, before orelse "[]\n", edit);
+        const patch = try json_patch.patchKeymap(arena, before orelse "[]\n", edit);
         if (patch.len >= files.max_config_bytes) return error.StreamTooLong;
         const settings = try readOptional(arena, io, dir, settings_file);
         var next = try loadWithSettings(gpa, io, dir, settings, patch, profile);
@@ -211,13 +211,13 @@ pub const Config = struct {
         const before = try readOptional(arena, io, dir, settings_file);
         const source = before orelse "{}\n";
         const patch = switch (selection) {
-            .theme => |theme| try theme_save.patch(arena, source, theme.name, theme.target, theme.system),
-            .icons => |icon| try theme_save.patchIcon(arena, source, icon.name, icon.system),
-            .terminal => |change| try theme_save.patchTerminal(arena, source, change),
-            .general => |change| try theme_save.patchGeneral(arena, source, change),
-            .appearance => |change| try theme_save.patchAppearance(arena, source, change),
-            .base_keymap => |preset| try theme_save.patchBaseKeymap(arena, source, preset),
-            .editor => |change| try theme_save.patchEditor(arena, source, change),
+            .theme => |theme| try json_patch.patch(arena, source, theme.name, theme.target, theme.system),
+            .icons => |icon| try json_patch.patchIcon(arena, source, icon.name, icon.system),
+            .terminal => |change| try json_patch.patchTerminal(arena, source, change),
+            .general => |change| try json_patch.patchGeneral(arena, source, change),
+            .appearance => |change| try json_patch.patchAppearance(arena, source, change),
+            .base_keymap => |preset| try json_patch.patchBaseKeymap(arena, source, preset),
+            .editor => |change| try json_patch.patchEditor(arena, source, change),
         };
         var next = try loadWithSettings(gpa, io, dir, patch, null, profile);
         errdefer next.deinit();
@@ -408,13 +408,13 @@ pub const Config = struct {
 
 test {
     _ = @import("settings_tests.zig");
-    _ = @import("theme_registry_test.zig");
-    _ = @import("icon_theme_test.zig");
-    _ = @import("theme_save_test.zig");
-    _ = @import("server_registry_test.zig");
-    _ = @import("terminal_settings_test.zig");
-    _ = @import("general_settings_test.zig");
-    _ = @import("appearance_settings_test.zig");
-    _ = @import("editor_settings_test.zig");
+    _ = @import("registry/theme_registry_test.zig");
+    _ = @import("preferences/icon_theme_test.zig");
+    _ = @import("persistence/json_patch_test.zig");
+    _ = @import("registry/servers_test.zig");
+    _ = @import("preferences/terminal_test.zig");
+    _ = @import("preferences/general_test.zig");
+    _ = @import("preferences/appearance_test.zig");
+    _ = @import("preferences/editor_test.zig");
     _ = editor_settings;
 }

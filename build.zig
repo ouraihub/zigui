@@ -117,7 +117,7 @@ pub fn build(b: *std.Build) void {
     }));
     layout.setCwd(b.path("."));
     layout.has_side_effects = true; // New files are not necessarily in the build graph yet.
-    b.step("check-layout", "Check Zig file lengths and Autocode placement").dependOn(&layout.step);
+    b.step("check-layout", "Check Zig file lengths and UI and Autocode source placement").dependOn(&layout.step);
     check.dependOn(&layout.step);
     if (suites.release) |gate| gate.dependOn(check);
     test_step.dependOn(&layout.step);

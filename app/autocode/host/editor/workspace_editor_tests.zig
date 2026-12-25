@@ -10,13 +10,13 @@ const Buffer = backing.Buffer;
 const normalize = backing.normalize;
 const bom_bytes = backing.bom_bytes;
 const editor = @import("workspace_editor.zig");
-const save = @import("workspace_editor_save.zig");
+const save = @import("save/save.zig");
 const afterFrame = editor.afterFrame;
 const beforeFrame = editor.beforeFrame;
 const canLeave = editor.canLeave;
 const release = editor.release;
-const save_format = @import("workspace_save_format.zig");
-const prettier = @import("workspace_prettier.zig");
+const save_format = @import("save/encode.zig");
+const prettier = @import("save/prettier.zig");
 const beginFormatSave = save.beginFormatSave;
 const processPendingFormat = save.processPendingFormat;
 

@@ -165,7 +165,7 @@ pub fn addWorkbench(
     const shell = if (external) b.addModule("autocode_shell", shell_options) else blk: {
         const standalone = b.createModule(shell_options);
         standalone.addAnonymousImport("autocode_diagram", .{
-            .root_source_file = b.path("app/autocode/shell/editor/markdown_diagram.zig"),
+            .root_source_file = b.path("app/autocode/shell/editor/markdown/diagram.zig"),
             .target = target,
             .optimize = optimize,
             .imports = &.{.{ .name = "zigui_ui", .module = ui }},
@@ -286,7 +286,7 @@ pub fn addWorkbench(
     all.dependOn(&run_agent_tests.step);
     const vterm = @import("build_terminal_vt.zig").createModule(b, target, optimize);
     const terminal_unit = b.addTest(.{ .root_module = b.createModule(.{
-        .root_source_file = b.path("app/autocode/platform/windows/terminal.zig"),
+        .root_source_file = b.path("app/autocode/platform/windows/terminal/terminal.zig"),
         .target = target,
         .optimize = optimize,
         .imports = &.{
@@ -430,7 +430,7 @@ pub fn addWorkbench(
     keymap_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{ "keymap settings hands off", "preferences file preserves", "workspace drafts survive" } })).step);
     chat_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{"local chat history"} })).step);
     panel_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{"file selection reuses a project"} })).step);
-    debugger_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{ "Debugger settings", "debugger step", "debugger trace", "debugger breakpoints", "debugger TCP", "debugger inspection", "debug target", "reject reverse requests", "catalog ", "attach " } })).step);
+    debugger_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{ "Debugger settings", "debugger step", "debugger trace", "debugger breakpoints", "debugger TCP", "debugger lifecycle", "debugger inspection", "debug target", "reject reverse requests", "catalog ", "attach " } })).step);
     git_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{ "Git remote", "Git avatar" } })).step);
     exe.subsystem = .windows;
     b.getInstallStep().dependOn(&b.addInstallArtifact(exe, .{

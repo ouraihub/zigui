@@ -1,4 +1,5 @@
-//! DAP transcript metadata only. Never retain adapter-supplied strings or payloads.
+//! DAP session values and trace metadata. The trace never retains adapter-supplied payloads.
+pub const session = @import("debugger_session.zig");
 pub const capacity = 128;
 pub const inspection = @import("debugger_inspection.zig");
 

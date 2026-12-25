@@ -338,7 +338,7 @@ fn loadReplay(chat: *shell.Conversation, gpa: std.mem.Allocator, io: std.Io, pat
 }
 
 test {
-    _ = @import("platform/windows/debugger.zig");
+    _ = @import("host/debugger/host.zig");
     _ = @import("host/tasks/embedded_tasks_host.zig");
     _ = @import("platform/windows/embedded_build.zig");
 }

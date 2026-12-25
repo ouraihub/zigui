@@ -97,6 +97,21 @@ test "restricted project browses files, consumes tool intents, and requires a fr
     }
     try t.expect(app.shell.workspace.preview == .lines);
     try t.expectEqualStrings("const fixture = true;", app.shell.workspace.preview.lines[0]);
+    // Even with a launch environment, a restricted workspace must not prepare a debug session.
+    {
+        app.language.runtime = .{ .env = &env, .config = dir, .exe = dir };
+        defer app.language.runtime = null;
+        app.shell.debugger.open = true;
+        app.shell.debugger.request = .prepare;
+        app.debugger.afterFrame(&app);
+        try t.expectEqual(.restricted, app.shell.debugger.launcher.notice.?);
+        try t.expect(app.shell.debugger.request == null);
+        try t.expect(app.debugger.active == null);
+        for (app.debugger.slots) |slot| try t.expect(slot == null);
+        app.shell.debugger.open = false;
+        app.shell.debugger.setup = false;
+        app.shell.debugger.launcher.notice = null;
+    }
     const index = try chat.newSession(.omp);
     try chat.sessionAtMut(index).draft.setText("This must not launch an engine.");
     chat.intent = .{ .send = index };

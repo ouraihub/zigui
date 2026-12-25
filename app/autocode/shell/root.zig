@@ -21,7 +21,7 @@ pub const ModelServices = settings_page.ModelServices;
 pub const CodingPartnerProvider = @import("settings/coding_partners.zig").Provider;
 pub const extensions_page = @import("extensions/extensions_page.zig");
 /// Host-projected Markdown resources and local navigation intents.
-pub const Markdown = @import("editor/markdown_actions.zig");
+pub const Markdown = @import("editor/markdown/actions.zig");
 pub const Workspace = @import("workspace/workspace.zig").Workspace;
 pub const FileIconsProvider = @import("workspace/workspace.zig").FileIconsProvider;
 pub const Conversation = @import("chat/conversation.zig").Conversation;

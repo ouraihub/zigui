@@ -9,10 +9,10 @@ const trust = @import("../workspace/workspace_trust.zig");
 const Allocator = std.mem.Allocator;
 const backing = @import("workspace_editor_buffer.zig");
 const Buffer = backing.Buffer;
-const save = @import("workspace_editor_save.zig");
+const save = @import("save/save.zig");
 const session = @import("workspace_editor_session.zig");
 const private = @import("../workspace/workspace_private.zig").private;
-const prettier = @import("workspace_prettier.zig");
+const prettier = @import("save/prettier.zig");
 
 pub const State = struct {
     buffers: std.ArrayList(Buffer) = .empty,

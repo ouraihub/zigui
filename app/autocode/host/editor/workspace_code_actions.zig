@@ -22,7 +22,7 @@ pub fn apply(app: *Workbench) void {
     const relative = uri.relative(root, action.uri, &storage) orelse return;
     if (!std.mem.eql(u8, relative, path) or !trust.validateExecutionRoot(app)) return;
     const before = edit.text();
-    const text = @import("workspace_format.zig").apply(app.allocator, before, action.edits) catch {
+    const text = @import("save/format.zig").apply(app.allocator, before, action.edits) catch {
         space.edit_note = .invalid_edit;
         app.window.waker().wake();
         return;

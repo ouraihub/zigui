@@ -33,11 +33,11 @@ pub const Entry = contract.Entry;
 pub const SearchResult = contract.SearchResult;
 pub const SearchSeed = contract.SearchSeed;
 pub const max_search_query = contract.max_search_query;
-pub const git = @import("git.zig");
-pub const git_history = @import("git_history.zig");
-pub const git_remote_config = @import("git_remote_config.zig");
-pub const git_worktrees = @import("git_worktrees.zig");
-pub const git_write = @import("git_write.zig");
+pub const git = @import("git/repository.zig");
+pub const git_history = @import("git/history/history.zig");
+pub const git_remote_config = @import("git/remote_config.zig");
+pub const git_worktrees = @import("git/worktrees.zig");
+pub const git_write = @import("git/write/transaction.zig");
 pub const editor_file = @import("editor_file.zig");
 pub const privatePath = @import("privacy.zig").private;
 
@@ -356,9 +356,9 @@ pub const ScanOperation = @import("scan_operation.zig").ScanOperation;
 pub const ScanResult = @import("scan_operation.zig").ScanResult;
 
 /// Background project I/O on the Windows workbench host.
-pub const Worker = if (builtin.os.tag == .windows) @import("worker.zig").Worker else void;
+pub const Worker = if (builtin.os.tag == .windows) @import("worker/worker.zig").Worker else void;
 /// Owned results returned by Worker.take; release after projecting them onto the UI.
-pub const WorkerUpdate = @import("worker_update.zig").Update;
+pub const WorkerUpdate = @import("worker/update.zig").Update;
 
 test {
     _ = text_search;
@@ -368,7 +368,7 @@ test {
     _ = git_worktrees;
     _ = @import("privacy.zig");
     _ = @import("scan_test.zig");
-    if (builtin.os.tag == .windows) _ = @import("worker.zig");
+    if (builtin.os.tag == .windows) _ = @import("worker/worker.zig");
 }
 
 test "bounded no-follow scan and UTF-8 preview use an isolated root" {

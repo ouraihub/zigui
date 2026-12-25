@@ -9,6 +9,13 @@ const Sha256 = std.crypto.hash.sha2.Sha256;
 const w = std.os.windows;
 pub const Digest = [Sha256.digest_length]u8;
 
+/// Host environment and directories borrowed by language and debugger launches.
+pub const Runtime = struct {
+    env: *const std.process.Environ.Map,
+    config: Dir,
+    exe: Dir,
+};
+
 pub const Candidate = struct {
     path: []const u8,
     sha256: Digest,

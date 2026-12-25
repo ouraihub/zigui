@@ -4,7 +4,7 @@ const ui = @import("zigui_ui");
 const project = @import("autocode_project_contract");
 const Locale = @import("autocode_i18n").Locale;
 const markdown = @import("zigui_markdown");
-const document_view = @import("../editor/markdown_view.zig");
+const document_view = @import("../editor/markdown/view.zig");
 const settings = @import("autocode_settings_contract");
 const Span = settings.HighlightSpan;
 const source_view = @import("workspace_source.zig");
@@ -82,8 +82,8 @@ pub const Workspace = struct {
         failed,
     } = .none,
     markdown_doc: ?*const markdown.Document = null,
-    markdown_resources: ?@import("../editor/markdown_actions.zig").Resources = null,
-    markdown_jump: @import("../editor/markdown_actions.zig").Jump = .{},
+    markdown_resources: ?@import("../editor/markdown/actions.zig").Resources = null,
+    markdown_jump: @import("../editor/markdown/actions.zig").Jump = .{},
     /// Borrowed from the current host-owned preview and configuration snapshots.
     language_name: ?[]const u8 = null,
     source: []const u8 = "",
