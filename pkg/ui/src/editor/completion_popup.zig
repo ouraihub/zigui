@@ -1,10 +1,10 @@
 //! Non-modal suggestions anchored above the editor, without taking its keyboard focus.
 const std = @import("std");
-const popups = @import("../widgets/popups.zig");
 const Context = @import("../frame/context.zig").Context;
 const types = @import("../core/types.zig");
 const widgets = @import("../widgets/primitives.zig");
 const field_mod = @import("text_field.zig");
+const popups = @import("../widgets/popups.zig");
 const list_mod = @import("../widgets/containers.zig");
 
 pub const Item = struct {
@@ -87,11 +87,11 @@ pub fn draw(
     _ = card.p(m.gap).rounded(c.theme.radius).bg(c.theme.surface).border(c.theme.border, m.stroke).clip();
     const card_hit = card.interact(.{ .name = name, .focusable = false, .preserve_focus = true, .cursor = .arrow });
     c.node(card.index).semantic = .group;
-    c.completion_owner = field.id;
     if (items.len == 0) {
         widgets.text(c, empty, .{ .color = c.theme.muted, .truncate = true });
         return null;
     }
+    c.completion_owner = field.id;
     var current: usize = 0;
     if (state.selected) |previous| for (items, 0..) |item, i| {
         if (identity(item) == previous) {

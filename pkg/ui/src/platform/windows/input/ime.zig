@@ -101,6 +101,8 @@ pub const Ime = struct {
             },
             api.end => {
                 if (self.calling_imm) return .{};
+                // Ending composition can dismiss candidates without a separate close notification.
+                self.candidates = null;
                 if (self.owner == null) return null;
                 return .{ .redraw = self.finish(&c.input) };
             },

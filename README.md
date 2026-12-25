@@ -101,6 +101,8 @@ Remove-Item Env:AUTOCODE_LOG_CONSOLE
 日志写到 `stderr`，时间为 UTC。有 Trace ID 时显示完整 ID；终端已启用 ANSI 颜色时给级别上色，重定向到文件时为纯文本。需要保存时，可给 `Start-Process` 加 `-RedirectStandardError .\trace.log`。
 日志级别仍由设置或 `AUTOCODE_LOG` 控制；`off` 禁用普通日志。开启镜像不会弹出控制台窗口，也不影响磁盘日志或日志页。
 
+对话显示「本轮失败」时，使用同一 Trace ID 找到 `app.agent.turn.finished`，查看原始日志或「复制当前日志」的 `phase` 和 `reason`。`prepare/credential` 表示无法读取本机保存的密钥，可在模型服务中重新录入；`launch` 表示引擎进程启动失败；`rpc/rejected` 表示引擎拒绝请求。日志不记录密钥、对话内容或引擎原始错误文本。
+
 ## 启动性能诊断
 
 在 PowerShell 临时设置 `$env:AUTOCODE_STARTUP_TIMING = '1'`，用 `Start-Process .\dist\autocode.exe -Wait -RedirectStandardError .\startup.txt` 正常启动。报告首帧后写到 `stderr`，单位为微秒；不写入普通日志，不需要打开 Debug。`shown` 是窗口显示调用结束，`presented` 是第一帧内容提交（不是 DWM 上屏时间），`ready` 是进入消息循环前；三者都以进入 Autocode `main` 后为起点。`gpu_init` 包含在 `window_init` 中，不要相加。隐藏冒烟、截图和直接转发到已有窗口不输出报告。

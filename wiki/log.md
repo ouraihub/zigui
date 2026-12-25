@@ -141,3 +141,39 @@ G3 本地组合：记录 [Mermaid 引擎选择](active/decisions/autocode.diagra
 ## [2026-12-25] update | zigui.architecture
 
 [工作台 F–K](../docs/tasks/Autocode目录与职责整理计划.md) 同步设置视图、LSP、模型服务、Agent、Windows 和聊天的职责与构建入口。从 `58c381c` 整理至 `ef50bb9`，见[应用指南](../app/autocode/README.md)。复验入口为 `zig build check`、`zig-wiki check` 和 `zig-wiki impact --working-tree`。
+
+## [2026-12-15] fix | zigui.architecture
+
+补充 `9e23111` 未覆盖的[欢迎页历史删除](active/zigui/architecture.md)：确认删除长对话后工作台保持打开，取消不会丢失记录。验证入口：`zig build test-autocode-agent-chat`。
+
+## [2026-12-15] fix | zigui.architecture
+
+[工作台现状](active/zigui/architecture.md)补充托管 Pi 的发送前模型核对和错误级别的失败阶段记录。验证入口：`zig build test-agent-backends test-autocode-agent-chat`。
+
+## [2026-12-15] fix | zigui.architecture
+
+[对话输入](active/zigui/architecture.md)的无匹配提示不拦截发送快捷键；[输入法](active/zigui/p0.md#12-imeu10)结束组合后，重新按 Enter 恢复快捷键。验证入口：`zig build test-autocode-agent-chat test-native test-ui`。
+
+## [2026-12-15] update | zigui.architecture
+
+[对话侧栏](active/zigui/architecture.md#8-autocode-应用结构)在历史为空时提供已启用的智能体快捷入口，保留搜索和「＋」菜单。验证入口：`zig build test-autocode-agent-chat`。
+
+## [2026-12-15] update | zigui.architecture
+
+[工作台](active/zigui/architecture.md#8-autocode-应用结构)默认优先选择系统 OMP，并区分等待首字与自动重试。验证入口：`zig build test-agent-backends test-autocode-agent-chat`。
+
+## [2026-12-15] fix | zigui.architecture
+
+[工作台对话](active/zigui/architecture.md#8-autocode-应用结构)区分未打开目录与项目受限，信任后保留草稿供手动发送。验证入口：`zig build test-autocode-integration`。
+
+## [2026-12-15] update | zigui.architecture
+
+[工作台对话](active/zigui/architecture.md#8-autocode-应用结构)增加 OMP 会话权限子页、可展开过程详情和用时显示。验证入口：`zig build test-agent-backends test-autocode-agent-chat` 与 `--capture-chat-model-picker`。
+
+## [2026-12-15] fix | zigui.architecture
+
+[工作台对话](active/zigui/architecture.md#8-autocode-应用结构)支持 OMP 新版单次授权请求，轮次按无进展而非总时长超时，人工授权单独计时。验证入口：`zig build test-agent-backends test-autocode-agent-chat`。
+
+## [2026-12-15] fix | zigui.architecture
+
+[工作台对话](active/zigui/architecture.md#8-autocode-应用结构)的 OMP 权限入口可展开四档；运行中可为后续轮次改档，受限或拒绝时可查看禁用原因。验证入口：`zig build test-autocode-agent-chat` 与 `--capture-chat-model-picker`。

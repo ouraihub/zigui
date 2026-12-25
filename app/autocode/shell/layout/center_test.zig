@@ -136,6 +136,46 @@ test "Agent Chat history supports rename pin fork bookmarks and confirmed deleti
     try t.expectEqual(id, chat.active);
 }
 
+test "Agent Chat deletes a restored long conversation from the welcome page" {
+    var chat = shell.Conversation.init(t.allocator);
+    defer chat.deinit();
+    const heading = "测试乙\n";
+    var long: [heading.len + 32000]u8 = undefined;
+    @memcpy(long[0..heading.len], heading);
+    @memset(long[heading.len..], 'a');
+    for ([_][]const u8{ "测试甲", &long, "测试甲" }, 1..) |prompt, id| {
+        const session = chat.sessionAtMut(try chat.newSession(.omp));
+        session.tab_open = false;
+        session.history_id = id;
+        try session.transcript.restoreEntry(.{ .kind = .user, .text = prompt });
+    }
+    chat.select(0);
+    chat.hideEmptyInitialTab();
+    var terminal: shell.TerminalPane = .{};
+    var app: shell.Shell = .{ .locale = .en };
+    defer app.deinit(t.allocator);
+    app.showConversationWorkspace(&chat, &terminal);
+    app.general.when_closing_with_no_tabs = .close_window;
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 1280, .h = 840 } });
+    defer tester.deinit();
+    const view = ui.View.init(&app, shell.Shell.view);
+    tester.frame(view);
+    const row = "Conversations: 测试乙";
+    try historyMenu(&tester, view, row);
+    try tester.click("Delete…");
+    try tester.click("Cancel");
+    try t.expectEqualStrings(&long, chat.sessionAt(2).transcript.transcript()[0].text());
+    try historyMenu(&tester, view, row);
+    try tester.click("Delete…");
+    try tester.click("Delete Conversation");
+    try t.expect(tester.ctx.action == null and app.active_tab == .overview);
+    try t.expect(!tester.has(row) and chat.sessionAt(2).deleted);
+    try t.expect(!chat.sessionAt(1).deleted and !chat.sessionAt(3).deleted);
+    try tester.click("New conversation");
+    try tester.click("Local only");
+    try tester.expectText("Write a message…");
+}
+
 fn historyMenu(tester: *ui.Tester, view: ui.View, label: []const u8) !void {
     tester.ctx.input.pointer = (try tester.find(label)).center();
     tester.ctx.input.secondary_pressed = .right;

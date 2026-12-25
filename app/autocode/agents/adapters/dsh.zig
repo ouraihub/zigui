@@ -106,12 +106,11 @@ fn update(link: wire.Link, value: wire.Value) !void {
         }
     } else if (eq(kind, "tool_call") or eq(kind, "tool_call_update")) {
         const id = text(value, "toolCallId") orelse return error.Protocol;
-        if (eq(kind, "tool_call")) try link.toolEvent(id, toolTitle(value), false);
+        var detail: [4096]u8 = undefined;
+        if (eq(kind, "tool_call")) try link.toolEvent(id, toolTitle(value), false, wire.jsonPreview(&detail, get(value, "rawInput")));
         const status = get(value, "status");
-        if (eq(status, "completed")) {
-            try link.toolEvent(id, null, false);
-        } else if (eq(status, "failed")) {
-            try link.toolEvent(id, null, true);
+        if (eq(status, "completed") or eq(status, "failed")) {
+            try link.toolEvent(id, null, eq(status, "failed"), wire.jsonPreview(&detail, get(value, "rawOutput")));
         }
     }
 }

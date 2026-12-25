@@ -40,14 +40,14 @@ pub fn newMenu(self: *Conversation, c: *ui.Context, locale: Locale, in_sidebar: 
     var len: usize = 0;
     const configured = self.default_backend;
     const default_choice = if (configured) |engine| if (self.enabled_backends[@backingInt(engine)]) engine else blk: {
-        for ([_]events.Backend{ .pi, .omp, .dsh }) |candidate| {
+        for (std.enums.values(events.Backend)) |candidate| {
             if (self.enabled_backends[@backingInt(candidate)]) break :blk candidate;
         }
         break :blk null;
     } else null;
     if (default_choice) |engine| choices[len] = engine;
     if (default_choice != null) len += 1;
-    for ([_]events.Backend{ .pi, .omp, .dsh }) |engine| {
+    for (std.enums.values(events.Backend)) |engine| {
         if (!self.enabled_backends[@backingInt(engine)] or (default_choice != null and engine == default_choice.?)) continue;
         choices[len] = engine;
         len += 1;
@@ -76,11 +76,7 @@ pub fn newMenu(self: *Conversation, c: *ui.Context, locale: Locale, in_sidebar: 
         if (it.hovered or it.focused) _ = row.bg(c.theme.surface_hover);
         if (choice) |engine| agent_icons.draw(c, self.icons, engine) else ui.icon(c, .chat, null);
         ui.text(c, name, .{ .truncate = true });
-        if (it.clicked) {
-            _ = self.newSession(if (index == 0 and default_choice != null) default_choice else choice) catch {
-                c.log.warn("app.conversation.create_failed", .{});
-                return false;
-            };
+        if (it.clicked and startChat(self, c, choice)) {
             popup.dismiss();
             return true;
         }
@@ -88,6 +84,50 @@ pub fn newMenu(self: *Conversation, c: *ui.Context, locale: Locale, in_sidebar: 
     if (c.input.preedit == null and c.input.ime_commit == null) {
         const index = focused orelse 0;
         if (c.input.keyPressed(.down, .{})) c.setFocus(rows[(index + 1) % len]) else if (c.input.keyPressed(.up, .{})) c.setFocus(rows[(index + len - 1) % len]) else if (focused == null) c.setFocus(rows[0]);
+    }
+    return false;
+}
+
+fn startChat(self: *Conversation, c: *ui.Context, backend: ?events.Backend) bool {
+    _ = self.newSession(backend) catch {
+        c.log.warn("app.conversation.create_failed", .{});
+        return false;
+    };
+    return true;
+}
+
+fn emptyState(self: *Conversation, c: *ui.Context, locale: Locale) bool {
+    const th = c.theme;
+    const m = th.controls;
+    c.key("empty-conversations");
+    const content = ui.div(c).wFull().maxW(220).py(2 * m.gap).gap(m.gap).itemsCenter().shrink(0);
+    defer content.end();
+    ui.iconColor(c, .chat, null, th.muted);
+    ui.text(c, tr(locale, "No chats yet", "还没有对话"), .{ .wrap = true });
+    if (std.mem.indexOfScalar(bool, &self.enabled_backends, true) == null) {
+        ui.text(c, tr(locale, "Enable an agent in Settings, or use + to start a local chat.", "在设置中启用智能体，或点击＋新建本地对话。"), .{ .color = th.muted, .wrap = true });
+        return false;
+    }
+    ui.text(c, tr(locale, "Choose an agent to start a chat.", "选择一个智能体开始对话。"), .{ .size = th.font_size * 0.875, .color = th.muted, .wrap = true });
+    const buttons = ui.div(c).wFull().gap(m.inset);
+    defer buttons.end();
+    for (std.enums.values(events.Backend)) |engine| {
+        if (!self.enabled_backends[@backingInt(engine)]) continue;
+        c.key(@tagName(engine));
+        const row = ui.div(c).row().wFull().px(m.button_pad_x).py(m.button_pad_y).gap(m.gap).itemsCenter().rounded(th.radius);
+        defer row.end();
+        const name = backendLabel(engine);
+        const accessible = (if (locale == .zh_cn)
+            c.alloc().print("新建 {s} 对话", .{name})
+        else
+            c.alloc().print("New {s} chat", .{name})) catch @panic("agent shortcut label");
+        const it = row.interact(.{ .name = accessible, .cursor = .hand });
+        c.node(row.index).semantic = .{ .button = .{} };
+        _ = row.bg(if (it.pressed) th.surface_pressed else if (it.hovered) th.surface_hover else th.surface);
+        _ = row.border(if (it.focused) th.focus else th.border, if (it.focused) m.focus_width else m.stroke);
+        agent_icons.draw(c, self.icons, engine);
+        ui.text(c, name, .{ .size = th.font_size * 0.875, .truncate = true });
+        if (it.clicked and startChat(self, c, engine)) return true;
     }
     return false;
 }
@@ -169,11 +209,11 @@ pub fn sidebar(self: *Conversation, c: *ui.Context, locale: Locale) bool {
         }
     }
     if (visible == 0) {
-        const empty = if (self.search.text().len != 0)
-            text.no_matches
-        else
-            tr(locale, "No chats yet. Use + to start one.", "暂无对话，点击＋新建。");
-        ui.text(c, empty, .{ .color = th.muted, .wrap = true });
+        if (self.search.text().len == 0) {
+            _ = list.center();
+            return emptyState(self, c, locale) or selected;
+        }
+        ui.text(c, text.no_matches, .{ .color = th.muted, .wrap = true });
     }
     return selected;
 }

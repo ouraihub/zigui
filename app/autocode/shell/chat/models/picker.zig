@@ -4,6 +4,7 @@ const ui = @import("zigui_ui");
 const events = @import("autocode_agent_events");
 const Locale = @import("autocode_i18n").Locale;
 const catalog = @import("catalog.zig");
+const permissions = @import("permissions.zig");
 const Row = catalog.Row;
 const same = catalog.same;
 const agent_icons = @import("../presentation/agent_icons.zig");
@@ -15,6 +16,7 @@ pub const Props = catalog.Props;
 pub const Intent = union(enum) {
     pick: ?events.ModelChoice,
     effort: ?events.Effort,
+    permission: events.OmpPermission,
     favorite: events.ModelChoice,
     refresh,
 };
@@ -25,6 +27,7 @@ pub const State = struct {
     open: bool = false,
     visible: bool = false,
     only_favorites: bool = false,
+    permissions_open: bool = false,
 
     pub fn init(allocator: std.mem.Allocator) State {
         return .{ .query = .init(allocator) };
@@ -36,8 +39,8 @@ pub const State = struct {
 };
 
 const picker_width = 286;
-const picker_pad = 6;
-const picker_gap = 4;
+const picker_pad = permissions.padding;
+const picker_gap = permissions.gap;
 const search_pad = 4;
 const caption_height = 20;
 
@@ -67,6 +70,8 @@ pub fn draw(c: *ui.Context, s: *State, p: Props) ?Intent {
     if (p.disabled) s.open = false;
     const anchor = trigger(c, p, s.open, title);
     if (anchor.clicked and !p.disabled) s.open = !s.open;
+    if (!s.visible or !s.open or p.backend != .omp) s.permissions_open = false;
+    const permission_footer = row_h + m.stroke + 2 * picker_gap;
 
     const title_label = tr(l, "Model picker", "模型选择");
     const effort_height = if (p.backend == .omp and selected != null and selected.?.efforts & 0x7f != 0) line + picker_gap + @max(24, m.toggle_height) + m.inset + caption_height else 0;
@@ -78,12 +83,16 @@ pub fn draw(c: *ui.Context, s: *State, p: Props) ?Intent {
     } else null;
     const chrome = 2 * picker_pad + 2 * picker_gap + row_h + line + 2 * search_pad +
         (if (mask != 0) effort_height + picker_gap else 0) +
-        (if (status != null) line + picker_gap else 0);
-    var rows: std.ArrayList(Row) = if (s.open)
+        (if (status != null) line + picker_gap else 0) + permission_footer;
+    var rows: std.ArrayList(Row) = if (s.open and !s.permissions_open)
         catalog.matchingRows(c.alloc(), p, s.query.text(), s.only_favorites)
     else
         .empty;
-    const height = @min(c.size.h, chrome + row_h * @as(f32, @floatFromInt(std.math.clamp(rows.items.len, 1, if (p.compact) @as(usize, 3) else 5))));
+    const permission_row_h = line + c.text.lineHeight(.{ .size = th.font_size * 0.85 }) + 10;
+    const height = @min(c.size.h, if (s.permissions_open)
+        permissions.height(c, p, row_h, permission_row_h)
+    else
+        chrome + row_h * @as(f32, @floatFromInt(std.math.clamp(rows.items.len, 1, if (p.compact) @as(usize, 3) else 5))));
     const width = @min(c.size.w, picker_width);
     const list_height = @max(0, height - chrome);
     const popup = ui.menuAboveEnd(c, "chat-model-popup", &s.open, anchor.id, .{ .w = width, .h = height }) orelse {
@@ -99,6 +108,16 @@ pub fn draw(c: *ui.Context, s: *State, p: Props) ?Intent {
     var intent: ?Intent = if (first and native and (p.native == .idle or p.native == .failed)) .refresh else null;
     popup.setName(title_label);
     _ = popup.panel.p(picker_pad).gap(picker_gap);
+    if (s.permissions_open) {
+        const action = permissions.page(c, p, height, row_h, permission_row_h) orelse return null;
+        s.permissions_open = false;
+        c.setFocus(0);
+        c.changed = true;
+        return switch (action) {
+            .back => null,
+            .pick => |mode| .{ .permission = mode },
+        };
+    }
     const tab_before = s.only_favorites;
     const tabs = ui.div(c).row().gap(m.inset);
     if (tab(c, "favorites", tr(l, "Favorites", "收藏"), s.only_favorites, row_h)) s.only_favorites = true;
@@ -122,14 +141,19 @@ pub fn draw(c: *ui.Context, s: *State, p: Props) ?Intent {
         c.changed = true;
     }
     const rail_width = @max(0, width - 2 * picker_pad);
-    if (p.compact and mask != 0) if (reasoning(c, l, mask, p.effort, rail_width)) |change| return change;
+    if (p.compact and mask != 0) if (reasoning(c, l, mask, p.effort, rail_width)) |change| {
+        intent = change;
+    };
     const count = rows.items.len;
     if (count == 0) {
         s.highlight = null;
         const empty = ui.div(c).wFull().h(list_height).justifyCenter().clip();
         ui.text(c, tr(l, "No matching models", "没有匹配的模型"), .{ .color = th.muted });
         empty.end();
-        if (!p.compact and mask != 0) if (reasoning(c, l, mask, p.effort, rail_width)) |change| return change;
+        if (!p.compact and mask != 0) if (reasoning(c, l, mask, p.effort, rail_width)) |change| {
+            intent = change;
+        };
+        permissionFooter(c, s, p, row_h);
         return intent;
     }
     var previous: ?usize = null;
@@ -158,8 +182,18 @@ pub fn draw(c: *ui.Context, s: *State, p: Props) ?Intent {
         }
     }
     list.end();
-    if (!p.compact and mask != 0) if (reasoning(c, l, mask, p.effort, rail_width)) |change| return change;
+    if (!p.compact and mask != 0) if (reasoning(c, l, mask, p.effort, rail_width)) |change| {
+        intent = change;
+    };
+    permissionFooter(c, s, p, row_h);
     return intent;
+}
+
+fn permissionFooter(c: *ui.Context, s: *State, p: Props, height: f32) void {
+    if (!permissions.footer(c, p, height)) return;
+    s.permissions_open = true;
+    c.setFocus(0);
+    c.changed = true;
 }
 
 fn trigger(c: *ui.Context, p: Props, open: bool, label: []const u8) ui.input.Interaction {
@@ -333,6 +367,7 @@ test "composer picker scopes dismissal and keeps exact identities with duplicate
                 if (action == .refresh) h.refreshes += 1;
                 if (action == .pick) h.props.selection = action.pick;
                 if (action == .effort) h.props.effort = action.effort;
+                if (action == .permission) h.props.permission = action.permission;
                 c.changed = true;
             }
         }
@@ -397,6 +432,38 @@ test "composer picker scopes dismissal and keeps exact identities with duplicate
     try tester.click("Favorites");
     try tester.expectText("Remove favorite: Shared (second/model)");
     try t.expect(!tester.has("Add favorite: Shared (first/model)"));
+    try tester.click("Permissions");
+    try tester.expectText("Back to models");
+    try tester.expectText("Skip tool approval. Not sandboxed.");
+    try t.expect(!tester.has("Search models"));
+    tester.key(.escape, .{});
+    try tester.expectText("Search models");
+    try tester.click("Permissions");
+    try tester.click("Accept edits");
+    try t.expectEqual(events.OmpPermission.accept_edits, h.props.permission);
+    try t.expect(h.state.open);
+    try tester.expectText("Remove favorite: Shared (second/model)");
+    try tester.click("Permissions");
+    try t.expect((try tester.node("Accept edits")).semantic.button.selected orelse false);
+    try tester.expectText("Ask");
+    try tester.expectText("Auto");
+    try tester.click("Full access");
+    try t.expectEqual(.full_access, h.props.permission);
+    try tester.expectText("Full access");
+    for ([_]bool{ false, true }) |deny| {
+        h.props.permission_locked = !deny;
+        h.props.deny_requests = deny;
+        tester.frame(view);
+        try tester.click("Permissions");
+        try tester.expectText(if (deny) "Chat policy is set to Deny" else "Trust the project to change permissions");
+        const option = (try tester.node("Ask")).semantic.button;
+        try t.expect(option.disabled and !(option.selected orelse false));
+        h.action = null;
+        try tester.click("Ask");
+        try t.expect(h.action == null and h.state.permissions_open);
+        try tester.click("Back to models");
+    }
+    h.props.deny_requests = false;
     try tester.click("Underlying");
     try t.expect(!h.state.open);
     try t.expectEqual(@as(usize, 0), h.underlying_clicks);

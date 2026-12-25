@@ -181,7 +181,37 @@ fn captureChatPicker(app: *Workbench, path: []const u8) !void {
     if (!chat.model_popup.open or chat.sessionAt(index).effort != .medium) return error.ChatPickerMissing;
     if (!std.meta.eql(before, try pickerRailRect(window, if (zh) "推理强度: 中" else "Reasoning: Medium")))
         return error.ChatPickerMoved;
-    return captureFrame(app, window, path);
+    const label = if (zh) "权限" else "Permissions";
+    try clickWindow(window, label);
+    try clickWindow(window, if (zh) "接受编辑" else "Accept edits");
+    if (!chat.model_popup.open or chat.sessionAt(index).omp_permission != .accept_edits) return error.ChatPickerMissing;
+    try captureFrame(app, window, path);
+    try clickWindow(window, label);
+    const permission_path = try std.fmt.allocPrint(app.allocator, "{s}.permissions.png", .{path});
+    defer app.allocator.free(permission_path);
+    try captureFrame(app, window, permission_path);
+    window.ctx.input.pushKey(.{ .key = .escape });
+    window.frame();
+    window.ctx.input.pushKey(.{ .key = .escape });
+    window.frame();
+    const turn = try chat.begin(index, if (zh) "检查项目文件" else "Inspect project files", false);
+    chat.running.?.started_ms = window.ctx.time_ms -| 89_000;
+    try chat.apply(turn, .{ .progress = .awaiting_reply });
+    try chat.apply(turn, .{ .thought_delta = "**Plan**\n\n1. Read the manifest.\n2. Check the build target." });
+    try chat.apply(turn, .{ .tool_started = .{ .id = 1, .label = "read", .input = "{\"path\":\"build.zig\"}" } });
+    try chat.apply(turn, .{ .tool_finished = .{ .id = 1, .failed = true, .output = "Fixture file is missing." } });
+    try chat.apply(turn, .{ .thought_delta = "Check the working directory before retrying." });
+    window.frame();
+    try clickWindow(window, if (zh) "思考过程 1" else "Thought process 1");
+    try clickWindow(window, if (zh) "工具 read" else "Tool read");
+    for ([_][]const u8{ if (zh) "思考了 2 次 · 调用了 1 个工具 · 1 个失败" else "Thought 2 times · Called 1 tool · 1 failed", "Fixture file is missing." }) |name| {
+        for (window.ctx.nodes.items) |node| {
+            if (std.mem.eql(u8, node.name orelse continue, name) and node.rect.y > 0 and node.rect.y + node.rect.h < window.ctx.size.h and node.rect.w > 0) break;
+        } else return error.ChatActivityClipped;
+    }
+    const activity_path = try std.fmt.allocPrint(app.allocator, "{s}.activity.png", .{path});
+    defer app.allocator.free(activity_path);
+    return captureFrame(app, window, activity_path);
 }
 
 fn pickerRailRect(window: *ui.platform.Window, label: []const u8) !ui.Rect {

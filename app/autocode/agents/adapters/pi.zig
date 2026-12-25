@@ -4,8 +4,8 @@ const get = wire.get;
 const eq = wire.eq;
 const text = wire.text;
 
-pub fn run(link: wire.Link, _: []const u8, prompt: []const u8) !wire.Outcome {
-    try link.send(.{ .type = "get_state", .id = @as(u64, 1) });
+pub fn run(link: wire.Link, prompt: []const u8, selection: ?@import("autocode_agent_events").ModelChoice) !wire.Outcome {
+    try link.send(.{ .type = "get_state", .id = "state" });
     var sent = false;
     var outcome: wire.Outcome = .completed;
     while (true) {
@@ -14,14 +14,20 @@ pub fn run(link: wire.Link, _: []const u8, prompt: []const u8) !wire.Outcome {
         const frame = parsed.value;
         const kind = get(frame, "type");
         if (eq(kind, "response")) {
-            const id = wire.uint(get(frame, "id")) orelse continue;
-            if (!sent and id == 1) {
+            const id = get(frame, "id");
+            if (!sent and eq(id, "state")) {
                 if (!eq(get(frame, "command"), "get_state") or !wire.yes(get(frame, "success"))) return error.Protocol;
-                if (wire.nativeId(get(frame, "data"), "sessionId")) |native_id| try link.emit(.{ .native_id = native_id });
-                try link.send(.{ .type = "prompt", .id = @as(u64, 2), .message = prompt });
+                const data = get(frame, "data");
+                if (selection) |choice| {
+                    const actual = get(data, "model");
+                    if (!eq(get(actual, "id"), choice.id) or !eq(get(actual, "provider"), choice.provider.?)) return error.SelectionFailed;
+                }
+                if (wire.nativeId(data, "sessionId")) |native_id| try link.emit(.{ .native_id = native_id });
+                try link.send(.{ .type = "prompt", .id = "prompt", .message = prompt });
                 sent = true;
-            } else if (sent and id == 2) {
-                if (!eq(get(frame, "command"), "prompt") or !wire.yes(get(frame, "success"))) return error.Protocol;
+            } else if (sent and eq(id, "prompt")) {
+                if (!eq(get(frame, "command"), "prompt")) return error.Protocol;
+                if (!wire.yes(get(frame, "success"))) return error.PromptRejected;
                 if (eq(get(get(frame, "data"), "disposition"), "handled")) return .completed;
             }
             continue;

@@ -173,29 +173,18 @@ pub const Shell = struct {
         const chat = s.conversation orelse return;
         const active = chat.active == index;
         chat.closeTab(index);
-        if (active and !s.hasChatTab()) {
-            s.center.split = null;
-            s.center.zoomed = false;
-            if (s.active_tab == .chat) {
-                s.active_tab = if (s.workspace_open)
-                    .workspace
-                else if (s.extensions_open)
-                    .extensions
-                else if (s.keymap.open)
-                    .keymap
-                else
-                    .overview;
-            }
-        }
-        s.focus_request = .center;
-        c.changed = true;
+        s.afterChatClosed(c, active, .center);
     }
 
-    /// Deletes history and closes the corresponding tab as one state transition.
+    /// Consume confirmed history deletion before building any session views.
     pub fn deleteConversation(s: *Shell, c: *ui.Context, index: usize) void {
         const chat = s.conversation orelse return;
         const active = chat.active == index;
         chat.delete(index);
+        s.afterChatClosed(c, active, .sidebar);
+    }
+
+    fn afterChatClosed(s: *Shell, c: *ui.Context, active: bool, focus: FocusDestination) void {
         if (active and !s.hasChatTab()) {
             s.center.split = null;
             s.center.zoomed = false;
@@ -210,7 +199,7 @@ pub const Shell = struct {
                     .overview;
             }
         }
-        s.focus_request = .center;
+        s.focus_request = focus;
         c.changed = true;
     }
 

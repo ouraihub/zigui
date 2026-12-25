@@ -20,10 +20,7 @@ pub const Locale = enum {
 
 /// Select an inline English/Chinese label without depending on a view or its navigation model.
 pub fn localized(locale: Locale, en: []const u8, zh: []const u8) []const u8 {
-    return switch (locale) {
-        .en => en,
-        .zh_cn => zh,
-    };
+    return if (locale == .en) en else zh;
 }
 
 pub const Message = enum {
@@ -230,6 +227,8 @@ pub const Message = enum {
     agent_stop,
     agent_stopping,
     agent_no_project,
+    agent_workspace_restricted,
+    agent_engine_busy,
     agent_not_installed,
     agent_retry,
     agent_latest,
@@ -470,6 +469,8 @@ const catalog = [@typeInfo(Message).@"enum".field_names.len][2][]const u8{
     .{ "停止智能体", "Stop agent" },
     .{ "正在停止…", "Stopping…" },
     .{ "请先打开项目，再运行智能体。", "Open a project before running an agent." },
+    .{ "当前项目处于受限模式。请在窗口底部点击「信任项目…」。", "Project is restricted. Select Trust Project… in the status bar." },
+    .{ "正在更改智能体安装。请等操作完成后再发送。", "Wait for the agent installation change to finish before sending." },
     .{ "未找到后端，请检查本机安装。", "Agent executable not found. Check the local installation." },
     .{ "重试上一条", "Retry last prompt" },
     .{ "跳到最新消息", "Jump to latest" },

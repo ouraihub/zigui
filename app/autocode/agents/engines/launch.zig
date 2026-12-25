@@ -15,7 +15,7 @@ pub const Resolved = struct { argv: []const []const u8, display: []const u8, man
 pub fn resolve(gpa: Allocator, io: Io, env: *const Map, config: ?Dir, backend: events.Backend) !Resolved {
     const names: struct { override: []const u8, exe: []const u8, args: []const []const u8 } = switch (backend) {
         .pi => .{ .override = "PI_EXECUTABLE", .exe = "pi.exe", .args = &.{ "--mode", "rpc" } },
-        .omp => .{ .override = "OMP_EXECUTABLE", .exe = "omp.exe", .args = &.{ "--mode", "rpc-ui", "--approval-mode", "always-ask" } },
+        .omp => .{ .override = "OMP_EXECUTABLE", .exe = "omp.exe", .args = &.{ "--mode", "rpc-ui" } },
         .dsh => .{ .override = "DSH_EXECUTABLE", .exe = "dsh.exe", .args = &.{ "--profile", "acp" } },
     };
     if (env.get(names.override)) |override| {
@@ -23,6 +23,10 @@ pub fn resolve(gpa: Allocator, io: Io, env: *const Map, config: ?Dir, backend: e
         if (!isFile(io, override)) return error.FileNotFound;
         return .{ .argv = try std.mem.concat(gpa, []const u8, &.{ &.{override}, names.args }), .display = override };
     }
+    // Prefer the user's system OMP over AutoCode's pinned package.
+    if (backend == .omp) if (try find(gpa, io, env, names.exe)) |exe| {
+        return .{ .argv = try std.mem.concat(gpa, []const u8, &.{ &.{exe}, names.args }), .display = exe };
+    };
     if (config) |dir| managed: {
         const info = dir.statFile(io, catalog.directory, .{ .follow_symlinks = false }) catch |err| switch (err) {
             error.FileNotFound => break :managed,
@@ -38,9 +42,9 @@ pub fn resolve(gpa: Allocator, io: Io, env: *const Map, config: ?Dir, backend: e
         const runtime = (try find(gpa, io, env, catalog.runtime(backend))) orelse return error.RuntimeMissing;
         return .{ .argv = try std.mem.concat(gpa, []const u8, &.{ &.{ runtime, script }, names.args }), .display = script, .managed = true };
     }
-    if (try find(gpa, io, env, names.exe)) |exe| {
+    if (backend != .omp) if (try find(gpa, io, env, names.exe)) |exe| {
         return .{ .argv = try std.mem.concat(gpa, []const u8, &.{ &.{exe}, names.args }), .display = exe };
-    }
+    };
     const runtime: []const u8, const entries: []const []const u8 = switch (backend) {
         .pi => .{ "node.exe", &.{
             "node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
@@ -56,6 +60,16 @@ pub fn resolve(gpa: Allocator, io: Io, env: *const Map, config: ?Dir, backend: e
         }
     }
     return error.FileNotFound;
+}
+
+/// Auto deliberately leaves OMP's own policy in charge; other options override it.
+pub fn ompApprovalArgs(mode: events.OmpPermission) []const []const u8 {
+    return switch (mode) {
+        .ask => &.{ "--approval-mode", "always-ask" },
+        .accept_edits => &.{ "--approval-mode", "write" },
+        .auto => &.{},
+        .full_access => &.{ "--approval-mode", "yolo" },
+    };
 }
 
 fn qualified(path: []const u8) bool {

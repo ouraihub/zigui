@@ -20,6 +20,7 @@ pub fn run(link: wire.Link, prompt: []const u8, model: ?events.ModelChoice, nati
 
     const prompt_id = "5";
     try link.send(.{ .type = "prompt", .id = prompt_id, .message = prompt });
+    try link.emit(.{ .progress = .awaiting_reply });
     var yielded = false;
     while (true) {
         const parsed = try nextFrame(link);
@@ -40,6 +41,19 @@ pub fn run(link: wire.Link, prompt: []const u8, model: ?events.ModelChoice, nati
             yielded = true;
         } else if (eq(kind, "session_settled")) {
             if (yielded) return .completed;
+        } else if (eq(kind, "auto_retry_start")) {
+            const attempt = wire.uint(get(frame, "attempt")) orelse continue;
+            const max_attempts = wire.uint(get(frame, "maxAttempts")) orelse continue;
+            const delay_ms = wire.uint(get(frame, "delayMs")) orelse continue;
+            if (attempt == 0 or attempt > max_attempts) continue;
+            try link.emit(.{ .progress = .{ .retrying = .{
+                .attempt = attempt,
+                .max_attempts = max_attempts,
+                .delay_ms = delay_ms,
+                .reason = retryReason(text(frame, "errorMessage") orelse ""),
+            } } });
+        } else if (eq(kind, "auto_retry_end")) {
+            try link.emit(.{ .progress = .awaiting_reply });
         } else if (eq(kind, "message_update")) {
             try link.assistantDelta(get(frame, "assistantMessageEvent"));
         } else if (eq(kind, "message_end")) {
@@ -55,6 +69,14 @@ pub fn run(link: wire.Link, prompt: []const u8, model: ?events.ModelChoice, nati
             try dialog(link, frame);
         }
     }
+}
+
+fn retryReason(message: []const u8) @FieldType(events.Progress.Retry, "reason") {
+    const contains = std.ascii.findIgnoreCase;
+    if (contains(message, "overload") != null) return .overloaded;
+    if (contains(message, "rate limit") != null or contains(message, "rate_limit") != null) return .rate_limited;
+    if (contains(message, "timed out") != null or contains(message, "timeout") != null) return .timeout;
+    return .unknown;
 }
 
 fn configure(link: wire.Link, model: ?events.ModelChoice, native: bool, effort: ?events.Effort) !void {
@@ -183,10 +205,26 @@ fn isFalse(value: wire.Value) bool {
     return value == .bool and !value.bool;
 }
 
-fn approvalOptions(options: wire.Value) bool {
-    if (options != .array or options.array.items.len != 2) return false;
-    const first, const second = .{ options.array.items[0], options.array.items[1] };
-    return (eq(first, "Approve") and eq(second, "Deny")) or (eq(first, "Deny") and eq(second, "Approve"));
+// Only project one-shot decisions into our binary approval card. Never pick a grant.
+fn approveOnce(frame: wire.Value) ?[]const u8 {
+    const options = get(frame, "options");
+    if (options != .array) return null;
+    const marker = get(frame, "approval");
+    const marked = wire.yes(marker);
+    if (!marked and (marker != .null or options.array.items.len != 2)) return null;
+    var allow: ?[]const u8 = null;
+    var deny = false;
+    for (options.array.items) |item| {
+        const label = wire.str(item) orelse return null;
+        if (eq(item, "Approve") or (marked and eq(item, "Approve Once"))) {
+            if (allow != null) return null;
+            allow = label;
+        } else if (eq(item, "Deny")) {
+            if (deny) return null;
+            deny = true;
+        }
+    }
+    return if (deny) allow else null;
 }
 
 fn dialog(link: wire.Link, frame: wire.Value) !void {
@@ -198,7 +236,8 @@ fn dialog(link: wire.Link, frame: wire.Value) !void {
 
     const id = text(frame, "id") orelse return error.Protocol;
     if (id.len == 0) return error.Protocol;
-    if (confirm or (select and approvalOptions(get(frame, "options")))) {
+    const allow = if (select) approveOnce(frame) else null;
+    if (confirm or allow != null) {
         const title = text(frame, "title") orelse "OMP";
         const message = text(frame, "message") orelse "";
         const summary = try wire.dialogSummary(link.gpa, title, message);
@@ -208,7 +247,7 @@ fn dialog(link: wire.Link, frame: wire.Value) !void {
         if (confirm) {
             try link.send(.{ .type = "extension_ui_response", .id = id, .confirmed = allowed });
         } else {
-            try link.send(.{ .type = "extension_ui_response", .id = id, .value = if (allowed) "Approve" else "Deny" });
+            try link.send(.{ .type = "extension_ui_response", .id = id, .value = if (allowed) allow.? else "Deny" });
         }
     } else {
         try link.send(.{ .type = "extension_ui_response", .id = id, .cancelled = true });

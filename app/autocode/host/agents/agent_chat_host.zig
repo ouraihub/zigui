@@ -7,7 +7,16 @@ const trust = @import("../workspace/workspace_trust.zig");
 /// Refresh the conversation snapshot before drawing its controls.
 pub fn beforeFrame(app: *Workbench) void {
     if (app.shell.conversation) |chat| {
-        chat.agent_available = app.shell.agent_chat_enabled and app.agent.env != null and !app.agent.engine_operation and trust.agentDirectory(app) != null;
+        chat.agent_availability = if (!app.shell.agent_chat_enabled or app.agent.env == null)
+            .unavailable
+        else if (app.agent.engine_operation)
+            .engine_busy
+        else if (trust.agentDirectory(app) != null)
+            .ready
+        else if (app.workspace_path != null)
+            .restricted_workspace
+        else
+            .missing_directory;
         chat.default_backend = app.partners.default_backend;
         chat.sources = app.partners.sources;
         app.agent.receive(chat, &app.config.editor, !app.terminal_fixture);
@@ -23,7 +32,7 @@ pub fn afterFrame(app: *Workbench) void {
         app.agent.refreshCatalog(chat, if (cwd != null) app.agent_home else null, app.io, app.window.waker());
         const source = if (cwd != null) if (chat.pendingSubmission()) |request| agentSource(app, request) else null else null;
         syncTrace(app);
-        if (app.agent.handle(chat, cwd, if (app.workspace_path != null) app.workspace_trust.inode else null, app.io, app.window.waker(), source)) {
+        if (app.agent.handle(chat, cwd, if (app.workspace_path != null) app.workspace_trust.inode else null, app.io, app.window.waker(), source, app.window.ctx.time_ms)) {
             if (source) |selection| app.model_services.?.service.advanceKey(selection.id);
         }
     };

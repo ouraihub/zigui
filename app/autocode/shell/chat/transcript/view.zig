@@ -81,7 +81,9 @@ fn drawTranscript(
             if (activity.includes(entry.*)) {
                 var end = index + 1;
                 while (end < entries.len and end != session.transcript.start_index and activity.includes(entries[end])) : (end += 1) {}
-                activity.draw(c, locale, message.id(), entries[index..end], self.compact_transcript);
+                const phase = session.transcript.phase;
+                const live = end == entries.len and (phase == .running or phase == .waiting);
+                activity.draw(c, locale, message.id(), entries[index..end], !self.compact_transcript or live);
                 index = end;
             } else {
                 const options: markdown_view.Typography = .{

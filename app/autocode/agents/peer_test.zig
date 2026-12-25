@@ -27,6 +27,45 @@ test "stopping a blocked permission expires the request and reaps the process" {
     _ = try runPeerWithSelection(.omp, true, null, null, false);
 }
 
+test "an unanswered OMP approval has its own deadline and rejects late replies" {
+    var temp = testing.tmpDir(.{});
+    defer temp.cleanup();
+    const exe = try std.Io.Dir.cwd().realPathFileAlloc(io, @import("agent_test_options").peer, gpa);
+    defer gpa.free(exe);
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
+    try env.put("OMP_EXECUTABLE", exe);
+    var cwd_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const cwd = cwd_buf[0..try temp.dir.realPath(io, &cwd_buf)];
+    var wake: Wake = .{};
+    var logs = base.MemorySink.init(gpa, io);
+    defer logs.deinit();
+    const clock_io = io;
+    const span = base.log.Span.start(.{ .sink = logs.sink(), .min_level = .err }, base.log.ioMonotonicClock(&clock_io), @fromBackingInt(1));
+    const worker = try Turn.startWithSource(gpa, io, .{ .ptr = &wake, .wakeFn = Wake.wake }, &env, .omp, cwd, null, "Expire the approval fixture", null, null, null, null, .ask, span);
+    defer worker.deinit();
+    const limit: std.Io.Timeout = .{ .deadline = .fromNow(io, .{ .clock = .awake, .raw = .fromSeconds(10) }) };
+    var permission_id: ?u64 = null;
+    while (true) {
+        try wake.event.waitTimeout(io, limit);
+        wake.event.reset();
+        var queue: [Turn.capacity]events.Event = undefined;
+        const batch = worker.take(&queue);
+        for (queue[0..batch.len]) |event| {
+            if (event == .permission_requested) permission_id = event.permission_requested.id;
+            Turn.release(gpa, event);
+        }
+        if (batch.result) |terminal| {
+            const id = permission_id orelse return error.ExpectedApproval;
+            try testing.expectEqual(events.Outcome.timed_out, terminal.outcome);
+            try testing.expect(!worker.reply(id, .allow_once));
+            worker.finish(terminal.outcome);
+            try testing.expect(std.mem.find(u8, logs.lines.items[0], "\"reason\":\"approval\"") != null);
+            return;
+        }
+    }
+}
+
 test "OMP applies exact native model and effort before the prompt" {
     _ = try runPeerWithSelection(.omp, false, .{ .id = "org/exact-model", .provider = "fixture-native" }, .high, false);
 }
@@ -39,8 +78,56 @@ test "OMP does not prompt when requested effort is clamped" {
     _ = try runPeerWithSelection(.omp, false, .{ .id = "org/exact-model", .provider = "fixture-native" }, .max, true);
 }
 
+test "managed Pi sends only after the expected model is confirmed" {
+    _ = try runPeerWithSelection(.pi, false, .{ .id = "org/exact-model" }, null, false);
+    _ = try runPeerWithSelection(.pi, false, .{ .id = "org/mismatch" }, null, true);
+}
+
+test "OMP explicit full access maps to its approval mode" {
+    try testing.expectEqualStrings("yolo", @import("engines/launch.zig").ompApprovalArgs(.full_access)[1]);
+}
+
 test "managed OMP projects the selected model, then checks its effective route" {
     _ = try runPeerWithSelection(.omp, false, .{ .id = "org/exact-model" }, .high, false);
+}
+
+test "managed Pi reports a bad saved key as a credential failure before launching" {
+    var temp = testing.tmpDir(.{});
+    defer temp.cleanup();
+    const exe = try std.Io.Dir.cwd().realPathFileAlloc(io, @import("agent_test_options").peer, gpa);
+    defer gpa.free(exe);
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    try env.put("PI_EXECUTABLE", exe);
+    var cwd_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const cwd = cwd_buf[0..try temp.dir.realPath(io, &cwd_buf)];
+    var wake: Wake = .{};
+    var logs = base.MemorySink.init(gpa, io);
+    defer logs.deinit();
+    const clock_io = io;
+    const span = base.log.Span.start(.{ .sink = logs.sink(), .min_level = .err }, base.log.ioMonotonicClock(&clock_io), @fromBackingInt(@intCast(1)));
+    const worker = try Turn.startWithSource(gpa, io, .{ .ptr = &wake, .wakeFn = Wake.wake }, &env, .pi, cwd, null, "private prompt", .{
+        .dir = temp.dir,
+        .id = 7,
+        .name = "Fixture",
+        .url = "http://localhost:8080/v1",
+        .model = "org/exact-model",
+        .key = "invalid fixture key",
+    }, null, .{ .id = "org/exact-model" }, null, .ask, span);
+    defer worker.deinit();
+    try wake.event.waitTimeout(io, .{ .deadline = .fromNow(io, .{ .clock = .awake, .raw = .fromSeconds(10) }) });
+    var queue: [Turn.capacity]events.Event = undefined;
+    const batch = worker.take(&queue);
+    defer for (queue[0..batch.len]) |event| Turn.release(gpa, event);
+    const terminal = batch.result orelse return error.ExpectedTerminal;
+    try testing.expectEqual(events.Outcome.failed, terminal.outcome);
+    try testing.expect(terminal.failure.?.reason == .credential);
+    worker.finish(terminal.outcome);
+    const log = logs.lines.items[0];
+    try testing.expect(std.mem.find(u8, log, "\"phase\":\"prepare\"") != null);
+    try testing.expect(std.mem.find(u8, log, "\"reason\":\"credential\"") != null);
+    try testing.expect(std.mem.find(u8, log, "invalid fixture key") == null);
+    try testing.expect(std.mem.find(u8, log, "private prompt") == null);
 }
 
 test "OMP discovery publishes catalog and advertises only supported efforts" {
@@ -125,6 +212,44 @@ test "managed launch files select the route protocol without embedding credentia
     }
 }
 
+test "OMP prefers the system executable and falls back to the managed install" {
+    const launch = @import("engines/launch.zig");
+    const catalog = @import("engines/catalog.zig");
+    var temp = testing.tmpDir(.{});
+    defer temp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const spec = catalog.spec(.omp);
+    const package = try std.fmt.allocPrint(a, "{s}/{s}/node_modules/{s}", .{ catalog.directory, spec.id, spec.package });
+    try temp.dir.createDirPath(io, package);
+    try temp.dir.writeFile(io, .{
+        .sub_path = try std.fs.path.join(a, &.{ package, "package.json" }),
+        .data = try std.json.Stringify.valueAlloc(a, .{ .name = spec.package, .version = spec.version, .bin = .{ .omp = "cli.js" } }, .{}),
+    });
+    try temp.dir.writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ package, "cli.js" }), .data = "fixture" });
+    for ([_][]const u8{ "omp.exe", "bun.exe", "override.exe" }) |file| {
+        try temp.dir.writeFile(io, .{ .sub_path = file, .data = "fixture" });
+    }
+    var env = std.process.Environ.Map.init(a);
+    defer env.deinit();
+    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const path = path_buf[0..try temp.dir.realPath(io, &path_buf)];
+    try env.put("PATH", path);
+    const override = try std.fs.path.join(a, &.{ path, "override.exe" });
+    try env.put("OMP_EXECUTABLE", override);
+    try testing.expectEqualStrings(override, (try launch.resolve(a, io, &env, temp.dir, .omp)).argv[0]);
+    _ = env.swapRemove("OMP_EXECUTABLE");
+    const system = try launch.resolve(a, io, &env, temp.dir, .omp);
+    try testing.expect(!system.managed);
+    try testing.expectEqualStrings(try std.fs.path.join(a, &.{ path, "omp.exe" }), system.argv[0]);
+    try temp.dir.deleteFile(io, "omp.exe");
+    const managed = try launch.resolve(a, io, &env, temp.dir, .omp);
+    try testing.expect(managed.managed);
+    try testing.expectEqualStrings(try std.fs.path.join(a, &.{ path, "bun.exe" }), managed.argv[0]);
+    try testing.expectEqualStrings("cli.js", std.fs.path.basename(managed.argv[1]));
+}
+
 test "isolated manager process stages an install that can be located and removed" {
     const packages = @import("zigui_package_install");
     var temp = testing.tmpDir(.{});
@@ -182,16 +307,17 @@ fn runPeerWithSelection(backend: events.Backend, stop: bool, model: ?events.Mode
     const clock_io = io;
     const span = base.log.Span.start(logger, base.log.ioMonotonicClock(&clock_io), trace);
     span.event(.debug, "app.agent.turn.started", .{ .backend = backend });
-    const worker = try Turn.startWithSource(gpa, io, .{ .ptr = &wake, .wakeFn = Wake.wake }, &env, backend, cwd, (try temp.dir.stat(io)).inode, "中文 🚀", source, null, model, effort, span);
+    const worker = try Turn.startWithSource(gpa, io, .{ .ptr = &wake, .wakeFn = Wake.wake }, &env, backend, cwd, (try temp.dir.stat(io)).inode, "中文 🚀", source, null, model, effort, if (managed and backend == .omp) .accept_edits else if (backend == .omp and effort == .high and !mismatch) .auto else .ask, span);
     var disposed = false;
     defer if (!disposed) worker.deinit();
     const deadline: std.Io.Timeout = .{ .deadline = .fromNow(io, .{ .clock = .awake, .raw = .fromSeconds(10) }) };
     var collected: std.Io.Writer.Allocating = .init(gpa);
     defer collected.deinit();
     var saw_thought = false;
+    var progress_count: usize = 0;
     var tool_id: ?u64 = null;
     var tool_finished = false;
-    var permission: ?u64 = null;
+    var permissions: usize = 0;
     while (true) {
         try wake.event.waitTimeout(io, deadline);
         wake.event.reset();
@@ -200,6 +326,18 @@ fn runPeerWithSelection(backend: events.Backend, stop: bool, model: ?events.Mode
         defer for (queue[0..batch.len]) |event| Turn.release(gpa, event);
         try testing.expectEqual(trace, batch.trace);
         for (queue[0..batch.len]) |event| switch (event) {
+            .progress => |progress| {
+                try testing.expectEqual(events.Backend.omp, backend);
+                switch (progress_count) {
+                    0, 2 => try testing.expect(progress == .awaiting_reply),
+                    1 => {
+                        try testing.expect(progress == .retrying);
+                        try testing.expectEqual(events.Progress.Retry{ .attempt = 1, .max_attempts = 3, .delay_ms = 250, .reason = .overloaded }, progress.retrying);
+                    },
+                    else => return error.UnexpectedProgress,
+                }
+                progress_count += 1;
+            },
             .text_delta => |delta| try collected.writer.writeAll(delta),
             .thought_delta => |delta| {
                 try testing.expectEqualStrings("Public activity detail", delta);
@@ -207,22 +345,25 @@ fn runPeerWithSelection(backend: events.Backend, stop: bool, model: ?events.Mode
             },
             .tool_started => |tool| {
                 try testing.expectEqualStrings("Read notes", tool.label);
+                try testing.expect(std.mem.find(u8, tool.input, "fixture-preview.txt") != null);
                 tool_id = tool.id;
             },
             .tool_finished => |tool| {
                 try testing.expectEqual(tool_id.?, tool.id);
                 try testing.expect(!tool.failed);
+                try testing.expectEqualStrings("Private tool preview", tool.output);
                 tool_finished = true;
             },
             .permission_requested => |item| {
                 try testing.expect(std.mem.indexOf(u8, item.summary, "Read notes") != null);
                 try testing.expect(!worker.reply(item.id + 1, .allow_once));
-                permission = item.id;
+                permissions += 1;
                 if (stop) {
                     worker.stop();
                     try testing.expect(!worker.reply(item.id, .allow_once));
                 } else {
-                    try testing.expect(worker.reply(item.id, .deny));
+                    const decision: events.Decision = if (std.mem.endsWith(u8, item.summary, "One-shot fixture")) .allow_once else .deny;
+                    try testing.expect(worker.reply(item.id, decision));
                 }
             },
             else => {},
@@ -234,30 +375,39 @@ fn runPeerWithSelection(backend: events.Backend, stop: bool, model: ?events.Mode
             var trace_buf: [40]u8 = undefined;
             const trace_json = try std.fmt.bufPrint(&trace_buf, "\"trace\":\"{x:0>16}\"", .{@backingInt(trace)});
             var terminals: usize = 0;
-            var diagnostics: usize = 0;
+            var retries: usize = 0;
             for (logs.lines.items) |line| {
                 try testing.expect(std.mem.find(u8, line, trace_json) != null);
-                for ([_][]const u8{ "中文", "Read notes", "Public activity detail", "org/mismatch", "test-key", "localhost" }) |secret| {
+                for ([_][]const u8{ "中文", "Read notes", "Public activity detail", "org/mismatch", "test-key", "localhost", "fixture-preview.txt", "Private tool preview" }) |secret| {
                     try testing.expect(std.mem.find(u8, line, secret) == null);
                 }
-                if (std.mem.find(u8, line, "app.agent.turn.worker_failed") != null) diagnostics += 1;
+                try testing.expect(std.mem.find(u8, line, "private upstream detail") == null);
+                if (std.mem.find(u8, line, "app.agent.turn.retrying") != null) {
+                    retries += 1;
+                    try testing.expect(std.mem.find(u8, line, "\"reason\":\"overloaded\"") != null);
+                }
                 if (std.mem.find(u8, line, "app.agent.turn.finished") == null) continue;
                 terminals += 1;
                 try testing.expect(std.mem.find(u8, line, "\"elapsed_ms\":") != null);
                 const expected = if (mismatch) "\"outcome\":\"failed\"" else if (stop) "\"outcome\":\"canceled\"" else "\"outcome\":\"ok\"";
                 try testing.expect(std.mem.find(u8, line, expected) != null);
-                if (!mismatch) try testing.expect(std.mem.find(u8, line, "\"level\":\"info\"") != null);
+                if (mismatch) {
+                    try testing.expect(std.mem.find(u8, line, "\"phase\":\"rpc\"") != null);
+                    try testing.expect(std.mem.find(u8, line, "\"reason\":\"selection\"") != null);
+                } else try testing.expect(std.mem.find(u8, line, "\"level\":\"info\"") != null);
             }
             try testing.expectEqual(@as(usize, 1), terminals);
-            try testing.expectEqual(@as(usize, @intFromBool(mismatch)), diagnostics);
-            try testing.expectEqual(mismatch, terminal.selection_failed);
+            const retried = backend == .omp and !mismatch;
+            try testing.expectEqual(@as(usize, if (retried) 3 else 0), progress_count);
+            try testing.expectEqual(@as(usize, if (retried) 1 else 0), retries);
+            try testing.expectEqual(mismatch, terminal.failure != null and terminal.failure.?.reason == .selection);
             if (mismatch) {
                 try testing.expectEqual(events.Outcome.failed, terminal.outcome);
-                try testing.expect(permission == null);
+                try testing.expectEqual(@as(usize, 0), permissions);
                 try testing.expectEqual(@as(usize, 0), collected.written().len);
                 return trace;
             }
-            try testing.expect(permission != null);
+            try testing.expectEqual(@as(usize, if (backend == .omp and !stop) 3 else 1), permissions);
             try testing.expect(saw_thought);
             try testing.expectEqual(if (stop) events.Outcome.canceled else .completed, terminal.outcome);
             try testing.expectEqualStrings(if (stop) "# Summary\n\n" else "# Summary\n\nDenied.", collected.written());

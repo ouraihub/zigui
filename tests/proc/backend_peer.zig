@@ -46,11 +46,20 @@ pub fn main(init: std.process.Init) !void {
     const wire: Wire = .{ .input = &reader, .output = &output.interface, .gpa = init.gpa };
     if (std.mem.eql(u8, args[1], "--profile") and std.mem.eql(u8, args[2], "acp")) return dsh(wire);
     if (!std.mem.eql(u8, args[1], "--mode")) return error.WrongMode;
-    if (std.mem.eql(u8, args[2], "rpc")) return piOrOmp(wire, false, false, false);
-    if (std.mem.eql(u8, args[2], "rpc-ui") and (args.len == 5 or args.len == 7 or args.len == 9) and std.mem.eql(u8, args[4], "always-ask")) {
-        if (args.len == 7 and (!std.mem.eql(u8, args[5], "--no-ui") or !std.mem.eql(u8, args[6], "--no-session"))) return error.WrongCatalogFlags;
-        if (args.len == 9 and (!std.mem.eql(u8, args[5], "-e") or !std.mem.eql(u8, args[7], "--model") or !std.mem.eql(u8, args[8], "autocode-7/org/exact-model"))) return error.WrongManagedModel;
-        return piOrOmp(wire, true, args.len == 7, args.len == 9);
+    if (std.mem.eql(u8, args[2], "rpc")) {
+        const managed = args.len == 7;
+        if (managed and (!std.mem.eql(u8, args[3], "--extension") or !std.mem.eql(u8, args[5], "--model"))) return error.WrongManagedModel;
+        return piOrOmp(wire, false, false, managed);
+    }
+    if (std.mem.eql(u8, args[2], "rpc-ui")) {
+        if (args.len == 3) return piOrOmp(wire, true, false, false);
+        if ((args.len != 5 and args.len != 7 and args.len != 9) or !std.mem.eql(u8, args[3], "--approval-mode")) return error.WrongMode;
+        const managed = args.len == 9;
+        const discovery = args.len == 7;
+        if (!std.mem.eql(u8, args[4], if (managed) "write" else "always-ask")) return error.WrongApprovalMode;
+        if (discovery and (!std.mem.eql(u8, args[5], "--no-ui") or !std.mem.eql(u8, args[6], "--no-session"))) return error.WrongCatalogFlags;
+        if (managed and (!std.mem.eql(u8, args[5], "-e") or !std.mem.eql(u8, args[7], "--model") or !std.mem.eql(u8, args[8], "autocode-7/org/exact-model"))) return error.WrongManagedModel;
+        return piOrOmp(wire, true, discovery, managed);
     }
     return error.WrongMode;
 }
@@ -95,7 +104,7 @@ fn piOrOmp(wire: Wire, omp: bool, discovery: bool, managed: bool) !void {
     var selected = false;
     var mismatch = false;
     var effort_mismatch = false;
-    if (managed or (omp and equal(get(state.value, "type"), "set_model"))) {
+    if (omp and (managed or equal(get(state.value, "type"), "set_model"))) {
         if (!managed) {
             const model = state;
             defer model.deinit();
@@ -119,7 +128,7 @@ fn piOrOmp(wire: Wire, omp: bool, discovery: bool, managed: bool) !void {
     if (!equal(get(state.value, "type"), "get_state")) return error.WrongCommand;
     try response(wire, state.value, .{
         .model = .{
-            .id = if (selected) @as([]const u8, "org/exact-model") else "fixture",
+            .id = if (selected or managed) @as([]const u8, "org/exact-model") else "fixture",
             .provider = if (managed) @as([]const u8, "autocode-7") else if (selected) "fixture-native" else "fixture",
         },
         .thinkingLevel = if (selected) @as([]const u8, "high") else "off",
@@ -133,19 +142,71 @@ fn piOrOmp(wire: Wire, omp: bool, discovery: bool, managed: bool) !void {
     }
     const cmd = try wire.command("type", "prompt");
     defer cmd.deinit();
-    if (!equal(get(cmd.value, "message"), "中文 🚀")) return error.WrongPrompt;
+    const expire_approval = omp and equal(get(cmd.value, "message"), "Expire the approval fixture");
+    if (!expire_approval and !equal(get(cmd.value, "message"), "中文 🚀")) return error.WrongPrompt;
     try response(wire, cmd.value, .{});
-    if (omp) try wire.send(.{ .type = "prompt_result", .id = "foreign", .status = "completed", .sessionSettled = true });
+    if (expire_approval) {
+        try wire.send(.{
+            .type = "extension_ui_request",
+            .id = "expire-approval",
+            .method = "select",
+            .title = "Read notes",
+            .approval = true,
+            .options = .{ "Approve Once", "Deny" },
+            .timeout = 500,
+        });
+        const unexpected = try wire.read();
+        defer unexpected.deinit();
+        return error.UnexpectedDecision;
+    }
+    if (omp) {
+        try wire.send(.{ .type = "prompt_result", .id = "foreign", .status = "completed", .sessionSettled = true });
+        try wire.send(.{ .type = "auto_retry_start", .attempt = 1, .maxAttempts = 3, .delayMs = 250, .errorMessage = "Overloaded: private upstream detail" });
+        try wire.send(.{ .type = "auto_retry_end", .attempt = 1, .success = true });
+    }
     try wire.send(.{ .type = "message_update", .assistantMessageEvent = .{ .type = "thinking_delta", .delta = "Public activity detail" } });
     try wire.send(.{ .type = "message_update", .assistantMessageEvent = .{ .type = "thinking_end" } });
-    try wire.send(.{ .type = "tool_execution_start", .toolCallId = "tool-1", .toolName = "Read notes" });
+    try wire.send(.{ .type = "tool_execution_start", .toolCallId = "tool-1", .toolName = "Read notes", .args = .{ .path = "fixture-preview.txt" } });
     try delta(wire, "# Summary\n\n");
     try wire.send(.{ .type = "extension_ui_request", .id = "permission", .method = "confirm", .title = "Read notes", .message = "Allow once?" });
     const decision = try wire.command("type", "extension_ui_response");
     defer decision.deinit();
     const confirmed = get(decision.value, "confirmed");
     if (!equal(get(decision.value, "id"), "permission") or confirmed != .bool or confirmed.bool) return error.WrongDecision;
-    try wire.send(.{ .type = "tool_execution_end", .toolCallId = "tool-1", .isError = false });
+    if (omp) {
+        try selectAnswer(wire, .{
+            .type = "extension_ui_request",
+            .id = "permission-legacy",
+            .method = "select",
+            .title = "Read notes",
+            .options = .{ "Deny", "Approve" },
+        }, "Deny");
+        try selectAnswer(wire, .{
+            .type = "extension_ui_request",
+            .id = "permission-new",
+            .method = "select",
+            .title = "Read notes",
+            .message = "One-shot fixture",
+            .approval = true,
+            .options = .{ "Approve Always", "Approve Once", "Approve for Session", "Deny" },
+        }, "Approve Once");
+        try selectAnswer(wire, .{
+            .type = "extension_ui_request",
+            .id = "permission-always",
+            .method = "select",
+            .title = "Read notes",
+            .approval = true,
+            .options = .{ "Approve Always", "Deny" },
+        }, null);
+        try selectAnswer(wire, .{
+            .type = "extension_ui_request",
+            .id = "plain-select",
+            .method = "select",
+            .title = "Read notes",
+            .options = .{ "Approve Once", "Deny" },
+        }, null);
+    }
+    try wire.send(.{ .type = "tool_execution_end", .toolCallId = "tool-1", .isError = false, .result = .{ .content = .{ .{ .type = "text", .text = "Private tool preview" }, .{ .type = "image", .text = "Not display text" } } } });
     if (omp) {
         try wire.send(.{ .type = "prompt_result", .id = get(cmd.value, "id"), .status = "completed", .sessionSettled = false });
         const payload = "{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"text_delta\",\"delta\":\"Denied.\"}}";
@@ -159,6 +220,19 @@ fn piOrOmp(wire: Wire, omp: bool, discovery: bool, managed: bool) !void {
     } else {
         try delta(wire, "Denied.");
         try wire.send(.{ .type = "agent_settled", .aborted = false });
+    }
+}
+
+fn selectAnswer(wire: Wire, request: anytype, expected: ?[]const u8) !void {
+    try wire.send(request);
+    const reply = try wire.command("type", "extension_ui_response");
+    defer reply.deinit();
+    if (!equal(get(reply.value, "id"), request.id)) return error.WrongDecision;
+    if (expected) |value| {
+        if (!equal(get(reply.value, "value"), value)) return error.WrongDecision;
+    } else {
+        const cancelled = get(reply.value, "cancelled");
+        if (cancelled != .bool or !cancelled.bool) return error.WrongDecision;
     }
 }
 
@@ -190,7 +264,7 @@ fn dsh(wire: Wire) !void {
     const code = get(get(unsupported.value, "error"), "code");
     if (code != .integer or code.integer != -32601) return error.ReverseMethodAccepted;
     try update(wire, .{ .sessionUpdate = "agent_thought_chunk", .content = .{ .type = "text", .text = "Public activity detail" } });
-    try update(wire, .{ .sessionUpdate = "tool_call", .toolCallId = "tool-1", .title = "Read notes", .status = "pending" });
+    try update(wire, .{ .sessionUpdate = "tool_call", .toolCallId = "tool-1", .title = "Read notes", .status = "pending", .rawInput = .{ .path = "fixture-preview.txt" } });
     try update(wire, .{ .sessionUpdate = "agent_message_chunk", .content = .{ .type = "text", .text = "# Summary\n\n" } });
     const Option = struct { kind: []const u8, optionId: []const u8, name: []const u8 };
     try wire.send(.{ .jsonrpc = "2.0", .id = "permission", .method = "session/request_permission", .params = .{
@@ -202,7 +276,7 @@ fn dsh(wire: Wire) !void {
     defer reply.deinit();
     const decision = get(get(reply.value, "result"), "outcome");
     if (!equal(get(decision, "outcome"), "selected") or !equal(get(decision, "optionId"), "deny")) return error.WrongDecision;
-    try update(wire, .{ .sessionUpdate = "tool_call_update", .toolCallId = "tool-1", .status = "completed" });
+    try update(wire, .{ .sessionUpdate = "tool_call_update", .toolCallId = "tool-1", .status = "completed", .rawOutput = "Private tool preview" });
     try update(wire, .{ .sessionUpdate = "agent_message_chunk", .content = .{ .type = "text", .text = "Denied." } });
     try rpc(wire, get(prompt.value, "id"), .{ .stopReason = "end_turn" });
 }

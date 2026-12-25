@@ -7,6 +7,7 @@ const session_list = @import("sessions/sidebar.zig");
 const presentation = @import("transcript/view.zig");
 const composer = @import("composer/input.zig");
 const model_picker = @import("models/picker.zig");
+const model_catalog = @import("models/catalog.zig");
 const Provider = @import("zigui_model_services_view").catalog.Provider;
 const Locale = @import("autocode_i18n").Locale;
 
@@ -26,6 +27,7 @@ pub const Session = struct {
     // Inherited effort can only apply after choosing a model with a matching capability.
     inherited_effort: ?events.Effort = null,
     deny_requests: bool = false,
+    omp_permission: events.OmpPermission = .ask,
     source_failed: bool = false,
     model_rejected: bool = false,
     missing_backend: bool = false,
@@ -113,8 +115,8 @@ pub const Conversation = struct {
     central_menu: bool = false,
     open_services: bool = false,
     icons: ?*ui.SvgCache = null,
-    /// Whether the host has a usable working directory. Creation never launches a process.
-    agent_available: bool = false,
+    /// The host projects its execution gate; opening a chat never starts a process.
+    agent_availability: AgentAvailability = .missing_directory,
     running: ?Run = null,
     intent: ?Intent = null,
     submit: ui.TextFieldSubmit = .enter,
@@ -128,7 +130,8 @@ pub const Conversation = struct {
 
     const Favorite = struct { backend: events.Backend, source: ?u32, choice: events.ModelChoice };
 
-    pub const Run = struct { session: usize, turn: u64, stopping: bool = false };
+    pub const AgentAvailability = enum { ready, restricted_workspace, missing_directory, engine_busy, unavailable };
+    pub const Run = struct { session: usize, turn: u64, stopping: bool = false, started_ms: ?u64 = null };
     pub const Intent = union(enum) { send: usize, retry: usize, stop, reply: events.Reply };
 
     /// Maximum recording size accepted by the decoder and startup file reader.
@@ -173,12 +176,13 @@ pub const Conversation = struct {
         source: ?u32,
         model: ?events.ModelChoice,
         effort: ?events.Effort,
+        omp_permission: events.OmpPermission,
         prompt: []const u8,
     };
 
     /// Borrows the prompt until the host commits the submission or changes the draft.
     pub fn submission(self: *Conversation, index: usize, retry: bool) ?Submission {
-        if (self.running != null or !self.agent_available) return null;
+        if (self.running != null or self.agent_availability != .ready) return null;
         const session = self.sessionAt(index);
         const prompt = if (retry) session.transcript.lastPrompt() else std.mem.trim(u8, session.draft.text(), " \t\r\n");
         if (prompt.len == 0 or (retry and !session.retry_enabled)) return null;
@@ -187,6 +191,7 @@ pub const Conversation = struct {
             .source = session.source,
             .model = session.model,
             .effort = if (session.backend == .omp and session.source == null and session.model == null) null else session.effort,
+            .omp_permission = if (session.deny_requests) .ask else session.omp_permission,
             .prompt = prompt,
         };
     }
@@ -299,6 +304,7 @@ pub const Conversation = struct {
         copy.source = original.source;
         copy.effort = original.effort;
         copy.deny_requests = original.deny_requests;
+        copy.omp_permission = original.omp_permission;
         if (original.model) |model| copy.model = try Session.copyModel(model, self.allocator);
         if (original.title_override) |title| copy.title_override = try self.allocator.dupe(u8, title);
         for (original.transcript.transcript()) |*entry| try copy.transcript.restoreEntry(entry.record());
@@ -384,6 +390,9 @@ pub const Conversation = struct {
             .managed = provider,
             .selection = session.model,
             .effort = session.effort,
+            .permission = session.omp_permission,
+            .deny_requests = session.deny_requests,
+            .permission_locked = self.agent_availability == .restricted_workspace,
             .favorites = favorites.items,
             .compact = self.compact_model_picker,
             .disabled = disabled or (session.source != null and (provider == null or
@@ -399,6 +408,11 @@ pub const Conversation = struct {
     fn applyModelIntent(self: *Conversation, session: *Session, backend: events.Backend, provider: ?Provider, intent: model_picker.Intent) Allocator.Error!void {
         switch (intent) {
             .refresh => self.model_refresh = true,
+            .permission => |mode| {
+                // The running worker owns its launch settings; this applies to the next turn.
+                if (backend == .omp and !session.deny_requests and self.agent_availability != .restricted_workspace)
+                    session.omp_permission = mode;
+            },
             .pick => |picked| {
                 const next = if (picked) |choice| try Session.copyModel(choice, self.allocator) else null;
                 if (session.model) |previous| Session.freeModel(previous, self.allocator);
@@ -448,19 +462,8 @@ pub const Conversation = struct {
     }
 
     fn effortMask(provider: ?Provider, native: events.Catalog, choice: ?events.ModelChoice) u8 {
-        if (provider) |p| {
-            for (p.models) |model| {
-                if (model.settings.purpose != .chat) continue;
-                if (choice == null or std.mem.eql(u8, choice.?.id, model.id))
-                    return if (model.settings.reasoning) model.settings.efforts else 0;
-            }
-        } else if (choice) |picked| {
-            if (native == .ready) for (native.ready) |model| {
-                if (Session.sameModel(picked, .{ .provider = model.provider, .id = model.id }))
-                    return model.efforts;
-            };
-        }
-        return 0;
+        const row = model_catalog.selectedRow(.{ .locale = .en, .backend = .omp, .managed = provider, .native = native, .selection = choice }) orelse return 0;
+        return row.efforts;
     }
 
     pub fn newMenu(self: *Conversation, c: *ui.Context, locale: Locale, in_sidebar: bool) bool {

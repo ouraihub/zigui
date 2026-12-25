@@ -31,9 +31,9 @@
    - 正文用 `[^来源]`，定义另起一行写 `[^来源]: 说明`，续行缩进四个空格。文末按首次引用顺序编号；点击上标定位脚注，重复引用可分别返回。每条消息单独编号，缺少定义时保留原文。
 4. **会话和终端各自拥有状态。** 当前会话页只保留本次运行中的草稿和消息；`conversation.zig` 与文件预览共用 Markdown 块渲染。`terminal_pane.zig` 报告启动、输入和隐藏意图；宿主显式启动本地 ConPTY，并把有界文本快照交给视图。完整终端阶段再把伪终端归到 `proc`，把 VT 网格和滚动缓冲归到 `term`。
 5. **Pi / OMP / DSH。** 对照 Rust `agent_panel.rs::render_toolbar`：在左侧对话栏点 `＋`，选择引擎创建独立会话并聚焦输入；旧版输入框下拉已移除。打开项目时用项目目录，未打开时用当前用户目录。
-   `app/autocode/agents/` 分别实现 Pi `--mode rpc`、OMP `--mode rpc-ui --approval-mode always-ask`、DSH `--profile acp`。
-   优先使用绝对 `.exe` 路径 `PI_EXECUTABLE`／`OMP_EXECUTABLE`／`DSH_EXECUTABLE`，其次使用 Autocode 托管安装，最后查找绝对 PATH 项中的原生 EXE 或识别的包入口；不执行 `.cmd`。
-   复用本机 CLI 模型配置与工具策略；子进程不是沙箱。工具卡不执行工具，授权只回复当前请求，不保存为永久允许。
+   `app/autocode/agents/` 分别启动 Pi `--mode rpc`、OMP `--mode rpc-ui`、DSH `--profile acp`。OMP 模型弹层底部显示会话权限，可进入子页修改后续轮次的权限；详细规则见[现行概要](../../wiki/active/zigui/architecture.md#8-autocode-应用结构)。
+   优先使用绝对 `.exe` 路径 `PI_EXECUTABLE`／`OMP_EXECUTABLE`／`DSH_EXECUTABLE`。OMP 其次使用系统 PATH 的 EXE，再使用应用内安装。Pi 和 DSH 仍优先于系统 PATH 使用应用内安装。不执行 `.cmd`。
+   子进程不是沙箱。一次性授权卡只回复当前请求，不会修改会话权限；工具过程卡仅显示事件，不执行工具。
    每次发送启动独立轮次，当前不向该引擎发送前序对话；停止或关闭窗口会回收整个进程树，重试重发上一条提示词。
    已支持二选一授权；自由输入、多选问题、原生续聊／重启恢复和会话内模型切换仍未接入。
 6. **设置窗口。** 独立原生窗口共用设置侧栏。模型服务支持三种线路协议及服务商级 DPAPI 多密钥；编码搭档使用首条线路及其协议、首个聊天模型，并在已启用的密钥之间轮询。统一网关及未接通的设置分类不放占位操作。

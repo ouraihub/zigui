@@ -12,6 +12,7 @@ code_refs:
   - app/autocode/shell/root.zig
   - app/autocode/shell/root_test.zig
   - app/autocode/host/workspace/workspace_trust_test.zig
+  - tests/proc/backend_peer.zig
   - app/autocode/agents/ # 事件、引擎发现、进程轮次、协议适配及会话记录
   - app/autocode/host/agents/ # 管理引擎、提交轮次、接收事件和恢复历史
   - app/autocode/provider/ # 供应商目录、模型和线路、存储与发现
@@ -161,13 +162,16 @@ verified_by:
 
 [main.zig](../../../app/autocode/main.zig) 解析启动参数、打开配置和日志目录，按设置尝试把目标转发到现有窗口。新实例装配 DirectWrite、会话、模型服务、扩展和 Shell，注册工作台帧钩子。普通启动处理目标或恢复会话，再进入窗口消息循环；隐藏冒烟与截图使用单独的无界面流程。
 
-普通启动不打开空白对话标签，也不把占位会话列入历史。没有要恢复的文档时显示欢迎页；选择历史会话或从「＋」新建后才打开对话。显式回放仍显示录制内容或导入失败提示。
+普通启动不打开空白对话标签，也不把占位会话列入历史。没有要恢复的文档时显示欢迎页；选择历史会话、使用空态的智能体快捷入口或从「＋」新建后才打开对话。历史为空且未搜索时，侧栏只提供已启用的 Pi、OMP、DSH 快捷入口。搜索无结果时仍显示搜索提示；「＋」菜单保留本地对话。显式回放仍显示录制内容或导入失败提示。
+
+右键删除历史对话需要确认，取消时保留原记录和草稿。确认后只移除选中的对话，不关闭工作台；从欢迎页删除时仍停留在欢迎页。
 
 日志页使用生效的最低级别筛选已解析的历史记录，计数和复制均按筛选结果。模块筛选与严重程度独立。更改级别不会改写历史文件。
 
 | 用户操作 | 主要代码位置（相对 `app/autocode/`） |
 |---|---|
-| 打开项目、预览、编辑 | `project/` 扫描与监听；`host/workspace/` 和 `host/editor/` 协调文档与选择；`shell/editor/` 展示内容 |
+| 打开项目、预览、编辑 | `project/worker/` 调度扫描、预览和监听；`host/editor/` 持有草稿，`host/editor/save/` 按版本交付格式化结果和写入文件；`shell/editor/` 展示内容 |
+| 版本控制 | `project/git/` 管理仓库、工作树和状态，`history/` 读取历史，`write/` 执行索引及提交事务；`host/git/` 协调意图 |
 | 引擎与会话 | [轮次宿主](../../../app/autocode/host/agents/turn_controller.zig)连接界面和后台。`agents/engines/` 发现与管理引擎，`execution/` 持有进程、队列和启动配置，`adapters/` 解析各引擎协议，`transcript/` 将事件归入会话 |
 | 聊天界面 | [Conversation](../../../app/autocode/shell/chat/conversation.zig) 持有会话与草稿。`sessions/` 切换会话，`composer/` 处理编辑和提交意图，`models/` 管理模型选择，`transcript/` 渲染消息与一次性权限卡。对话和编辑器共享 [Markdown](../contracts/autocode-markdown.md) |
 | 模型服务 | [provider](../../../app/autocode/provider/root.zig) 导出目录和发现接口。`inventory/` 定义数据与校验，`mutations/` 修改事务内的模型和线路，`storage/` 负责凭据与原子写入，`discovery/` 负责请求及响应解析 |
