@@ -21,6 +21,10 @@ const max_file_bytes = 256 * 1024;
 const max_total_bytes = 16 * 1024 * 1024;
 const Cancel = ?*const std.atomic.Value(bool);
 
+test {
+    _ = @import("search/dataflow.zig");
+}
+
 pub fn validateQuery(query: []const u8) project.Error!void {
     if (query.len > contract.max_search_query) return error.TooLarge;
     if (!std.unicode.utf8ValidateSlice(query) or std.mem.indexOfScalar(u8, query, 0) != null)
@@ -37,7 +41,14 @@ pub fn findWithOptions(
     cancel: Cancel,
     options: SearchOptions,
 ) project.Error!SearchResult {
-    const context_lines = @min(options.context_lines, max_context_lines);
+    return run(.serial, model, query, cancel, options, null);
+}
+
+pub const RunStats = struct { peak_input_bytes: usize = 0 };
+
+/// Parallel is an explicit experiment, never selected by the workspace worker.
+pub fn run(comptime mode: enum { serial, parallel }, model: *project.Model, query: []const u8, cancel: Cancel, options: SearchOptions, stats: ?*RunStats) project.Error!SearchResult {
+    if (mode == .parallel and options.match.regex) return findWithOptions(model, query, cancel, options);
     try validateQuery(query);
     try checkCanceled(cancel);
     var result: SearchResult = .{ .arena = .init(model.allocator) };
@@ -64,13 +75,14 @@ pub fn findWithOptions(
     defer snapshot.deinit();
     result.limited = snapshot.limited;
 
-    const allocator = result.arena.allocator();
-    var hits: [max_hits]SearchResult.Hit = undefined;
-    var hit_count: usize = 0;
+    var collector = Collector{ .result = &result, .context_lines = @min(options.context_lines, max_context_lines), .cancel = cancel, .compiled = compiled };
+    const Pipeline = if (mode == .parallel) @import("search/dataflow.zig").Pipeline else void;
+    var pipeline: Pipeline = undefined;
+    if (mode == .parallel) try pipeline.init(model, query, options.match, &collector, stats);
+    defer if (mode == .parallel) pipeline.deinit();
     var files_left: usize = max_files;
     var bytes_left: usize = max_total_bytes;
-    var regex_budget: usize = 16_000_000;
-    entries: for (snapshot.items()) |entry| {
+    for (snapshot.items()) |entry| {
         try checkCanceled(cancel);
         if (entry.ignored and !options.include_ignored) continue;
         if (entry.kind == .directory) {
@@ -81,6 +93,7 @@ pub fn findWithOptions(
             result.limited = true;
             break;
         }
+        if (mode == .parallel and try pipeline.makeRoom()) break;
         files_left -= 1;
         const budget = @min(bytes_left, max_file_bytes);
         const bytes = model.readPreview(entry.relative_path, budget) catch |err| {
@@ -89,46 +102,128 @@ pub fn findWithOptions(
             if (err != error.InvalidUtf8) result.limited = true;
             continue;
         };
-        defer model.allocator.free(bytes);
         bytes_left -= bytes.len;
-        const content = if (std.mem.startsWith(u8, bytes, "\xef\xbb\xbf")) bytes[3..] else bytes;
-        var lines = std.mem.splitScalar(u8, content, '\n');
+        if (mode == .parallel) {
+            try pipeline.submit(entry.relative_path, bytes);
+        } else {
+            defer model.allocator.free(bytes);
+            if (stats) |s| s.peak_input_bytes = @max(s.peak_input_bytes, bytes.len);
+            var matches: Matches = .{};
+            try matches.scan(bytes, compiled, collector.remaining, max_hits - collector.count);
+            if (try collector.merge(entry.relative_path, bytes, &matches)) break;
+        }
+    }
+    if (mode == .parallel) try pipeline.finish();
+    try checkCanceled(cancel);
+    result.hits = try result.arena.allocator().dupe(SearchResult.Hit, collector.hits[0..collector.count]);
+    return result;
+}
+
+const work_budget = 16_000_000;
+fn withoutBom(bytes: []const u8) []const u8 {
+    return if (std.mem.startsWith(u8, bytes, "\xef\xbb\xbf")) bytes[3..] else bytes;
+}
+
+/// Match offsets borrow the owner's checked file. No arena or Model crosses threads.
+pub const Matches = struct {
+    const Line = struct { start: usize, len: usize, number: usize, offset: usize };
+    lines: [max_hits]Line = undefined,
+    count: usize = 0,
+    limited: bool = false,
+    truncated: bool = false,
+    spent: usize = 0,
+
+    fn scan(self: *Matches, bytes: []const u8, compiled: matcher.Matcher, budget: usize, limit: usize) project.Error!void {
+        var remaining = budget;
+        defer self.spent = budget - remaining;
+        var lines = std.mem.splitScalar(u8, withoutBom(bytes), '\n');
         var line_no: usize = 0;
-        var line_start: usize = 0;
-        var path: ?[]const u8 = null;
+        var start: usize = 0;
         while (lines.next()) |raw| : ({
             line_no += 1;
-            line_start += raw.len + 1;
+            start += raw.len + 1;
         }) {
             const line = std.mem.trimEnd(u8, raw, "\r");
-            const offset = (compiled.findBounded(line, 0, &regex_budget) catch |err| switch (err) {
+            const offset = (compiled.findBounded(line, 0, &remaining) catch |err| switch (err) {
                 error.RegexLimit => {
-                    result.limited = true;
-                    if (regex_budget == 0) break :entries;
+                    self.limited = true;
+                    if (remaining == 0) break;
                     continue;
                 },
                 else => return matchError(err),
             } orelse continue).start;
-            if (hit_count == hits.len) {
-                result.limited = true;
-                break :entries;
+            if (self.count == limit) {
+                self.truncated = true;
+                break;
             }
-            if (path == null) path = try allocator.dupe(u8, entry.relative_path);
-            const context = try contextWindow(allocator, content, line_start, context_lines);
-            hits[hit_count] = .{
-                .path = path.?,
-                .line = line_no,
-                .column = std.unicode.utf8CountCodepoints(line[0..offset]) catch unreachable,
-                .excerpt = try allocator.dupe(u8, excerpt(line, offset)),
+            self.lines[self.count] = .{ .start = start, .len = line.len, .number = line_no, .offset = offset };
+            self.count += 1;
+        }
+    }
+
+    pub fn scanLiteral(self: *Matches, bytes: []const u8, compiled: matcher.Matcher) project.Error!void {
+        try self.scan(bytes, compiled, work_budget, max_hits);
+    }
+};
+
+pub const Collector = struct {
+    result: *SearchResult,
+    compiled: matcher.Matcher,
+    cancel: Cancel,
+    context_lines: usize,
+    hits: [max_hits]SearchResult.Hit = undefined,
+    count: usize = 0,
+    remaining: usize = work_budget,
+
+    pub fn merge(self: *Collector, path: []const u8, bytes: []const u8, matches: *Matches) project.Error!bool {
+        try checkCanceled(self.cancel);
+        // A speculative job cannot spend the work reserved by earlier files.
+        if (matches.spent > self.remaining) {
+            matches.* = .{};
+            try matches.scan(bytes, self.compiled, self.remaining, max_hits - self.count);
+        }
+        self.remaining -= matches.spent;
+        const take = @min(matches.count, max_hits - self.count);
+        const stop = matches.truncated or take < matches.count or self.remaining == 0;
+        self.result.limited = self.result.limited or matches.limited or stop;
+        if (take == 0) return stop;
+        const a = self.result.arena.allocator();
+        const owned_path = try a.dupe(u8, path);
+        const content = withoutBom(bytes);
+        for (matches.lines[0..take]) |hit| {
+            const line = content[hit.start..][0..hit.len];
+            const context = try contextWindow(a, content, hit.start, self.context_lines);
+            self.hits[self.count] = .{
+                .path = owned_path,
+                .line = hit.number,
+                .column = std.unicode.utf8CountCodepoints(line[0..hit.offset]) catch unreachable,
+                .excerpt = try a.dupe(u8, excerpt(line, hit.offset)),
                 .context = context.text,
                 .context_before = context.before,
             };
-            hit_count += 1;
+            self.count += 1;
         }
+        return stop;
     }
-    try checkCanceled(cancel);
-    result.hits = try allocator.dupe(SearchResult.Hit, hits[0..hit_count]);
-    return result;
+};
+
+test "workspace search charges earlier files before publishing speculative matches" {
+    const t = std.testing;
+    const compiled = try matcher.Matcher.init("needle", .{}, null);
+    defer compiled.deinit();
+    var result: SearchResult = .{ .arena = .init(t.allocator) };
+    defer result.deinit();
+    var collector = Collector{ .result = &result, .compiled = compiled, .cancel = null, .context_lines = 0 };
+    var first: Matches = .{};
+    var second: Matches = .{};
+    try first.scanLiteral("needle", compiled);
+    try second.scanLiteral("needle\nneedle", compiled);
+    collector.remaining = first.spent + 1;
+    try t.expect(!try collector.merge("a", "needle", &first));
+    try t.expect(try collector.merge("b", "needle\nneedle", &second));
+    try t.expect(result.limited);
+    try t.expectEqual(1, collector.count);
+    try t.expectEqualStrings("a", collector.hits[0].path);
 }
 
 fn checkCanceled(cancel: Cancel) project.Error!void {

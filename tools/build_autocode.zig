@@ -82,6 +82,7 @@ pub fn addWorkbench(
         .imports = &.{ .{ .name = "zigui_base", .module = base }, .{ .name = "autocode_project_contract", .module = project_contract } },
     });
     project.addImport("autocode_project_patterns", project_patterns);
+    project.addImport("zigui_dataflow", dataflow);
     const syntax = @import("build_syntax.zig").createModule(b, target, optimize);
     project.addImport("autocode_syntax", syntax);
     const highlight_span = b.createModule(.{
@@ -219,6 +220,9 @@ pub fn addWorkbench(
     chat_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = settings, .filters = &.{ "Agent Chat", "agent send shortcut" } })).step);
     chat_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shell, .filters = &.{ "Agent Chat", "local conversation submission", "streamed blocks and consent", "a recording renders", "live Markdown follows", "backend selection sends", "composer picker scopes", "managed default and explicit selection", "completion replaces only the token", "a long draft leaves the send button" } })).step);
     const search_tests = b.step("test-autocode-search", "Test search matching, document navigation, and file finder policies");
+    const benchmark = b.addRunArtifact(b.addTest(.{ .root_module = project_unit.root_module, .filters = &.{"dataflow search benchmark"} }));
+    benchmark.has_side_effects = true;
+    b.step("bench-autocode-search", "Compare serial and ordered workspace search").dependOn(&benchmark.step);
     search_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = syntax, .filters = &.{"search matcher"} })).step);
     search_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = project_unit.root_module, .filters = &.{ "workspace search", "search context", "scan policy", "workspace worker" } })).step);
     search_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shell, .filters = &.{ "file finder", "project search waits", "document search", "search seeds", "Markdown find", "live Markdown navigation", "search excerpt" } })).step);
