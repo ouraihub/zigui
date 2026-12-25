@@ -1,6 +1,6 @@
 # Autocode 目录与职责整理计划
 
-**状态：A–E 已迁移。** 以下路径相对 [app/autocode/](../../app/autocode/)。本文保留分批边界与复验方式；现行结构见[概要设计 §8](../../wiki/active/zigui/architecture.md#8-autocode-应用结构)，新增代码遵循[工程规范](../../wiki/active/zigui/engineering.md#autocode-文件归属含-ai-生成代码)。
+**状态：A–K 已迁移。** 以下路径相对 [app/autocode/](../../app/autocode/)。本文保留分批边界与复验方式；现行结构见[概要设计 §8](../../wiki/active/zigui/architecture.md#8-autocode-应用结构)，新增代码遵循[工程规范](../../wiki/active/zigui/engineering.md#autocode-文件归属含-ai-生成代码)。
 
 [main.zig](../../app/autocode/main.zig) 装配应用，[workbench.zig](../../app/autocode/workbench.zig) 管理桌面生命周期。公开模块、配置格式及运行目录不因包内分层而改变。原有的项目线程仍负责串行扫描和监听，不把它替换成通用任务池。
 
@@ -8,13 +8,19 @@
 
 | 批次 | 状态归属与实现位置 | 复验命令（在 zigui 根目录） |
 |---|---|---|
-| A 终端 | [终端宿主](../../app/autocode/host/terminal/terminal_host.zig) 协调窗口；[Windows 终端](../../app/autocode/platform/windows/terminal/terminal.zig) 持有 ConPTY、VT 解析与启动环境。原生资源及崩溃日志入口未迁移 | `zig build test-autocode-terminal` |
+| A 终端 | [终端宿主](../../app/autocode/host/terminal/terminal_host.zig) 协调窗口；[Windows 终端](../../app/autocode/platform/windows/terminal/terminal.zig) 持有 ConPTY、VT 解析与启动环境。打包资源仍在平台根目录，崩溃日志见 J | `zig build test-autocode-terminal` |
 | B1 项目任务 | [Worker](../../app/autocode/project/worker/worker.zig) 调度扫描、搜索、预览及结果发布，文件监听留在 [Windows watcher](../../app/autocode/project/platform/windows/watcher.zig) | `zig build test-autocode-search test-workbench` |
 | B2 Git | [项目入口](../../app/autocode/project/root.zig) 对外导出仓库能力；[状态](../../app/autocode/project/git/panel.zig)、[历史](../../app/autocode/project/git/history/history.zig)、[写事务](../../app/autocode/project/git/write/transaction.zig) 分开维护。`worker/git_*` 仅协调任务 | `zig build test-autocode-version-control test-workbench` |
 | C Markdown | 会话与文档共同使用 [Markdown 视图](../../app/autocode/shell/editor/markdown/view.zig)，只提交交互意图。文件读取、图片和链接处理由[宿主](../../app/autocode/host/editor/markdown_host.zig)执行 | `zig build test-autocode-shell test-autocode-agent-chat test-autocode-integration` |
 | D1 设置 | [配置快照](../../app/autocode/settings/root.zig) 组合 `config/`、`preferences/`、`registry/` 和 `persistence/`。以键位设置为例，页面发出请求，宿主接收，配置层按上下文合并，持久化层局部修改 JSONC | `zig build test-autocode-keymap test-autocode-logging` |
 | D2 保存 | [编辑器](../../app/autocode/host/editor/workspace_editor.zig) 继续持有草稿。[保存链](../../app/autocode/host/editor/save/save.zig) 核对代次和版本，协调格式化与编码，不以旧结果替换新草稿 | `zig build test-autocode-integration test-autocode-startup-timing` |
 | E 调试器 | [宿主](../../app/autocode/host/debugger/host.zig) 持有会话槽，校验信任并投影显示；[协议](../../app/autocode/features/debugger/protocol.zig) 解析 DAP；[Windows 工作线程](../../app/autocode/platform/windows/debugger/session.zig) 运行本地适配器 | `zig build test-autocode-debugger test-autocode-integration` |
+| F 设置视图 | [设置入口](../../app/autocode/shell/settings/settings_page.zig) 持有草稿；导航、控件、页面和独立文档只提交变更意图 | `zig build test-autocode-shell test-autocode-keymap` |
+| G 语言服务 | [控制器](../../app/autocode/lsp/client/controller.zig) 在 UI 线程管理请求；[会话](../../app/autocode/lsp/session/session.zig) 持有读写线程与队列 | `zig build test-workbench test-integration` |
+| H 模型服务 | [持久化](../../app/autocode/provider/storage/persistence.zig) 保留事务和版本检查；线路、模型修改与发现传输分开 | `zig build test-model-services test-autocode-backend` |
+| I Agent | [轮次控制器](../../app/autocode/host/agents/turn_controller.zig) 归宿主；事件、引擎、执行、协议适配和会话记录归 agents | `zig build test-agent-backends` |
+| J Windows | [平台目录](../../app/autocode/platform/windows/) 按构建、Git、图像、日志、窗口与系统服务拆分。资源脚本和图标位置不变 | `zig build test-autocode-embedded test-autocode-logging test-autocode-panic-log test-autocode-integration` |
+| K 聊天 | [输入栏](../../app/autocode/shell/chat/composer/bar.zig) 与[授权卡](../../app/autocode/shell/chat/transcript/permission.zig) 只生成意图；历史、模型选择和消息渲染共享会话状态 | `zig build test-autocode-agent-chat test-autocode-shell` |
 
 ## 调试器执行边界
 

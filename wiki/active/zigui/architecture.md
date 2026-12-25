@@ -11,12 +11,23 @@ code_refs:
   - app/autocode/main.zig
   - app/autocode/shell/root.zig
   - app/autocode/shell/root_test.zig
-  - app/autocode/shell/chat/conversation.zig
-  - app/autocode/shell/chat/conversation_view.zig
   - app/autocode/host/workspace/workspace_trust_test.zig
-  - app/autocode/shell/chat/conversation_sidebar.zig
-  - app/autocode/shell/chat/conversation_test.zig
-  - app/autocode/host/agents/conversation_history.zig
+  - app/autocode/agents/ # 事件、引擎发现、进程轮次、协议适配及会话记录
+  - app/autocode/host/agents/ # 管理引擎、提交轮次、接收事件和恢复历史
+  - app/autocode/provider/ # 供应商目录、模型和线路、存储与发现
+  - app/autocode/shell/settings/ # 设置导航、字段控件、专题页与独立设置文档
+  - app/autocode/shell/chat/ # 会话、输入框、模型选择、消息与权限卡
+  - app/autocode/shell/git/ # 版本控制与历史视图
+  - app/autocode/shell/layout/ # 停靠区、标签页、标题与状态
+  - app/autocode/shell/navigation/ # 导航与大纲
+  - app/autocode/shell/terminal/ # 终端标签与输入
+  - app/autocode/shell/workspace/ # 项目视图、文档与草稿操作
+  - app/autocode/shell/menus/settings_menu.zig
+  - app/autocode/host/git/git_remote_host.zig
+  - app/autocode/host/git/git_avatar_host.zig
+  - app/autocode/host/settings/settings_log_viewer.zig
+  - app/autocode/host/tasks/embedded_tasks_host.zig
+  - app/autocode/startup/startup_timing.zig
   - app/autocode/host/settings/settings_projection.zig
   - app/autocode/shell/logging/ # 日志级别、列表筛选和复制范围
   - app/autocode/startup/startup_smoke.zig
@@ -38,8 +49,7 @@ code_refs:
   - app/autocode/features/debugger/ # DAP 协议与检查数据
   - app/autocode/shell/debugger/ # 调试入口和会话状态展示
   - app/autocode/platform/windows/ # 桌面系统服务、工具进程、调试传输、终端和窗口路由
-  - app/autocode/lsp/launch.zig
-  - app/autocode/lsp/controller.zig
+  - app/autocode/lsp/ # UI 请求协调、会话 I/O、文档解码与本地语言服务许可
   - app/autocode/settings/ # 配置加载、注册、设置值及持久化
   - pkg/ui/src/ # 即时模式 UI 的帧、控件、编辑器、渲染、测试宿主与平台实现
   - tests/model_services_view/root.zig
@@ -49,6 +59,7 @@ contract_refs:
   - docs/topics/06-Autocode工作台设计与交接.md
 supersedes: [archive.zigui.02]
 verified_by:
+  - ef50bb9794c5ee40d93ff284286e011de417bc23
   - f931b0861df0b0ef9a008e6f67f9fd6540b264ed
   - b780146110298defcae6f2b2bc9f3f883cfe16ea
   - db3376dde365c84dccddc67a46f0ed616f25785c
@@ -157,12 +168,18 @@ verified_by:
 | 用户操作 | 主要代码位置（相对 `app/autocode/`） |
 |---|---|
 | 打开项目、预览、编辑 | `project/` 扫描与监听；`host/workspace/` 和 `host/editor/` 协调文档与选择；`shell/editor/` 展示内容 |
-| 对话与模型 | `agents/` 适配引擎、处理事件，`host/agents/` 协调会话，`shell/chat/` 展示；对话和编辑器共享 [Markdown](../contracts/autocode-markdown.md) |
+| 引擎与会话 | [轮次宿主](../../../app/autocode/host/agents/turn_controller.zig)连接界面和后台。`agents/engines/` 发现与管理引擎，`execution/` 持有进程、队列和启动配置，`adapters/` 解析各引擎协议，`transcript/` 将事件归入会话 |
+| 聊天界面 | [Conversation](../../../app/autocode/shell/chat/conversation.zig) 持有会话与草稿。`sessions/` 切换会话，`composer/` 处理编辑和提交意图，`models/` 管理模型选择，`transcript/` 渲染消息与一次性权限卡。对话和编辑器共享 [Markdown](../contracts/autocode-markdown.md) |
+| 模型服务 | [provider](../../../app/autocode/provider/root.zig) 导出目录和发现接口。`inventory/` 定义数据与校验，`mutations/` 修改事务内的模型和线路，`storage/` 负责凭据与原子写入，`discovery/` 负责请求及响应解析 |
+| 设置界面 | [设置页](../../../app/autocode/shell/settings/settings_page.zig) 持有选中项和控件草稿；`navigation/` 建树和索引，`controls/` 复用行、字段表与数字编辑器，`pages/` 呈现各专题，`documents/` 提供独立键位和偏好文档。跨页面文案由 `autocode_i18n` 提供 |
 | 设置与扩展 | `settings/config/` 加载分层配置，`preferences/` 解释设置值，`registry/` 汇总扩展贡献，`persistence/` 局部更新 JSONC；`host/settings/` 与 `host/extensions/` 投影给工作台 |
-| 工具操作 | `lsp/`、`syntax/` 处理语言能力；`host/terminal/` 和 `host/tasks/` 协调外部操作，ConPTY 及终端输入输出位于 `platform/windows/terminal/` |
+| 语言服务 | [LSP 客户端](../../../app/autocode/lsp/client/controller.zig) 协调当前文档。`session/` 持有队列和收发线程；`protocol/` 处理帧、URI 和坐标，`document/` 解码编辑器结果，`server/` 管理本地许可与启动 |
+| 工具操作 | `syntax/` 提供语法能力；`host/terminal/` 和 `host/tasks/` 协调外部操作，ConPTY 及终端输入输出位于 `platform/windows/terminal/` |
 | 调试 | `host/debugger/` 负责信任、确认、会话所有权和界面投影；`features/debugger/` 处理 DAP 消息、检查数据与错误映射；`platform/windows/debugger/` 负责准备、进程、管道和 TCP |
 
-[项目模型](../../../app/autocode/project/root.zig)以明确的工作区根目录为边界，扫描、搜索、预览与文件写入共用路径和隐私约束。项目内的 `platform/windows/` 仅服务于目录监听。应用级 [Windows 适配](../../../app/autocode/platform/windows/) 承接窗口路由、外观、日志、图像和链接等系统操作，以及 Git 远程命令、构建、调试和终端进程。它们不替代宿主的信任和确认判断。
+[项目模型](../../../app/autocode/project/root.zig)以明确的工作区根目录为边界，扫描、搜索、预览与文件写入共用路径和隐私约束。项目内的 `platform/windows/` 仅服务于目录监听。应用级 Windows 目录中，`build/` 和 `git/` 执行本地工具，`images/` 共用原生图片解码，`logging/` 提供崩溃日志及查看器辅助，`window/` 处理窗口路由和外观，`system/` 负责链接与语音输入。
+
+应用级 [Windows 适配](../../../app/autocode/platform/windows/) 承接窗口路由、外观、日志、图像和链接等系统操作，以及 Git 远程命令、构建、调试和终端进程。它们不替代宿主的信任和确认判断。
 
 调试器共享 `contracts/debugger_session.zig` 的适配器、任务及状态值。会话工作线程不访问 Shell 或 Workbench；本地化文案由 `shell/debugger/` 提供。工作台停止时，宿主先取消任务、等待会话和准备线程退出，再释放保留的输入。启动与附加的断开语义不同：附加不要求终止目标进程。
 
@@ -170,7 +187,7 @@ verified_by:
 
 模型服务使用 `contracts/model_services.zig` 与 `features/model_services/service.zig`：后端拥有配置和探测任务，执行保存、检测、同步和取消。`host/model_services/model_services_adapter.zig` 将用例结果投影给公共组件、回收帧借用数据并处理桌面剪贴板。「复制 API 地址」复制当前线路地址，包括该线路的未保存草稿。复制成功或失败均保留草稿和已保存的配置。JSON schema、DPAPI 和请求实现仍在 `provider/`。
 
-Agent Chat 的 OMP 选择由 `host/agents/agent_chat_host.zig` 读取服务模型的 reasoning/efforts 能力；`agents/managed.zig` 将这些能力写入临时 provider 配置，`agents/omp.zig` 在 prompt 前用 `get_state` 严格回读模型和 thinkingLevel。托管配置缺少可用档位时不发送思考档位；不一致时以 selection failure 结束，保留用户消息并由 `shell/chat/conversation_view.zig` 显示失败提示。
+Agent Chat 的 OMP 选择由 `host/agents/agent_chat_host.zig` 读取服务模型的 reasoning/efforts 能力；`agents/execution/managed.zig` 将这些能力写入临时 provider 配置，`agents/adapters/omp.zig` 在 prompt 前用 `get_state` 严格回读模型和 thinkingLevel。托管配置缺少可用档位时不发送思考档位；不一致时以 selection failure 结束，保留用户消息并由 `shell/chat/composer/bar.zig` 显示失败提示。
 
 OMP 引擎按 `OMP_EXECUTABLE` 显式指定、系统 `PATH` 中的 `omp.exe`、应用内安装的顺序选择；引擎位置不改变对话所选线路。输入区区分准备引擎、等待正文首字、接收正文和 OMP 报告的自动重试。重试日志仅记录次数、延迟和归类后的原因。思考详情与正文按引擎事件分别显示，不将模型自述当作实际型号的凭据。
 

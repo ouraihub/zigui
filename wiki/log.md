@@ -137,3 +137,7 @@ G3 本地组合：记录 [Mermaid 引擎选择](active/decisions/autocode.diagra
 ## [2026-12-25] verify | decisions.stateless
 
 状态机 `338e47c`、后台任务 `c31dd1d`：`zig build check test-stateless test-stateless-parity test-base test-host-tasks`。UI `b780146`、Autocode `f931b08` 基于远端流程图入口 `f80ada8`，复验 `zig build test-autocode-mermaid test-markdown test-workbench test-integration` 及隔离配置的隐藏窗口冒烟；未对同级 Zig Kit 组合构建或真实 GPU 窗口作本轮验收。
+
+## [2026-12-25] update | zigui.architecture
+
+[工作台 F–K](../docs/tasks/Autocode目录与职责整理计划.md) 同步设置视图、LSP、模型服务、Agent、Windows 和聊天的职责与构建入口。从 `58c381c` 整理至 `ef50bb9`，见[应用指南](../app/autocode/README.md)。复验入口为 `zig build check`、`zig-wiki check` 和 `zig-wiki impact --working-tree`。
