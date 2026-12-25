@@ -140,7 +140,7 @@ G3 本地组合：记录 [Mermaid 引擎选择](active/decisions/autocode.diagra
 
 ## [2026-12-25] update | zigui.architecture
 
-[工作台 F–K](../docs/tasks/Autocode目录与职责整理计划.md) 同步设置视图、LSP、模型服务、Agent、Windows 和聊天的职责与构建入口。从 `58c381c` 整理至 `ef50bb9`，见[应用指南](../app/autocode/README.md)。复验入口为 `zig build check`、`zig-wiki check` 和 `zig-wiki impact --working-tree`。
+[工作台 F–K](../docs/archive/tasks/Autocode目录与职责整理计划.md) 同步设置视图、LSP、模型服务、Agent、Windows 和聊天的职责与构建入口。从 `58c381c` 整理至 `ef50bb9`，见[应用指南](../app/autocode/README.md)。复验入口为 `zig build check`、`zig-wiki check` 和 `zig-wiki impact --working-tree`。
 
 ## [2026-12-15] fix | zigui.architecture
 

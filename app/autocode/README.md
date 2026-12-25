@@ -114,4 +114,4 @@ flowchart TD
 
 真实 ZLS 测试需要可用的 `zls.exe`。使用 `AUTOCODE_TEST_ZLS` 时请指定可信可执行文件的绝对路径；显式路径错误不会回退到 `PATH`。检查测试摘要中的跳过项，不能把编译成功当作真实进程验证。
 
-进一步阅读：[工作台架构](../../wiki/active/zigui/architecture.md#8-autocode-应用结构) · [目录与验收入口](../../docs/tasks/Autocode目录与职责整理计划.md) · [构建注册](../../tools/build_autocode.zig) · [参数解析](startup/startup_cli.zig)。
+进一步阅读：[工作台架构](../../wiki/active/zigui/architecture.md#8-autocode-应用结构) · [目录与验收入口](../../docs/archive/tasks/Autocode目录与职责整理计划.md) · [构建注册](../../tools/build_autocode.zig) · [参数解析](startup/startup_cli.zig)。
