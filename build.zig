@@ -33,7 +33,7 @@ pub fn build(b: *std.Build) void {
             .target = b.graph.host,
         }) });
         const compile = b.addRunArtifact(compiler);
-        const source_dir = "pkg/ui/src/platform/windows/";
+        const source_dir = "pkg/ui/src/platform/windows/render/";
         compile.addFileArg2(b.path(source_dir ++ "d3d11.hlsl"), .{});
         const out = compile.addOutputDirectoryArg2("d3d11-shaders", .{});
         const update = b.addUpdateSourceFiles();
