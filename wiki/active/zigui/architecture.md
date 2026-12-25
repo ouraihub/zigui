@@ -3,7 +3,7 @@ id: zigui.architecture
 kind: overview
 status: active
 owner: zigui
-updated: 2026-12-22
+updated: 2026-12-25
 code_refs:
   - build.zig
   - tools/build_support.zig
@@ -12,6 +12,8 @@ code_refs:
   - app/autocode/shell/root.zig
   - app/autocode/shell/root_test.zig
   - app/autocode/shell/chat/conversation.zig
+  - app/autocode/shell/chat/conversation_view.zig
+  - app/autocode/host/workspace/workspace_trust_test.zig
   - app/autocode/shell/chat/conversation_sidebar.zig
   - app/autocode/shell/chat/conversation_test.zig
   - app/autocode/host/agents/conversation_history.zig
@@ -26,9 +28,20 @@ code_refs:
   - app/autocode/host/model_services/model_services_adapter_test.zig
   - app/autocode/host/workspace/workspace_locations.zig
   - app/autocode/host/workspace/workspace_locations_test.zig
-  - app/autocode/project/worker.zig
-  - pkg/ui/src/frame.zig
-  - pkg/ui/src/platform/windows/window.zig
+  - app/autocode/project/ # 工作区文件模型、扫描策略、后台任务与本地 Git 读写
+  - app/autocode/i18n/root.zig
+  - app/autocode/host/editor/save/ # 草稿版本校验、格式化与保存
+  - app/autocode/host/debugger/ # 信任校验、会话所有权与界面投影
+  - app/autocode/contracts/debugger_adapter.zig
+  - app/autocode/contracts/debugger_session.zig
+  - app/autocode/contracts/debugger_trace.zig
+  - app/autocode/features/debugger/ # DAP 协议与检查数据
+  - app/autocode/shell/debugger/ # 调试入口和会话状态展示
+  - app/autocode/platform/windows/ # 桌面系统服务、工具进程、调试传输、终端和窗口路由
+  - app/autocode/lsp/launch.zig
+  - app/autocode/lsp/controller.zig
+  - app/autocode/settings/ # 配置加载、注册、设置值及持久化
+  - pkg/ui/src/ # 即时模式 UI 的帧、控件、编辑器、渲染、测试宿主与平台实现
   - tests/model_services_view/root.zig
 contract_refs:
   - wiki/active/contracts/dependencies.md
@@ -36,6 +49,8 @@ contract_refs:
   - docs/topics/06-Autocode工作台设计与交接.md
 supersedes: [archive.zigui.02]
 verified_by:
+  - f931b0861df0b0ef9a008e6f67f9fd6540b264ed
+  - b780146110298defcae6f2b2bc9f3f883cfe16ea
   - db3376dde365c84dccddc67a46f0ed616f25785c
   - 4c8bce499a2f5a46a5174446534635bd1f449b74
 ---
@@ -56,6 +71,7 @@ verified_by:
 | `pkg/ui`、`pkg/svg`、`pkg/components` | UI、图形及独立导出的组合组件 |
 | `pkg/wasm`、`pkg/ext_sdk`、`pkg/package_install` | 扩展执行、SDK 和包安装；产品准入由宿主管理 |
 | [pkg/forma](../../../pkg/forma/README.md) | 无头建模引擎 |
+| [pkg/stateless](../../../docs/topics/stateless/02-概要设计.md) | 无 UI 依赖的状态机引擎，公开模块 `zigui_stateless` |
 | [app/autocode](../../../app/autocode/) | 工作台、宿主适配、业务规则及应用专用的语法、LSP、版本控制和终端能力 |
 | `third_party`、`tests`、`examples` | 锁定的外部源码、验证入口和独立消费者 |
 | `wiki/active`、`docs` | 现行设计与规范；产品任务、专题合同与验收记录 |
@@ -79,30 +95,40 @@ verified_by:
 
 ## 3. UI 运行模型
 
-[Window.frameMeasured](../../../pkg/ui/src/platform/windows/window.zig) 在 UI 线程调用帧前钩子、构建视图、请求重绘，然后在窗口仍可交互时调用帧后钩子。帧后钩子不表示画面已经显示。
+### 包内职责
 
-1. [runFrame](../../../pkg/ui/src/frame.zig) 根据上次布局判定输入。每次构建都运行视图、布局与绘制，第一次后清除按键和点击等一次性事件。需要更新时重复构建，单次调用上限为三次。
+应用和组件只导入 `zigui_ui`，由 [root.zig](../../../pkg/ui/src/root.zig) 统一导出。目录按数据和执行阶段划分，不额外建立转发模块。
+
+| 目录 | 职责与边界 |
+|---|---|
+| [core](../../../pkg/ui/src/core/) | 几何、样式、主题、输入、窗口意图和无障碍语义，不持有窗口或控件状态 |
+| [text](../../../pkg/ui/src/text/) | 排版接口、UTF-8 缓冲区、字素边界；不依赖编辑器或平台后端 |
+| [frame](../../../pkg/ui/src/frame/) | Context 持有帧树和跨帧状态；帧循环负责输入、布局、Canvas 命令及绘制实例生成 |
+| [render](../../../pkg/ui/src/render/) | 实例布局、图片、CPU 光栅化及 PNG；不依赖控件树或窗口 |
+| [widgets](../../../pkg/ui/src/widgets/) | 基础控件、可滚动容器、覆盖层、标题栏和图标 |
+| [editor](../../../pkg/ui/src/editor/) | 文本框、光标、输入和补全；`edits/` 处理编辑操作，`view/` 负责可见行、折叠、装饰和命中几何 |
+| [testing](../../../pkg/ui/src/testing/) | 无窗口 Tester 和确定性文字实现，驱动同一帧循环 |
+| [platform](../../../pkg/ui/src/platform/) | 按目标选择实现。Windows 按窗口、系统服务、输入、渲染、文字及无障碍分组，D3D11 源文件和字节码与渲染后端同目录 |
+
+### 一帧如何执行
+
+[Window.frameMeasured](../../../pkg/ui/src/platform/windows/window/window.zig) 在 UI 线程调用帧前钩子、构建视图、请求重绘，然后在窗口仍可交互时调用帧后钩子。帧后钩子不表示画面已经显示。
+
+1. [runFrame](../../../pkg/ui/src/frame/loop.zig) 根据上次布局判定输入。每次构建都运行视图、布局与绘制，第一次后清除按键和点击等一次性事件。需要更新时重复构建，单次调用上限为三次。
 2. 节点树按帧重建，控件状态按 ID 保留。连续两帧未访问的状态回收；跨帧数据不借用帧分配器。
 3. CPU 和 D3D11 读取同一份绘制实例。离屏测试使用 Tester；真实窗口的呈现、设备重试和回退见[详细设计](p0.md#11-d3d11u09)。
 
 ## 4. ui 包分层
 
-| 层 | 模块 | 职责 |
-|---|---|---|
-| core | `types`、`context`、`frame`、`state`、`input` | 类型、建树、ID、控件状态、输入与交互 |
-| layout | `layout` | measure（自下而上）、arrange（自上而下） |
-| paint | `instance`、`paint`、`canvas` | 树转实例：圆角矩形、边框、阴影、字形、图片、线段、三角形 |
-| render | `raster`、`png`、`d3d11` | CPU 光栅与 PNG；D3D11 |
-| text | `text`（接口）、`fake_text`、`dwrite` | 字体、排版、换行、光标定位、字形光栅；图集 |
-| platform | `platform/windows/*` | 窗口、消息、DPI、IME、剪贴板、光标、唤醒、节拍、UIA |
-| widgets | `widgets.zig`、`controls.zig`、`containers.zig` 等 | 按钮、开关、滑块、文本框、滚动、虚拟列表、弹层、对话框、Toast、表格、图表 |
-| testing | `tester` | 无窗口驱动、截图、差异图 |
+[UI 使用指南](../../../pkg/ui/README.md)给出了同一视图在离屏测试和原生窗口中的用法。包内目录见[包内职责](#包内职责)，运行时选择取决于宿主：
 
-文字系统通过 `TextSystem`（`ptr + vtable`）切换假文字系统与 DirectWrite。Windows 窗口在 D3D11 不可用时回退到 CPU 光栅。
+- **输入与布局**：控件和编辑器通过 `Context` 建树。`frame/layout.zig` 先测量、后分配空间，`frame/paint.zig` 生成渲染器共用的实例。控件不直接调用原生绘制接口。
+- **文字与编辑**：`text/system.zig` 定义 `TextSystem`（`ptr + vtable`），允许 Tester 使用假文字系统、Windows 使用 DirectWrite。`text/edit_buffer.zig` 保存调用方拥有的 UTF-8 数据，编辑器按控件 ID 保存交互状态。
+- **平台与呈现**：`platform/root.zig` 按目标选择原生实现。Windows 后端负责输入法、系统剪贴板、无障碍、窗口唤醒和 D3D11 呈现；GPU 不可用时回退到 CPU 光栅。离屏截图不能替代原生窗口验收。
 
 ## 5. 线程模型
 
-- [工作区线程](../../../app/autocode/project/worker.zig)持有目录监听、文件读取、扫描和搜索请求。互斥锁保护请求槽和待接收结果，I/O 在锁外执行。它使用专用线程，并非所有任务都通过一个共享线程池。
+- [工作区线程](../../../app/autocode/project/worker/worker.zig)持有目录监听、文件读取、扫描和搜索请求。互斥锁保护请求槽和待接收结果，I/O 在锁外执行。它使用专用线程，并非所有任务都通过一个共享线程池。
 - [Workbench.beforeFrame](../../../app/autocode/workbench.zig)刷新宿主状态，取出工作区更新。搜索、选中文档和 Git 面板有各自的代次。Git 面板宿主管理订阅及代次，只接收当前请求的快照。Git 标记带内容版本时还与当前文件摘要比对。
 - `afterFrame` 处理确认与操作意图，并把编辑、终端、Git、扩展等动作转交对应宿主。窗口关闭前检查未保存内容；`beforeDestroy` 停止唤醒来源，`deinit` 回收工作区与界面资源。
 
@@ -132,8 +158,13 @@ verified_by:
 |---|---|
 | 打开项目、预览、编辑 | `project/` 扫描与监听；`host/workspace/` 和 `host/editor/` 协调文档与选择；`shell/editor/` 展示内容 |
 | 对话与模型 | `agents/` 适配引擎、处理事件，`host/agents/` 协调会话，`shell/chat/` 展示；对话和编辑器共享 [Markdown](../contracts/autocode-markdown.md) |
-| 设置与扩展 | `settings/` 读取配置，`extensions/` 管理清单和贡献，`host/extensions/` 投影给工作台 |
-| 工具操作 | `lsp/`、`syntax/` 处理语言能力；`host/git/`、`host/terminal/` 和 `host/tasks/` 协调外部操作，调试器宿主在 `platform/windows/` |
+| 设置与扩展 | `settings/config/` 加载分层配置，`preferences/` 解释设置值，`registry/` 汇总扩展贡献，`persistence/` 局部更新 JSONC；`host/settings/` 与 `host/extensions/` 投影给工作台 |
+| 工具操作 | `lsp/`、`syntax/` 处理语言能力；`host/terminal/` 和 `host/tasks/` 协调外部操作，ConPTY 及终端输入输出位于 `platform/windows/terminal/` |
+| 调试 | `host/debugger/` 负责信任、确认、会话所有权和界面投影；`features/debugger/` 处理 DAP 消息、检查数据与错误映射；`platform/windows/debugger/` 负责准备、进程、管道和 TCP |
+
+[项目模型](../../../app/autocode/project/root.zig)以明确的工作区根目录为边界，扫描、搜索、预览与文件写入共用路径和隐私约束。项目内的 `platform/windows/` 仅服务于目录监听。应用级 [Windows 适配](../../../app/autocode/platform/windows/) 承接窗口路由、外观、日志、图像和链接等系统操作，以及 Git 远程命令、构建、调试和终端进程。它们不替代宿主的信任和确认判断。
+
+调试器共享 `contracts/debugger_session.zig` 的适配器、任务及状态值。会话工作线程不访问 Shell 或 Workbench；本地化文案由 `shell/debugger/` 提供。工作台停止时，宿主先取消任务、等待会话和准备线程退出，再释放保留的输入。启动与附加的断开语义不同：附加不要求终止目标进程。
 
 `shell/` 是表现层；它通过独立的项目与设置契约接收数据，不导入文件扫描、配置存储或服务商实现。`workbench.zig` 仍是桌面组合与帧生命周期协调入口。会话事件归约与 Codex 记录解析位于无 UI 的 `autocode_transcript` 模块。
 
@@ -141,10 +172,24 @@ verified_by:
 
 Agent Chat 的 OMP 选择由 `host/agents/agent_chat_host.zig` 读取服务模型的 reasoning/efforts 能力；`agents/managed.zig` 将这些能力写入临时 provider 配置，`agents/omp.zig` 在 prompt 前用 `get_state` 严格回读模型和 thinkingLevel。托管配置缺少可用档位时不发送思考档位；不一致时以 selection failure 结束，保留用户消息并由 `shell/chat/conversation_view.zig` 显示失败提示。
 
+OMP 引擎按 `OMP_EXECUTABLE` 显式指定、系统 `PATH` 中的 `omp.exe`、应用内安装的顺序选择；引擎位置不改变对话所选线路。输入区区分准备引擎、等待正文首字、接收正文和 OMP 报告的自动重试。重试日志仅记录次数、延迟和归类后的原因。思考详情与正文按引擎事件分别显示，不将模型自述当作实际型号的凭据。
+
+模型弹层底部显示当前权限。点击 OMP 的「权限」行，在同一弹层内打开子页，选择「询问」「接受编辑」「自动」或「完全访问」后返回模型列表并显示新档位。会话缺省为询问；运行中也可为后续轮次改档，不改变当前轮次。「自动」遵循 OMP 设置；「完全访问」跳过 OMP 工具审批，不是沙箱。项目受限或会话设为拒绝时，子页可查看档位及禁用原因，但不可修改。Pi 和 DSH 显示当前询问或拒绝策略，不提供尚未接入的档位。
+
+OMP 的工具授权卡允许「仅本次允许」或「拒绝」，兼容带有 `Approve Once` 的引擎请求，不代选会话或永久授权。Agent 轮次按连续 5 分钟无进展判定超时，不再限制整轮总时长。思考、回复、工具起止与重试会刷新时限；等待人工授权使用独立时限（最多 5 分钟，若引擎要求更短则从其规定）。超时会停止轮次并使授权失效；日志区分无进展、等待授权和目录查询超时。
+
+对话过程按顺序分组，显示思考次数、工具数和失败数。可分别展开思考和工具的输入、结果；工具预览各限 4 KiB，仅在当前运行中显示，不写入日志或对话历史。正文和授权请求始终独立显示；运行期间状态行显示已用时间。
+
+托管 Pi 发送前同样核对引擎回读的模型与线路标识。失败终态保留 Trace ID、阶段和原因类别，在「错误」级别即可记录；不记录密钥、消息或引擎的原始错误文本。托管凭据无法读取时提示检查模型服务，不把它报告成模型选择不一致。
+
+对话输入区按「发送方式」处理 Enter 或 Ctrl+Enter。补全有匹配项时，确认候选不发送消息；只显示「无匹配项」时，发送快捷键仍然有效。中文输入仍在组字或选词时，Enter 先交给输入法。
+
+已打开但未信任的文件夹可以浏览，不能在其中运行智能体。对话输入区提示在窗口底部点击「信任项目…」，不要求重新打开文件夹或创建项目文件。确认信任只恢复发送能力，原草稿仍需手动发送；空文件夹同样适用。
+
 **前后端契约的例子：删除线路。** 前端只展示入口、二次确认并提交意图。后端根据观察到的版本核对目标，再校验规则并事务提交；没有 UI 时仍不能删除最后一条线路。用 `test-autocode-shell`、`test-autocode-backend`、`test-autocode-integration` 分别验证表现层、无 UI 的模型服务用例和桌面装配。验收见[前后端分离](engineering.md#前后端分离通过用例契约交互)。
 
 主题和语言独立于工作区状态。宿主把配置与系统外观解析成 `ui.Theme`，控件只消费语义样式令牌。
-本地化文案用作显示文本和无障碍名称，不用作控件 ID；文件名、路径和文件内容不翻译。
+[本地化入口](../../../app/autocode/i18n/root.zig)按稳定消息键选择中英文文案。文案用作显示文本和无障碍名称，不用作控件 ID；文件名、路径和文件内容不翻译。
 
 扩展由 Autocode 宿主管理，不加入 `zigui_ui` 的依赖图。主题和图标由应用分别投影为语义颜色和本地素材；语言贡献交给语法/编辑器，语言服务器和调试适配器交给各自的协议消费者。进程所有权、信任与授权留在宿主，复用 `pkg/proc`；只在真实用例需要时补通用传输能力。详见[工作台设计 §11](../../../docs/topics/06-Autocode工作台设计与交接.md#11-扩展支持)与[扩展设计](../../../docs/topics/09-Autocode扩展设计.md)。
 

@@ -3,10 +3,10 @@ id: contracts.autocode-markdown
 kind: contract
 status: active
 owner: ecosystem
-updated: 2026-12-22
+updated: 2026-12-25
 code_refs:
   - pkg/markdown/src/ # Standalone parser, source ranges and append boundaries
-  - app/autocode/shell/editor/ # Preview rendering, navigation, and code, math and diagram layout
+  - app/autocode/shell/editor/ # Preview, highlighting and shared Markdown renderer under markdown/
   - app/autocode/shell/chat/ # Conversation rendering, scroll and message-local navigation
   - app/autocode/shell/workspace/workspace.zig
   - app/autocode/shell/root.zig
@@ -18,12 +18,12 @@ code_refs:
   - app/autocode/platform/windows/git_avatar_image.zig
   - app/autocode/workbench.zig
   - pkg/svg/src/ # Bounded SVG decoding for document images
-  - pkg/ui/src/text.zig
-  - pkg/ui/src/fake_text.zig
-  - pkg/ui/src/text_field_viewport.zig
-  - pkg/ui/src/platform/windows/dwrite.zig
-  - pkg/ui/src/platform/windows/dwrite_api.zig
-  - pkg/ui/src/platform/windows/dwrite_cache.zig
+  - pkg/ui/src/text/system.zig
+  - pkg/ui/src/testing/fake_text.zig
+  - pkg/ui/src/editor/view/viewport.zig
+  - pkg/ui/src/platform/windows/text/dwrite.zig
+  - pkg/ui/src/platform/windows/text/dwrite_api.zig
+  - pkg/ui/src/platform/windows/text/dwrite_cache.zig
   - tests/markdown/ # Independent Markdown parser consumer
   - tests/svg/root.zig
   - tests/windows/dwrite_test.zig
@@ -35,6 +35,8 @@ contract_refs:
   - docs/topics/06-Autocode工作台设计与交接.md
   - wiki/active/decisions/autocode.diagram.md
 verified_by:
+  - f931b0861df0b0ef9a008e6f67f9fd6540b264ed
+  - f80ada894a442b8cff83dbd1dc6a251b6dcb26e8
   - 4c8bce499a2f5a46a5174446534635bd1f449b74
 supersedes: []
 ---

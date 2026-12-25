@@ -3,22 +3,24 @@ id: autocode.diagram
 kind: decision
 status: active
 owner: zigui
-updated: 2026-12-22
+updated: 2026-12-25
 code_refs:
   - examples/diagram/build.zig
   - examples/diagram/build.zig.zon
   - tools/build_autocode.zig
-  - app/autocode/shell/editor/markdown_diagram.zig
-  - app/autocode/shell/editor/markdown_special.zig
-  - app/autocode/shell/editor/markdown_flow.zig
-  - app/autocode/shell/editor/markdown_flow_test.zig
-  - app/autocode/shell/editor/markdown_mermaid_parse_test.zig
-  - app/autocode/shell/editor/markdown_extensions_test.zig
+  - app/autocode/shell/editor/markdown/diagram.zig
+  - app/autocode/shell/editor/markdown/special.zig
+  - app/autocode/shell/editor/markdown/flow.zig
+  - app/autocode/shell/editor/markdown/flow_test.zig
+  - app/autocode/shell/editor/markdown/mermaid_parse_test.zig
+  - app/autocode/shell/editor/markdown/extensions_test.zig
 contract_refs:
   - wiki/active/contracts/autocode-markdown.md
   - wiki/active/contracts/dependencies.md
 supersedes: []
-verified_by: []
+verified_by:
+  - f931b0861df0b0ef9a008e6f67f9fd6540b264ed
+  - f80ada894a442b8cff83dbd1dc6a251b6dcb26e8
 ---
 
 # AutoCode Mermaid：显式选择共享引擎

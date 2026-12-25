@@ -97,3 +97,43 @@ W04 已批准四组迁移。现行规划、概要、P0 详细设计和工程规�
 ## [2026-12-22] add | autocode.diagram
 
 G3 本地组合：记录 [Mermaid 引擎选择](active/decisions/autocode.diagram.md)、[应用依赖边界](active/contracts/dependencies.md)与[源码回退](active/contracts/autocode-markdown.md)。验证入口：`zig build test-autocode-mermaid`、在 `examples/diagram` 内执行 `zig build test`、`zig-wiki check`。
+
+## [2026-12-25] add | decisions.stateless
+
+[状态机](active/decisions/stateless.md)以独立模块接入，不改变宿主依赖。工作树变更，未提交。验证入口：`zig build check-stateless test-stateless`。
+
+## [2026-12-25] update | decisions.stateless
+
+[状态机](active/decisions/stateless.md)增加异步回调链、生命周期、外部访问器、独立订阅及立即分派。工作树变更，未提交。差分验证入口：`zig build test-stateless-parity`。
+
+## [2026-12-25] update | contracts.runtime
+
+[宿主任务](active/contracts/runtime.md#后台任务回到宿主线程)基于现有线程池和邮箱提供类型化交付。工作树未提交；验证入口：`zig build test-base test-host-tasks`。
+
+## [2026-12-25] update | decisions.stateless
+
+[上游测试](active/decisions/stateless.md)按 5.21.0 固定版本移植，区分可比行为、平台差异与替代验证。工作树未提交；验证入口：`zig build test-stateless-upstream`。
+
+## [2026-12-25] update | decisions.stateless
+
+[状态机](active/decisions/stateless.md)对齐混合守卫及通知顺序，增加守卫诊断、配置视图、受管延迟完成、UML DOT 与 Mermaid。工作树未提交；验证入口：`zig build test-stateless test-stateless-parity`。
+
+## [2026-12-25] update | contracts.runtime
+
+[HostTasks 指南](../pkg/base/README.md)说明宿主交付与取消清理。`zigui_base` 按任务、日志和错误分目录，公开入口不变。工作树未提交；验证入口：`zig build check-layout test-base test-host-tasks`。
+
+## [2026-12-25] update | zigui.architecture
+
+[UI 包内职责](active/zigui/architecture.md#包内职责)按帧、渲染、文字、控件、编辑器及平台等划分，公开模块名与入口不变。工作树未提交；验证入口：`zig build check`、`zig-wiki check`。
+
+## [2026-12-25] update | zigui.architecture
+
+[Autocode 应用结构](active/zigui/architecture.md#8-autocode-应用结构)明确终端、Worker、Git、Markdown、设置与保存链的落点，区分调试宿主、DAP 协议和 Windows 适配。工作树未提交；验证入口：`zig build check test-workbench test-autocode-debugger`、`zig-wiki check`。
+
+## [2026-12-25] update | zigui.architecture
+
+按职责维护 [UI 与工作台](active/zigui/architecture.md)、[Base](active/zigui/p0.md) 和 [Stateless](active/decisions/stateless.md) 的源码引用，覆盖模块内迁移、示例和微基准。未提交工作树使用 zig-wiki 0.2.0：`zig-wiki check`、`zig-wiki impact --working-tree`。
+
+## [2026-12-25] verify | decisions.stateless
+
+状态机 `338e47c`、后台任务 `c31dd1d`：`zig build check test-stateless test-stateless-parity test-base test-host-tasks`。UI `b780146`、Autocode `f931b08` 基于远端流程图入口 `f80ada8`，复验 `zig build test-autocode-mermaid test-markdown test-workbench test-integration` 及隔离配置的隐藏窗口冒烟；未对同级 Zig Kit 组合构建或真实 GPU 窗口作本轮验收。

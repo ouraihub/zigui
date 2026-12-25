@@ -3,20 +3,21 @@ id: zigui.engineering
 kind: standard
 status: active
 owner: zigui
-updated: 2026-12-16
+updated: 2026-12-25
 code_refs:
   - tools/check_layout.zig
   - tools/build_test_policy.zig
   - app/autocode/lsp/tests.zig
   - app/autocode/lsp/zls_test_tool.zig
   - scripts/build-app.bat
-  - pkg/base/src/log.zig
+  - pkg/base/src/logging/log.zig
 contract_refs:
   - docs/ # 读者指南、专题、任务和归档的目录边界与迁移
   - docs/topics/13-Windows打包与清理规范.md
   - wiki/active/zigui/architecture.md
 supersedes: [archive.zigui.05]
 verified_by:
+  - f931b0861df0b0ef9a008e6f67f9fd6540b264ed
   - b35f1fdeab124deaeeedbb50a698054e4735a1a5
   - 4c8bce499a2f5a46a5174446534635bd1f449b74
   - 34f1a6cb1448b0ae97846a6bf74d3146a103be7c
@@ -104,6 +105,7 @@ verified_by:
   依赖。`pkg/*` 不依赖 `app/`；`base` 只依赖 `std`。
 - 每个包一个 `root.zig` 作为唯一公开入口，只导出稳定、已使用的声明；其他文件是包内实现。
   包外代码不 `@import` 包内文件路径。
+- `pkg/ui/src/` 与 `pkg/ui/src/platform/` 顶层各只放 `root.zig`；Windows 实现按职责进入 `platform/windows/` 的子目录。文件落点见[UI 包内职责](architecture.md#包内职责)。
 - 普通控件不接收 `std.Io` 或原生句柄，不依赖布局节点数组、索引和焦点表的表示。已有产品代码直接读取
   这些内部状态的地方，随触及它的产品用例验证并收敛，不为统一外观单独重写。
 - 一个状态机、DTO、错误码表、事务入口只有一个权威来源。
@@ -163,6 +165,7 @@ verified_by:
 
 - **根目录白名单**：应用根只留 `main.zig`（组合）和 `workbench.zig`（生命周期与帧调度）；`shell/` 顶层只留 `root.zig` 和 `root_test.zig`；`host/` 顶层不放 Zig 文件。新功能不能因为接收 `*Workbench` 就放在根目录或写入 `workbench.zig`。
 - **同功能就近放置**：优先复用已有目录名，如 `editor`、`git`、`settings`。功能测试紧邻实现，跨功能测试归实际装配入口。不要为单个改动同时创建空的 `host/`、`shell/`、`features/` 对应目录，不建 `misc/`、`common/` 等无明确所有者的收纳目录。
+- **已拆分的功能目录**：`project/` 的 Worker 和 Git 分别归 `worker/`、`git/`；`shell/editor/` 的 Markdown 归 `markdown/`；Windows 终端和调试适配分别归 `platform/windows/terminal/`、`platform/windows/debugger/`。`settings/` 顶层只留 `root.zig`、`settings_tests.zig`，实现放在 `config/`、`preferences/`、`registry/`、`persistence/`。`check-layout` 拒绝把旧文件族重新放回原目录。
 - **按现有分区扩展**：`app/autocode/` 的一级目录限定为 `startup`、`host`、`shell`、`contracts`、`features`、`platform`、`i18n`、`icons`、`agents`、`extensions`、`lsp`、`project`、`provider`、`settings`、`syntax`。新业务优先进入 `features/<功能>/`，不要另起同义目录绕开根目录限制。
 - **新增目录要能解释边界**：已有目录不适用时，说明新目录的状态所有者、允许依赖和测试入口。改变顶层分区时同步更新此表、[概要设计 §8](architecture.md#8-autocode-应用结构)和检查规则，不能只放宽白名单。
 - **提交前核对**：说明「功能 → 职责 → 路径 → 验证入口」，同步迁移 `@import`、`@embedFile`、构建入口和测试注册，不保留旧路径转发文件。`zig build check-layout` 检查位置和行数，不能替代职责评审。
@@ -348,7 +351,7 @@ Verification: zig build test-compile-errors
 
 ## 11. 验证顺序
 
-1. `zig fmt --check build.zig app pkg tests tools examples`，核对改动行宽。`zig build check-layout` 扫描这些路径的 Zig 文件（含未跟踪文件），检查 500 行上限和 Autocode 三处根目录准入；`zig build check` 还编译相关模块和测试入口，不运行产品测试。脚本、文档等另核对[行数上限](#单文件行数上限)。
+1. `zig fmt --check build.zig app pkg tests tools examples`，核对改动行宽。`zig build check-layout` 扫描这些路径的 Zig 文件（含未跟踪文件），检查 500 行上限、UI 包入口和 Autocode 目录准入；`zig build check` 还编译相关模块和测试入口，不运行产品测试。脚本、文档等另核对[行数上限](#单文件行数上限)。
 2. 受影响包的 `zig build test-<pkg>`；改动跨包时 `zig build test`，触及文件系统或外部工具时加跑 `zig build test-integration`。正式发布执行上面的 `test-release`。
 3. 场景证据：截图、回环、基准。
 4. 在任务列表进度记录中写明命令、结果与未验收项；验收全部有证据才勾选。
