@@ -1,5 +1,6 @@
 //! Composition controls and submission intents for the active local session.
 const std = @import("std");
+const events = @import("autocode_agent_events");
 const ui = @import("zigui_ui");
 const locale_text = @import("autocode_i18n");
 const Locale = locale_text.Locale;
@@ -41,12 +42,24 @@ pub fn draw(
         session.reveal_end = true;
         c.changed = true;
     }
-    const status = composerStatus(self, session, locale, run);
-    if (status) |notice| ui.text(c, notice, .{
-        .size = th.font_size * 0.80,
-        .color = th.muted,
-        .truncate = true,
-    });
+    const status = composerStatus(self, session, c, locale, run);
+    if (status) |notice| {
+        const row = ui.div(c).row().wFull().gap(m.gap).itemsCenter();
+        defer row.end();
+        const caption: ui.TextOptions = .{ .size = th.font_size * 0.80, .color = th.muted, .truncate = true };
+        ui.text(c, notice, caption);
+        if (run) |current| if (current.started_ms) |started| {
+            const elapsed = c.time_ms -| started;
+            const seconds = elapsed / 1000;
+            const next: u32 = @intCast(1000 - elapsed % 1000);
+            c.frame_after_ms = @min(c.frame_after_ms orelse next, next);
+            if (seconds < 60) {
+                if (locale == .zh_cn) ui.textf(c, caption, "{d} 秒", .{seconds}) else ui.textf(c, caption, "{d}s", .{seconds});
+            } else {
+                if (locale == .zh_cn) ui.textf(c, caption, "{d} 分 {d} 秒", .{ seconds / 60, seconds % 60 }) else ui.textf(c, caption, "{d}m {d}s", .{ seconds / 60, seconds % 60 });
+            }
+        };
+    }
     const pill = ui.div(c).wFull().gap(2).py(10).rounded(composer_radius)
         .border(th.border, m.stroke).bg(th.title_background orelse th.surface).clip();
     defer pill.end();
@@ -125,7 +138,7 @@ pub fn draw(
     const draft = std.mem.trim(u8, session.draft.text(), " \t\r\n");
     const live = session.backend != null;
     const phase = session.transcript.phase;
-    const can_run = self.agent_available and self.running == null;
+    const can_run = self.agent_availability == .ready and self.running == null;
     const can_add = draft.len != 0 and phase != .running and phase != .waiting and
         (!live or can_run);
     if (live and can_run and session.retry_enabled and
@@ -183,6 +196,7 @@ fn primaryAction(
 fn composerStatus(
     self: *const Conversation,
     session: *const Session,
+    c: *ui.Context,
     locale: Locale,
     run: ?Conversation.Run,
 ) ?[]const u8 {
@@ -196,15 +210,36 @@ fn composerStatus(
     if (session.model_rejected) return locale.text(.agent_model_rejected);
     if (session.source_failed) return locale.text(.agent_source_unavailable);
     if (session.missing_backend) return locale.text(.agent_not_installed);
-    return switch (session.transcript.phase) {
-        .idle => if (session.backend == null)
-            labels(locale).local_only
-        else if (!self.agent_available and session.draft.text().len != 0)
-            locale.text(.agent_no_project)
-        else
-            null,
-        .running => locale.text(.agent_running),
+    const phase = session.transcript.phase;
+    if (session.backend != null and (phase == .idle or phase == .finished) and
+        (session.draft.text().len != 0 or (phase == .finished and phase.finished != .completed and session.retry_enabled)))
+    {
+        if (self.agent_availability != .ready) return locale.text(switch (self.agent_availability) {
+            .ready => unreachable,
+            .restricted_workspace => .agent_workspace_restricted,
+            .missing_directory => .agent_no_project,
+            .engine_busy => .agent_engine_busy,
+            .unavailable => .chat_unavailable,
+        });
+    }
+    return switch (phase) {
+        .idle => if (session.backend == null) labels(locale).local_only else null,
+        .running => if (session.backend == .omp) switch (session.transcript.progress) {
+            .preparing => tr(locale, "Preparing OMP…", "正在准备 OMP…"),
+            .awaiting_reply => tr(locale, "Waiting for the first reply…", "正在等待回复首字…"),
+            .responding => tr(locale, "Receiving reply…", "正在接收回复…"),
+            .retrying => |retry| retryStatus(c, locale, retry),
+        } else locale.text(.agent_running),
         .waiting => locale.text(.permission_pending),
         .finished => |outcome| locale.text(strings.outcomeMessage(outcome)),
     };
+}
+
+fn retryStatus(c: *ui.Context, locale: Locale, retry: events.Progress.Retry) []const u8 {
+    const args = .{ retry.attempt, retry.max_attempts };
+    const a = c.alloc();
+    return (switch (locale) {
+        .en => a.print("OMP retrying ({d}/{d})…", args),
+        .zh_cn => a.print("OMP 正在重试（{d}/{d}）…", args),
+    }) catch tr(locale, "OMP retrying…", "OMP 正在重试…");
 }

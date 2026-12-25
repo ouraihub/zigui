@@ -23,6 +23,7 @@ const PersistSession = struct {
     model: ?events.ModelChoice = null,
     effort: ?events.Effort = null,
     deny_requests: bool = false,
+    omp_permission: events.OmpPermission = .ask,
     title: ?[]const u8 = null,
     pinned: bool = false,
     draft: []const u8 = "",
@@ -156,6 +157,7 @@ pub const History = struct {
             .model = session.model,
             .effort = session.effort,
             .deny_requests = session.deny_requests,
+            .omp_permission = session.omp_permission,
             .title = session.title_override,
             .pinned = session.pinned,
             .draft = session.draft.text(),
@@ -175,6 +177,7 @@ fn restore(session: *ChatSession, row: PersistSession, allocator: Allocator) !vo
     session.effort = row.effort;
     session.inherited_effort = null;
     session.deny_requests = row.deny_requests;
+    session.omp_permission = row.omp_permission;
     if (row.model) |model| {
         const id = try allocator.dupe(u8, model.id);
         errdefer allocator.free(id);
@@ -225,7 +228,7 @@ fn validateRoot(root: Root) !void {
             if ((row.source == null) != (model.provider != null)) return error.InvalidHistory;
             if (model.provider) |provider| if (provider.len == 0 or !validText(provider, 512)) return error.InvalidHistory;
         }
-        if (row.effort != null and row.backend != .omp) return error.InvalidHistory;
+        if ((row.effort != null or row.omp_permission != .ask) and row.backend != .omp) return error.InvalidHistory;
         var transcript_bytes: usize = 0;
         for (row.entries) |entry| {
             if (entry.text.len > max_text_bytes - transcript_bytes or !std.unicode.utf8ValidateSlice(entry.text)) return error.InvalidHistory;
@@ -288,6 +291,8 @@ test "local chat history retains concurrent additions and honors deletions" {
     try a.load(&first);
     try b.load(&second);
     try first.first.transcript.addLocal("Saved message");
+    first.first.backend = .omp;
+    first.first.omp_permission = .accept_edits;
     try first.first.toggleSaved(0);
     first.first.pinned = true;
     try first.first.draft.setText("Unsent draft");
@@ -308,6 +313,7 @@ test "local chat history retains concurrent additions and honors deletions" {
     restored.closeTab(1);
     const saved = restored.sessionAt(1);
     try t.expect(saved.pinned and !saved.tab_open);
+    try t.expectEqual(events.OmpPermission.accept_edits, saved.omp_permission);
     try t.expectEqualStrings("Unsent draft", saved.draft.text());
     try t.expectEqualStrings("Saved message", saved.transcript.transcript()[saved.saved.items[0]].text());
     restored.delete(1);

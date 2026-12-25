@@ -268,11 +268,6 @@ fn sidePane(s: *Shell, c: *ui.Context, kind: Sidebar, dock: Dock, extent: f32, p
         if (chat.history_ui.open() and (chat.sidebar_menu or chat.central_menu or chat.model_popup.open or s.settingsOpen() or s.menu.open)) chat.history_ui.dismiss();
         if (!chat.sidebar_menu and !chat.central_menu and !chat.model_popup.open and !s.settingsOpen() and !s.menu.open) {
             if (chat.history_ui.draw(chat, c, s.locale)) s.revealConversation(c);
-            if (chat.history_ui.delete_request) |index| {
-                chat.history_ui.delete_request = null;
-                s.deleteConversation(c, index);
-                s.focus_request = .sidebar;
-            }
         }
         if (chat.open_services) {
             chat.open_services = false;

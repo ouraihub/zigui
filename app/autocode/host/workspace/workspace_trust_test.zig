@@ -121,7 +121,8 @@ test "restricted project browses files, consumes tool intents, and requires a fr
     app.shell.workspace.lsp.intent = .approve;
     window.frame();
     try t.expect(!chat.model_refresh and app.agent.catalog_worker == null);
-    try t.expect(!chat.agent_available and chat.intent == null and chat.running == null and app.agent.worker == null);
+    try t.expectEqual(.restricted_workspace, chat.agent_availability);
+    try t.expect(chat.intent == null and chat.running == null and app.agent.worker == null);
     try t.expectEqualStrings("This must not launch an engine.", chat.sessionAtMut(index).draft.text());
     try t.expect(pane.status == .restricted and app.shell.terminal_tabs.len == 0 and app.terminals.buffer == null);
     try t.expect(app.shell.workspace.edit_read_only);
@@ -152,6 +153,28 @@ test "restricted project browses files, consumes tool intents, and requires a fr
     window.frame();
     try t.expectEqualStrings(child, app.workspace_path.?);
     try t.expectEqual(Security.Mode.restricted, app.shell.security.mode);
+
+    // A folder needs neither files nor a Git repository to be an agent workspace.
+    app.shell.revealConversation(&window.ctx);
+    window.frame();
+    var shows_restriction = false;
+    for (window.ctx.nodes.items) |node| {
+        const label = node.name orelse continue;
+        if (std.mem.eql(u8, label, "Project is restricted. Select Trust Project… in the status bar.")) shows_restriction = true;
+        try t.expect(!std.mem.eql(u8, label, "Open a project before running an agent."));
+    }
+    try t.expect(shows_restriction);
+    try click(&window, "Trust Project…");
+    window.frame();
+    try click(&window, "Trust Project");
+    window.frame();
+    try t.expectEqual(Security.Mode.trusted, app.shell.security.mode);
+    try t.expectEqual(.ready, chat.agent_availability);
+    try t.expect(chat.running == null); // Trusting alone does not submit the draft.
+    try t.expectEqualStrings("This must not launch an engine.", chat.sessionAt(index).draft.text());
+    try click(&window, "Send to agent");
+    try t.expectEqualStrings("This must not launch an engine.", chat.sessionAt(index).transcript.lastPrompt());
+    try t.expectEqualStrings("", chat.sessionAt(index).draft.text());
 
     locations.apply(&app, .folder, parent);
     try t.expectEqual(Security.Mode.trusted, app.shell.security.mode);

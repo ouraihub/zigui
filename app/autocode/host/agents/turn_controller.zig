@@ -47,13 +47,15 @@ pub const Controller = struct {
         }
         if (batch.result) |result| {
             const outcome = if (self.reducer_failed) .failed else if (run.stopping and result.outcome == .completed) .canceled else result.outcome;
-            chat.finish(run, outcome, result.missing);
+            const reason = if (outcome == .failed and !self.reducer_failed and result.failure != null) result.failure.?.reason else null;
+            chat.finish(run, outcome, reason == .missing_engine);
             if (audible) switch (outcome) {
                 .completed => prefs_host.sound(prefs, .done),
                 .failed, .timed_out => prefs_host.sound(prefs, .failed),
                 .canceled => {},
             };
-            if (result.selection_failed and !self.reducer_failed) chat.modelRejected(run.session);
+            if (reason == .selection) chat.modelRejected(run.session);
+            if (reason == .credential) chat.sourceFailed(run.session);
             worker.finish(outcome);
             self.deinit();
         }
@@ -97,6 +99,7 @@ pub const Controller = struct {
         io: std.Io,
         waker: base.Waker,
         source: ?@import("../../agents/execution/managed.zig").Selection,
+        now_ms: u64,
     ) bool {
         const intent = chat.intent orelse return false;
         chat.intent = null;
@@ -164,6 +167,7 @@ pub const Controller = struct {
                     self.config,
                     request.model,
                     request.effort,
+                    request.omp_permission,
                     span,
                 ) catch |err| {
                     const code: base.Code = switch (err) {
@@ -177,6 +181,7 @@ pub const Controller = struct {
                     return false;
                 };
                 span = null; // The worker now owns the only finishable span.
+                chat.running.?.started_ms = now_ms;
                 waker.wake();
                 return true;
             },

@@ -66,7 +66,7 @@ test "streamed blocks and consent cards retain identity through a terminal outco
     try turn_state.apply(turn, .{ .text_delta = " result" });
     try turn_state.apply(turn, .{ .thought_delta = "Public " });
     try turn_state.apply(turn, .{ .thought_delta = "activity detail" });
-    try turn_state.apply(turn, .{ .tool_started = .{ .id = 8, .label = "Read metadata" } });
+    try turn_state.apply(turn, .{ .tool_started = .{ .id = 8, .label = "Read metadata", .input = "fixture input" } });
     try turn_state.apply(turn, .{ .permission_requested = .{ .id = 9, .summary = "Read notes" } });
     tester.frame(view);
     try t.expectEqual(heading, (try tester.node("Summary")).id);
@@ -76,11 +76,11 @@ test "streamed blocks and consent cards retain identity through a terminal outco
     try t.expect(!tester.has("Public activity detail"));
     try tester.click("Thought process");
     try tester.expectText("Public activity detail");
-    const tool = try tester.find("Read metadata");
+    const tool = try tester.find("Tool Read metadata");
     const permission = try tester.find("Read notes");
     try t.expect(permission.y >= tool.y + tool.h and permission.y - tool.y - tool.h < 64);
     try tester.click(group);
-    try t.expect(!tester.has("Read metadata"));
+    try t.expect(!tester.has("Tool Read metadata"));
     try tester.expectText("First result");
     try tester.expectText("Read notes");
     try tester.click("Deny");
@@ -296,11 +296,11 @@ test "backend selection sends only a host intent and retry preserves the prompt 
     try t.expectEqual(events.Backend.pi, chat.activeBackend().?);
     try t.expect(!tester.has("Agent backend"));
     try t.expect((try tester.node("Send to agent")).semantic.button.disabled);
-    chat.agent_available = true;
+    chat.agent_availability = .ready;
     tester.frame(ui.View.init(&chat, View.draw));
     try tester.click("Write a message…");
     tester.typeText("你好 🚀");
-    tester.key(.enter, .{ .ctrl = true });
+    tester.key(.enter, .{});
     try t.expectEqual(Conversation.Intent{ .send = 1 }, chat.intent.?);
     try t.expect(chat.running == null);
     const request = chat.submission(1, false).?;
@@ -314,6 +314,111 @@ test "backend selection sends only a host intent and retry preserves the prompt 
     try t.expectEqualStrings("next draft", chat.sessionAt(1).draft.text());
     try t.expectEqual(@as(usize, 2), chat.sessionAt(1).transcript.transcript().len);
     try t.expectError(error.StaleTurn, chat.apply(run, .{ .text_delta = "late" }));
+}
+
+test "Agent Chat expands tool previews and counts separate thoughts and failures" {
+    const t = std.testing;
+    const View = struct {
+        fn draw(chat: *Conversation, c: *ui.Context) void {
+            _ = chat.view(c, .en, .{});
+        }
+    };
+    var chat = Conversation.init(t.allocator);
+    defer chat.deinit();
+    chat.compact_transcript = true;
+    const index = try chat.newSession(.omp);
+    chat.agent_availability = .ready;
+    const session = chat.sessionAtMut(index);
+    try session.draft.setText("Inspect fixture");
+    session.omp_permission = .accept_edits;
+    try t.expectEqual(events.OmpPermission.accept_edits, chat.submission(index, false).?.omp_permission);
+    session.deny_requests = true;
+    try t.expectEqual(events.OmpPermission.ask, chat.submission(index, false).?.omp_permission);
+    session.deny_requests = false;
+    chat.agent_availability = .restricted_workspace;
+    try t.expect(chat.submission(index, false) == null);
+    chat.agent_availability = .ready;
+    const run = try chat.begin(index, "Inspect fixture", false);
+    try chat.apply(run, .{ .thought_delta = "**First thought**" });
+    try chat.apply(run, .{ .tool_started = .{ .id = 1, .label = "Read fixture", .input = "fixture input" } });
+    try chat.apply(run, .{ .tool_finished = .{ .id = 1, .failed = true, .output = "fixture output" } });
+    try chat.apply(run, .{ .thought_delta = "Second thought" });
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 800, .h = 740 } });
+    defer tester.deinit();
+    const view = ui.View.init(&chat, View.draw);
+    tester.frame(view);
+    const summary = "Thought 2 times · Called 1 tool · 1 failed";
+    try tester.expectText(summary);
+    try tester.click("OMP · Engine default");
+    try tester.click("Permissions");
+    try tester.click("Auto");
+    try t.expectEqual(.auto, chat.sessionAt(index).omp_permission);
+    try t.expectEqual(run, chat.running.?);
+    try t.expect(chat.submission(index, false) == null);
+    tester.key(.escape, .{});
+    try t.expect(!tester.has("fixture output"));
+    try tester.click("Thought process 1");
+    try tester.expectText("First thought");
+    try tester.click("Tool Read fixture");
+    try tester.expectText("fixture input");
+    try tester.expectText("fixture output");
+    const first_thought = try tester.find("Thought process 1");
+    const details = try tester.find("fixture output");
+    const second_thought = try tester.find("Thought process 2");
+    try t.expect(details.w > 70);
+    try t.expect(second_thought.y > details.y and second_thought.y - first_thought.y < 240);
+    try chat.apply(run, .{ .text_delta = "Final answer" });
+    chat.finish(run, .completed, false);
+    tester.frame(view);
+    try t.expect(!tester.has("fixture output"));
+    try tester.expectText("Final answer");
+    try tester.click(summary);
+    try tester.expectText("Tool failed");
+    try t.expect((try tester.find("Thought process 2")).y > (try tester.find("Tool Read fixture")).y);
+    const tool = chat.sessionAt(index).transcript.transcript()[2].record();
+    try t.expectEqualStrings("Read fixture", tool.text);
+    try t.expectEqual(.failed, tool.status.?);
+}
+
+test "Agent Chat shows OMP preparation, waiting, retry and reply without merging thought and text" {
+    const t = std.testing;
+    const View = struct {
+        fn draw(chat: *Conversation, c: *ui.Context) void {
+            _ = chat.view(c, .en, .{});
+        }
+    };
+    var chat = Conversation.init(t.allocator);
+    defer chat.deinit();
+    chat.first.backend = .omp;
+    const run = try chat.begin(0, "Identify the model", false);
+    chat.running.?.started_ms = 1000;
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 640, .h = 480 } });
+    defer tester.deinit();
+    tester.ctx.time_ms = 62_250;
+    const view = ui.View.init(&chat, View.draw);
+    tester.frame(view);
+    try tester.expectText("Preparing OMP…");
+    try tester.expectText("1m 1s");
+    try t.expectEqual(@as(?u32, 750), tester.ctx.frame_after_ms);
+    try chat.apply(run, .{ .progress = .awaiting_reply });
+    try chat.apply(run, .{ .thought_delta = "Planned wording" });
+    tester.frame(view);
+    try tester.expectText("Waiting for the first reply…");
+    try chat.apply(run, .{ .progress = .{ .retrying = .{ .attempt = 1, .max_attempts = 3, .delay_ms = 250, .reason = .overloaded } } });
+    tester.frame(view);
+    try tester.expectText("OMP retrying (1/3)…");
+    try chat.apply(run, .{ .text_delta = "Final wording" });
+    try chat.apply(run, .{ .progress = .awaiting_reply });
+    tester.frame(view);
+    try tester.expectText("Receiving reply…");
+    const entries = chat.first.transcript.transcript();
+    try t.expectEqual(agent.Entry.thought, @as(std.meta.Tag(agent.Entry), entries[1]));
+    try t.expectEqualStrings("Planned wording", entries[1].text());
+    try t.expectEqual(agent.Entry.assistant, @as(std.meta.Tag(agent.Entry), entries[2]));
+    try t.expectEqualStrings("Final wording", entries[2].text());
+    chat.finish(run, .completed, false);
+    tester.frame(view);
+    try tester.expectText("Turn completed");
 }
 
 test "model selection rejection is visible in the composer" {

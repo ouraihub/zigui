@@ -64,10 +64,12 @@ pub const Link = struct {
 
     pub fn tool(link: Link, frame: Value, started: bool) !void {
         const id = text(frame, "toolCallId") orelse return error.Protocol;
-        try link.toolEvent(id, if (started) text(frame, "toolName") orelse "Tool" else null, yes(get(frame, "isError")));
+        var buffer: [4096]u8 = undefined;
+        const detail = if (started) jsonPreview(&buffer, get(frame, "args")) else contentPreview(&buffer, get(get(frame, "result"), "content"));
+        try link.toolEvent(id, if (started) text(frame, "toolName") orelse "Tool" else null, yes(get(frame, "isError")), detail);
     }
 
-    pub fn toolEvent(link: Link, id: []const u8, label: ?[]const u8, failed: bool) !void {
+    pub fn toolEvent(link: Link, id: []const u8, label: ?[]const u8, failed: bool, detail: []const u8) !void {
         if (id.len == 0 or id.len > 512) return error.Protocol;
         const existing = link.tools.active.get(id);
         if (label) |name| {
@@ -79,14 +81,49 @@ pub const Link = struct {
             try link.tools.active.put(link.gpa, owned, link.tools.last_id);
             errdefer _ = link.tools.active.remove(owned);
             const trimmed = boundedText(std.mem.trim(u8, name, " \t\r\n"), 512);
-            try link.emit(.{ .tool_started = .{ .id = link.tools.last_id, .label = if (trimmed.len == 0) "Tool" else trimmed } });
+            try link.emit(.{ .tool_started = .{ .id = link.tools.last_id, .label = if (trimmed.len == 0) "Tool" else trimmed, .input = detail } });
         } else if (existing) |number| {
             const removed = link.tools.active.fetchRemove(id).?;
             defer link.gpa.free(removed.key);
-            try link.emit(.{ .tool_finished = .{ .id = number, .failed = failed } });
+            try link.emit(.{ .tool_finished = .{ .id = number, .failed = failed, .output = detail } });
         }
     }
 };
+
+/// Bounded, display-only preview. Never pass it to diagnostics.
+pub fn jsonPreview(buffer: []u8, value: Value) []const u8 {
+    if (value == .null) return "";
+    if (value == .string) return boundedText(value.string, buffer.len);
+    const suffix = "…";
+    var writer = std.Io.Writer.fixed(buffer[0 .. buffer.len - suffix.len]);
+    std.json.Stringify.value(value, .{ .whitespace = .indent_2 }, &writer) catch {
+        var end = writer.buffered().len;
+        // The writer may have stopped partway through a UTF-8 code point.
+        while (!std.unicode.utf8ValidateSlice(buffer[0..end])) end -= 1;
+        @memcpy(buffer[end..][0..suffix.len], suffix);
+        return buffer[0 .. end + suffix.len];
+    };
+    return writer.buffered();
+}
+
+fn contentPreview(buffer: []u8, content: Value) []const u8 {
+    if (content != .array) return "";
+    var len: usize = 0;
+    for (content.array.items) |block| {
+        if (!eq(get(block, "type"), "text")) continue;
+        const value = text(block, "text") orelse continue;
+        if (value.len == 0 or len == buffer.len) continue;
+        if (len != 0) {
+            buffer[len] = '\n';
+            len += 1;
+        }
+        const part = boundedText(value, buffer.len - len);
+        @memcpy(buffer[len..][0..part.len], part);
+        len += part.len;
+        if (part.len != value.len) break;
+    }
+    return buffer[0..len];
+}
 
 pub const Tools = struct {
     active: std.StringHashMapUnmanaged(u64) = .empty,

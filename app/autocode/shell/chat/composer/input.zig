@@ -128,7 +128,7 @@ pub fn draw(
         field,
         items[0..count],
         &state.popup,
-    ) orelse return .{ .field = field };
+    ) orelse return .{ .field = field, .submitted = field.submitted };
     const insertion = if (token.kind == .file) blk: {
         const after = draft.text()[token.range.end..];
         const space = if (after.len > 0 and std.ascii.isWhitespace(after[0])) "" else " ";

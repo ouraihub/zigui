@@ -25,6 +25,14 @@ pub fn settingsOpen(s: *const Shell) bool {
 
 /// Draw once on the UI thread. Commands take effect in their original event phase.
 pub fn draw(s: *Shell, c: *ui.Context) void {
+    // The dialog dismissal requests a rebuild. Only now have layout and paint
+    // finished borrowing the old session's title and transcript.
+    if (s.conversation) |chat| {
+        if (chat.history_ui.delete_request) |index| {
+            chat.history_ui.delete_request = null;
+            s.deleteConversation(c, index);
+        }
+    }
     s.workspace.edit_field_id = 0;
     s.workspace.edit_composing = false;
     if (s.security.prompt.open and ownsPrompt(s) and c.input.preedit == null and

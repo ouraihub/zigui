@@ -19,15 +19,27 @@ test "Agent Chat startup shows the welcome page until a conversation is created"
     try t.expect(!app.hasChatTab() and !tester.has("Write a message…"));
     try t.expect(!tester.has("Conversations: New conversation 1"));
     try t.expect(!tester.has("New conversation 1"));
-    try tester.expectText("No chats yet. Use + to start one.");
+    try tester.expectText("No chats yet");
+    for ([_][]const u8{ "New Pi chat", "New OMP chat", "New DSH chat" }) |name| try tester.expectText(name);
+    chat.enabled_backends = .{ false, false, false };
+    tester.frame(ui.View.init(&app, shell.Shell.view));
+    try tester.expectText("Enable an agent in Settings, or use + to start a local chat.");
+    try t.expect(!tester.has("New OMP chat"));
+    chat.enabled_backends = .{ false, true, false };
+    tester.frame(ui.View.init(&app, shell.Shell.view));
+    try t.expect(!tester.has("New Pi chat") and !tester.has("New DSH chat"));
+    try tester.click("New OMP chat");
+    try t.expect(chat.activeBackend() == .omp);
+    try t.expectEqual((try tester.node("Write a message…")).id, tester.ctx.focus);
+    try t.expect(!tester.has("No chats yet") and !tester.has("New OMP chat"));
+    tester.typeText("draft");
+    try tester.click("Search conversations…");
+    tester.typeText("not present");
+    try tester.expectText("No matching conversations.");
+    try t.expect(!tester.has("New OMP chat"));
     try tester.click("New conversation");
     try tester.click("Local only");
-    try tester.expectText("New conversation 1");
-    try tester.expectText("Write a message…");
-    tester.typeText("draft");
-    try tester.click("New Chat");
-    try tester.click("OMP");
-    try t.expect(chat.activeBackend() == .omp);
+    try t.expect(chat.activeBackend() == null);
     try t.expectEqualStrings("draft", chat.first.draft.text());
 }
 
@@ -55,7 +67,7 @@ test "Agent toolbar creates a separate OMP chat without an open project" {
     try t.expect(app.preferences.open and app.preferences.section == .services);
 }
 
-test "completion replaces only the token and dispatches commands without sending" {
+test "completion replaces only the token or sends when there is no match" {
     const t = std.testing;
     const Entry = @import("autocode_project_contract").Entry;
     var chat = shell.Conversation.init(t.allocator);
@@ -92,12 +104,6 @@ test "completion replaces only the token and dispatches commands without sending
     try t.expectEqual(owner, tester.ctx.focus);
     try t.expect(!tester.has("File suggestions"));
     tester.key(.a, .{ .ctrl = true });
-    tester.typeText("@zzzz");
-    try tester.expectText("No matching project files");
-    tester.key(.enter, .{});
-    try t.expectEqualStrings("@zzzz", chat.first.draft.text());
-    try t.expect(chat.first.transcript.transcript().len == 0);
-    tester.key(.a, .{ .ctrl = true });
     tester.typeText("@a");
     tester.ctx.input.ime_commit = "中";
     tester.key(.enter, .{});
@@ -114,6 +120,27 @@ test "completion replaces only the token and dispatches commands without sending
     try t.expect(app.preferences.open);
     try t.expectEqualStrings("", chat.first.draft.text());
     try t.expect(chat.first.transcript.transcript().len == 0);
+
+    app.preferences.open = false;
+    tester.frame(ui.View.init(&app, shell.Shell.view));
+    try tester.click(field);
+    tester.typeText("@zzzz");
+    try tester.expectText("No matching project files");
+    tester.key(.enter, .{});
+    const entries = chat.first.transcript.transcript();
+    try t.expectEqual(@as(usize, 1), entries.len);
+    try t.expectEqualStrings("@zzzz", entries[0].text());
+    try t.expectEqualStrings("", chat.first.draft.text());
+
+    chat.submit = .modifier_enter;
+    tester.typeText("@missing");
+    try tester.expectText("No matching project files");
+    tester.key(.enter, .{});
+    try t.expectEqualStrings("@missing\n", chat.first.draft.text());
+    try t.expectEqual(@as(usize, 1), chat.first.transcript.transcript().len);
+    tester.key(.enter, .{ .ctrl = true });
+    try t.expectEqualStrings("@missing", chat.first.transcript.transcript()[1].text());
+    try t.expectEqualStrings("", chat.first.draft.text());
 }
 
 test "Agent Chat composer toolbar edits the draft without sending" {

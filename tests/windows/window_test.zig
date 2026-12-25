@@ -378,4 +378,14 @@ test "IME composition isolates keys, accepts direct commits and follows the focu
     _ = SendMessageW(win.hwnd, wm_char, 'x', 0);
     try testing.expectEqual(@as(usize, 1), field.keys);
     try testing.expectEqualStrings("中😀x", field.text[0..field.received]);
+
+    // An IME can end the composition without closing the candidate list separately.
+    _ = SendMessageW(win.hwnd, wm_ime_start, 0, 0);
+    _ = SendMessageW(win.hwnd, wm_ime_notify, open_candidate, 1);
+    _ = SendMessageW(win.hwnd, wm_keydown, 0x0d, 0);
+    _ = SendMessageW(win.hwnd, wm_ime_end, 0, 0);
+    _ = SendMessageW(win.hwnd, wm_keydown, 0x0d, repeated);
+    try testing.expectEqual(@as(usize, 1), field.keys);
+    _ = SendMessageW(win.hwnd, wm_keydown, 0x0d, 0);
+    try testing.expectEqual(@as(usize, 2), field.keys);
 }

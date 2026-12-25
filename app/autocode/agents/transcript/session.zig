@@ -24,7 +24,14 @@ pub const Entry = union(enum) {
     user: markdown.Document,
     assistant: markdown.Document,
     thought: markdown.Document,
-    tool: struct { id: u64, label: []const u8, status: enum { running, succeeded, failed, interrupted } = .running },
+    tool: struct {
+        id: u64,
+        label: []const u8,
+        status: enum { running, succeeded, failed, interrupted } = .running,
+        // Invocation and result previews stay in memory and are not included in Record.
+        input: []const u8 = "",
+        output: []const u8 = "",
+    },
     permission: Permission,
 
     /// Borrows searchable text while the transcript is unchanged.
@@ -57,7 +64,11 @@ pub const Entry = union(enum) {
     fn deinit(self: *Entry, gpa: Allocator) void {
         switch (self.*) {
             .user, .assistant, .thought => |*doc| doc.deinit(),
-            .tool => |item| gpa.free(item.label),
+            .tool => |item| {
+                gpa.free(item.label);
+                gpa.free(item.input);
+                gpa.free(item.output);
+            },
             .permission => |item| gpa.free(item.summary),
         }
     }
@@ -71,6 +82,7 @@ pub const Session = struct {
     prompt_index: ?usize = null,
     streaming: bool = false,
     phase: Phase = .idle,
+    progress: events.Progress = .preparing,
     reply: ?Reply = null,
     bytes: usize = 0,
 
@@ -160,6 +172,7 @@ pub const Session = struct {
         self.generation +%= 1;
         self.streaming = false;
         self.reply = null;
+        self.progress = .preparing;
         self.phase = .running;
         return self.generation;
     }
@@ -170,29 +183,41 @@ pub const Session = struct {
         if (self.phase != .running and self.phase != .waiting) return error.InvalidEvent;
         switch (event) {
             .done => |outcome| self.finish(outcome),
+            .progress => |progress| {
+                // A successful retry can end after its first text delta.
+                if (progress != .awaiting_reply or self.progress != .responding) self.progress = progress;
+            },
             .text_boundary => self.streaming = false,
             .native_id => return error.InvalidEvent,
             .text_completed => |text| {
                 if (self.phase == .waiting) return error.InvalidEvent;
-                if (text.len != 0) try self.addDocument(text, .assistant);
+                if (text.len != 0) {
+                    try self.addDocument(text, .assistant);
+                    self.progress = .responding;
+                }
                 self.streaming = false;
             },
             .text_delta, .thought_delta => |delta| {
                 if (self.phase == .waiting) return error.InvalidEvent;
                 try self.appendDelta(delta, if (event == .thought_delta) .thought else .assistant);
+                if (event == .text_delta and delta.len != 0) self.progress = .responding;
             },
             .tool_started => |item| {
                 if (self.phase == .waiting or item.label.len == 0 or self.toolIndex(item.id) != null)
                     return error.InvalidEvent;
                 const label = try self.copyText(item.label);
-                self.entries.appendAssumeCapacity(.{ .tool = .{ .id = item.id, .label = label } });
+                errdefer self.gpa.free(label);
+                const input = try self.copyPreview(item.input, label.len);
+                self.entries.appendAssumeCapacity(.{ .tool = .{ .id = item.id, .label = label, .input = input } });
                 self.streaming = false;
-                self.bytes += label.len;
+                self.bytes += label.len + input.len;
             },
             .tool_finished => |result| {
                 const index = self.toolIndex(result.id) orelse return error.InvalidEvent;
                 const tool = &self.entries.items[index].tool;
                 if (tool.status != .running) return error.InvalidEvent;
+                tool.output = try self.copyPreview(result.output, 0);
+                self.bytes += tool.output.len;
                 tool.status = if (result.failed) .failed else .succeeded;
             },
             .permission_requested => |request| {
@@ -263,6 +288,11 @@ pub const Session = struct {
 
     fn copyText(self: *Session, text: []const u8) Error![]const u8 {
         try self.reserve(text);
+        return self.gpa.dupe(u8, text);
+    }
+
+    fn copyPreview(self: *Session, text: []const u8, reserved: usize) Error![]const u8 {
+        if (text.len > transcript_limit - self.bytes - reserved or !std.unicode.utf8ValidateSlice(text)) return "";
         return self.gpa.dupe(u8, text);
     }
 
