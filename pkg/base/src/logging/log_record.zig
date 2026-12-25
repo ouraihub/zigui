@@ -1,6 +1,6 @@
 //! Typed log records, compile-time admission rules and JSON encoding.
 const std = @import("std");
-const failure = @import("failure.zig");
+const failure = @import("../errors/failure.zig");
 
 pub const Level = enum(u2) {
     debug,

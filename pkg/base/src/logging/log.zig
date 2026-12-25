@@ -9,7 +9,7 @@
 //! arbitrary struct does not compile, keeping user data out of logs by default.
 //! See wiki/active/zigui/engineering.md §8.
 const std = @import("std");
-const failure = @import("failure.zig");
+const failure = @import("../errors/failure.zig");
 const records = @import("log_record.zig");
 
 pub const Level = records.Level;
