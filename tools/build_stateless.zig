@@ -55,8 +55,7 @@ pub fn addStateless(
     delivery.dependOn(&b.addRunArtifact(handoff).step);
     verify.dependOn(&handoff.step);
     common.dependOn(delivery);
-    // Opt-in: normal package checks must not require a .NET SDK or a package feed.
-    const parity = b.step("test-stateless-parity", "Compare traces with .NET Stateless 5.21.0");
+    const parity = b.step("test-stateless-parity", "Check the 15 Stateless 5.21.0 reference traces");
     const consumer = b.addExecutable(.{
         .name = "stateless-parity",
         .root_module = b.createModule(.{
@@ -67,18 +66,10 @@ pub fn addStateless(
         }),
     });
     verify.dependOn(&consumer.step);
-    const reference = b.addSystemCommand(&.{ "dotnet", "build" });
-    reference.addFileArg(b.path("tests/stateless/parity/Reference.csproj"));
-    reference.addFileInput(b.path("tests/stateless/parity/Program.cs"));
-    reference.addArg("--artifacts-path");
-    _ = reference.addOutputDirectoryArg("artifacts");
-    reference.addArg("--output");
-    const output = reference.addOutputDirectoryArg("reference");
-    const compare = b.addSystemCommand(&.{"dotnet"});
-    compare.addFileArg(output.path(b, "Reference.dll"));
-    compare.addArtifactArg(consumer);
-    compare.has_side_effects = true;
+    const compare = b.addRunArtifact(consumer);
+    compare.expectStdOutEqual(@embedFile("../tests/stateless/parity/expected.txt"));
     parity.dependOn(&compare.step);
+    suite.dependOn(parity);
     inline for (.{
         .{ "stateless_duplicate", "DuplicateRule" },
         .{ "stateless_unreachable", "UnreachableState" },

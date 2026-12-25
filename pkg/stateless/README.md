@@ -218,7 +218,7 @@ sequenceDiagram
 | `zig build check-stateless` | 编译检查消费端 |
 | `zig build test-stateless` | 运行组件测试、移植场景和编译失败反例 |
 | `zig build test-stateless-upstream` | 只跑上游移植场景及对应的参数反例，无需 .NET |
-| `zig build test-stateless-parity` | 与真实 .NET Stateless 比较指定轨迹；需要 .NET 8 SDK，首次还原需要 NuGet |
+| `zig build test-stateless-parity` | 用 Zig 比对 [15 条固定参考轨迹](../../tests/stateless/parity/expected.txt)，无需额外 SDK |
 | `zig build test-host-tasks` | 验证后台结果回到宿主线程后再驱动状态机 |
 
 [选项与错误集合](src/model/types.zig) · [详细设计](../../docs/topics/stateless/03-详细设计.md) · [与 .NET Stateless 的差异](../../docs/topics/stateless/04-上游测试与差异.md)
