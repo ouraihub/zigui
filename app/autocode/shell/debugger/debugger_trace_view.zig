@@ -3,7 +3,7 @@ const std = @import("std");
 const ui = @import("zigui_ui");
 const Locale = @import("autocode_i18n").Locale;
 const trace = @import("autocode_debugger_trace");
-const tr = @import("../settings/settings_content.zig").localized;
+const tr = @import("autocode_i18n").localized;
 
 pub const State = struct {
     open: bool = false,

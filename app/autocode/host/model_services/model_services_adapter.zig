@@ -1,4 +1,5 @@
 //! Maps desktop interaction to headless model-service commands between frames.
+const avatar_import = @import("../../platform/windows/images/provider_import.zig");
 const std = @import("std");
 const base = @import("zigui_base");
 const ui = @import("zigui_ui");
@@ -12,7 +13,7 @@ const ModelPage = component.Page;
 const Allocator = std.mem.Allocator;
 const Clipboard = ui.Clipboard;
 
-const links = @import("../../platform/windows/links.zig");
+const links = @import("../../platform/windows/system/links.zig");
 
 const protocols = std.enums.values(api.Protocol);
 const protocol_labels = labels: {
@@ -176,7 +177,7 @@ pub const Host = struct {
         const title = if (locale == .zh_cn) "选择服务商头像（PNG、JPEG、GIF、ICO）" else "Choose provider avatar (PNG, JPEG, GIF, ICO)";
         const path = try window.pickPath(a, title, .file) orelse return null;
         defer a.free(path);
-        return try @import("../../platform/windows/provider_avatar_import.zig").load(a, self.service.io, path);
+        return try avatar_import.load(a, self.service.io, path);
     }
     pub fn afterFrame(self: *Host, page: *Page, waker: base.Waker, clipboard: ?Clipboard) void {
         const view = if (page.services) |*view| view else return;

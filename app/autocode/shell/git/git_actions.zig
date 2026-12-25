@@ -5,7 +5,7 @@ const Locale = @import("autocode_i18n").Locale;
 const E = @import("autocode_settings_contract").editor;
 const project = @import("autocode_project_contract");
 const Result = project.GitPanelResult;
-const tr = @import("../settings/settings_content.zig").localized;
+const tr = @import("autocode_i18n").localized;
 
 pub const Request = union(enum) {
     init: []const u8,

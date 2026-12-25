@@ -73,16 +73,27 @@ fn allowed(path: []const u8) bool {
             return !family(child, "worker") and !family(child, "git");
         if (std.mem.eql(u8, group, "settings"))
             return std.mem.eql(u8, child, "root.zig") or std.mem.eql(u8, child, "settings_tests.zig");
+        if (std.mem.eql(u8, group, "lsp")) return std.mem.eql(u8, child, "tests.zig");
+        if (std.mem.eql(u8, group, "provider"))
+            return std.mem.eql(u8, child, "root.zig") or std.mem.eql(u8, child, "test_helpers.zig");
+        if (std.mem.eql(u8, group, "agents"))
+            return std.mem.eql(u8, child, "events.zig") or std.mem.eql(u8, child, "peer_test.zig");
         if (std.mem.eql(u8, group, "shell")) return std.mem.eql(u8, child, "root.zig") or
             std.mem.eql(u8, child, "root_test.zig");
         return !std.mem.eql(u8, group, "host");
     };
     if (std.mem.eql(u8, child, "misc") or std.mem.eql(u8, child, "common")) return false;
     if (parts.next() != null) return true;
-    if (std.mem.eql(u8, group, "platform") and std.mem.eql(u8, child, "windows"))
-        return !family(file, "terminal") and !family(file, "debugger");
-    if (std.mem.eql(u8, group, "shell") and std.mem.eql(u8, child, "editor"))
-        return !family(file, "markdown");
+    if (std.mem.eql(u8, group, "platform") and std.mem.eql(u8, child, "windows")) return false;
+    if (std.mem.eql(u8, group, "shell")) {
+        if (std.mem.eql(u8, child, "editor")) return !family(file, "markdown");
+        if (std.mem.eql(u8, child, "settings"))
+            return std.mem.eql(u8, file, "settings_page.zig") or
+                std.mem.eql(u8, file, "settings_page_test.zig");
+        if (std.mem.eql(u8, child, "chat"))
+            return std.mem.eql(u8, file, "conversation.zig") or
+                std.mem.eql(u8, file, "conversation_test.zig");
+    }
     return true;
 }
 

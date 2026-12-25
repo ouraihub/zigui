@@ -1,4 +1,5 @@
 //! Native Windows entry for the Autocode workspace.
+const git_askpass = @import("platform/windows/git/askpass.zig");
 const std = @import("std");
 const ui = @import("zigui_ui");
 const base = @import("zigui_base");
@@ -16,26 +17,26 @@ const theme_pack = @import("startup/startup_theme_pack.zig");
 const runtime_dirs = @import("startup/runtime_dirs.zig");
 const locations = @import("host/workspace/workspace_locations.zig");
 const location_paths = @import("host/workspace/workspace_location_paths.zig");
-const routing = @import("platform/windows/window_routing.zig");
+const routing = @import("platform/windows/window/routing.zig");
 const editor_session = @import("host/editor/workspace_editor_session.zig");
 const conversation_history = @import("host/agents/conversation_history.zig");
-const panic_log = @import("platform/windows/panic_log.zig");
-const trace_console = @import("platform/windows/trace_console.zig");
+const panic_log = @import("platform/windows/logging/panic_log.zig");
+const trace_console = @import("platform/windows/logging/trace_console.zig");
 const StartupTiming = @import("startup/startup_timing.zig").Timing;
 
 pub const panic = panic_log.Panic;
 
 const ProviderHost = @import("host/model_services/model_services_adapter.zig").Host;
 const ModelServices = @import("autocode_model_services").Service;
-const partner_settings = @import("agents/partner_settings.zig");
-const EngineManager = @import("agents/engine_manager.zig").Manager;
+const partner_settings = @import("agents/engines/partner_settings.zig");
+const EngineManager = @import("agents/engines/manager.zig").Manager;
 test {
     _ = @import("startup/startup_cli.zig");
     _ = @import("host/workspace/workspace_locations.zig");
     _ = @import("host/workspace/workspace_locations_test.zig");
     _ = @import("host/workspace/recent_projects.zig");
     _ = @import("host/model_services/model_services_adapter_test.zig");
-    _ = @import("platform/windows/provider_avatar_import.zig");
+    _ = @import("platform/windows/images/provider_import.zig");
     _ = @import("host/workspace/workspace_view_test.zig");
     _ = @import("host/terminal/terminal_host.zig");
     _ = @import("host/editor/workspace_editor.zig");
@@ -58,8 +59,8 @@ pub fn main(init: std.process.Init) !void {
     var timing = StartupTiming.start(io, init.environ_map.get("AUTOCODE_STARTUP_TIMING"));
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     // git runs this executable as GIT_ASKPASS / SSH_ASKPASS; answer and exit before any startup work.
-    if (init.environ_map.get(@import("platform/windows/git_askpass.zig").env_name)) |pipe| {
-        if (args.len >= 2) std.process.exit(@import("platform/windows/git_askpass.zig").helper(pipe, args[1..]));
+    if (init.environ_map.get(git_askpass.env_name)) |pipe| {
+        if (args.len >= 2) std.process.exit(git_askpass.helper(pipe, args[1..]));
     }
     const options = try Options.parse(args);
     const smoke = options.smoke or options.capture != null;
@@ -340,5 +341,5 @@ fn loadReplay(chat: *shell.Conversation, gpa: std.mem.Allocator, io: std.Io, pat
 test {
     _ = @import("host/debugger/host.zig");
     _ = @import("host/tasks/embedded_tasks_host.zig");
-    _ = @import("platform/windows/embedded_build.zig");
+    _ = @import("platform/windows/build/embedded.zig");
 }

@@ -2,7 +2,7 @@
 const std = @import("std");
 const ui = @import("zigui_ui");
 const Locale = @import("autocode_i18n").Locale;
-const tr = @import("../settings/settings_content.zig").localized;
+const tr = @import("autocode_i18n").localized;
 
 /// Pending operation for the host to consume after the frame.
 pub const EditAction = enum { save, discard };

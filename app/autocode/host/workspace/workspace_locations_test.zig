@@ -12,7 +12,7 @@ const finalPath = @import("workspace_location_paths.zig").finalPath;
 const resolve = @import("workspace_location_paths.zig").resolve;
 const validPath = @import("workspace_location_paths.zig").validPath;
 const absolutePath = @import("workspace_location_paths.zig").absolutePath;
-const routing = @import("../../platform/windows/window_routing.zig");
+const routing = @import("../../platform/windows/window/routing.zig");
 const startupTarget = @import("workspace_location_paths.zig").startupTarget;
 
 test {

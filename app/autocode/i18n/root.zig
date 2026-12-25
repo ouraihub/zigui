@@ -18,6 +18,14 @@ pub const Locale = enum {
     }
 };
 
+/// Select an inline English/Chinese label without depending on a view or its navigation model.
+pub fn localized(locale: Locale, en: []const u8, zh: []const u8) []const u8 {
+    return switch (locale) {
+        .en => en,
+        .zh_cn => zh,
+    };
+}
+
 pub const Message = enum {
     overview,
     workspace,

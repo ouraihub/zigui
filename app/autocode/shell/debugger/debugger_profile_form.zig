@@ -2,7 +2,7 @@
 const std = @import("std");
 const ui = @import("zigui_ui");
 const Locale = @import("autocode_i18n").Locale;
-const tr = @import("../settings/settings_content.zig").localized;
+const tr = @import("autocode_i18n").localized;
 const View = @import("debugger_view.zig").State;
 pub const Form = struct {
     pub const Field = enum { label, target, url, runtime, node_adapter, source, line };

@@ -1,12 +1,12 @@
 //! Resolves and pins executable, target and arguments for a local DAP session.
 const std = @import("std");
 const base = @import("zigui_base");
-const launch = @import("../../../lsp/launch.zig");
-const uri = @import("../../../lsp/uri.zig");
+const launch = @import("../../../lsp/server/launch.zig");
+const uri = @import("../../../lsp/protocol/uri.zig");
 const files = @import("autocode_project").editor_file;
 const wire = @import("../../../features/debugger/protocol.zig");
 const Trace = @import("../../../features/debugger/log.zig").Trace;
-const paths = @import("../embedded_build_files.zig");
+const paths = @import("../build/files.zig");
 const tcp = @import("tcp.zig");
 const processes = @import("processes.zig");
 const Io = std.Io;

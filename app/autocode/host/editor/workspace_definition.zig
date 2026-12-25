@@ -3,13 +3,13 @@ const std = @import("std");
 const project = @import("autocode_project");
 const Workspace = @import("autocode_shell").Workspace;
 const Workbench = @import("../../workbench.zig").Workbench;
-const transport = @import("../../lsp/controller.zig");
+const transport = @import("../../lsp/client/controller.zig");
 const Controller = transport.Controller;
 const points = @import("definition_position.zig");
 const privacy = @import("../workspace/workspace_private.zig");
 const trust = @import("../workspace/workspace_trust.zig");
 const samePath = @import("workspace_recovery.zig").samePath;
-const protocol = @import("../../lsp/protocol.zig");
+const protocol = @import("../../lsp/protocol/protocol.zig");
 
 pub const Fallback = enum { none, find_all_references };
 pub const Pending = struct {

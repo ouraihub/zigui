@@ -4,7 +4,7 @@ const ui = @import("zigui_ui");
 const Shell = @import("../root.zig").Shell;
 const center = @import("../layout/center.zig");
 const docs = @import("document_tabs.zig");
-const tr = @import("../settings/settings_content.zig").localized;
+const tr = @import("autocode_i18n").localized;
 
 /// Whether an inline definition or reference result owns the document pane.
 pub fn resultsActive(app: *const Shell) bool {
