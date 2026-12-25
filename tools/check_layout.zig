@@ -25,8 +25,8 @@ pub fn main(init: std.process.Init) !void {
                 continue;
             }
             if (entry.kind != .file or !std.mem.endsWith(u8, entry.basename, ".zig")) continue;
-            if (std.mem.eql(u8, root, "pkg") and !allowedUi(entry.path)) {
-                std.debug.print("pkg/{s}: move UI implementation into its feature directory\n", .{
+            if (std.mem.eql(u8, root, "pkg") and !allowedPkg(entry.path)) {
+                std.debug.print("pkg/{s}: move implementation into its feature directory\n", .{
                     entry.path,
                 });
                 failed = true;
@@ -42,7 +42,20 @@ pub fn main(init: std.process.Init) !void {
     if (failed) return error.SourceLayoutViolation;
 }
 
-// Keep the public entry point and OS selection separate from implementation files.
+// Keep package entry points at the root; implementation files belong to a role directory.
+fn allowedPkg(path: []const u8) bool {
+    var parts = std.mem.tokenizeAny(u8, path, "/\\");
+    const package = parts.next() orelse return true;
+    if (std.mem.eql(u8, package, "dataflow")) {
+        const src = parts.next() orelse return true;
+        if (!std.mem.eql(u8, src, "src")) return true;
+        const file = parts.next() orelse return true;
+        if (std.mem.eql(u8, file, "root.zig")) return parts.next() == null;
+        return parts.next() != null;
+    }
+    return allowedUi(path);
+}
+
 fn allowedUi(path: []const u8) bool {
     var parts = std.mem.tokenizeAny(u8, path, "/\\");
     if (!std.mem.eql(u8, parts.next().?, "ui")) return true;

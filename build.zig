@@ -12,6 +12,11 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
+    const dataflow = b.addModule("zigui_dataflow", .{
+        .root_source_file = b.path("pkg/dataflow/src/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
     const svg = b.addModule("zigui_svg", .{
         .root_source_file = b.path("pkg/svg/src/root.zig"),
         .target = target,
@@ -117,12 +122,13 @@ pub fn build(b: *std.Build) void {
     }));
     layout.setCwd(b.path("."));
     layout.has_side_effects = true; // New files are not necessarily in the build graph yet.
-    b.step("check-layout", "Check Zig file lengths and UI and Autocode source placement").dependOn(&layout.step);
+    b.step("check-layout", "Check Zig file lengths and source placement").dependOn(&layout.step);
     check.dependOn(&layout.step);
     if (suites.release) |gate| gate.dependOn(check);
     test_step.dependOn(&layout.step);
     test_step.dependOn(test_model_view);
     const test_base = b.step("test-base", "Run the base package's tests");
+    @import("tools/build_dataflow.zig").addDataflow(b, target, optimize, dataflow, check, test_step);
     const test_ui = b.step("test-ui", "Run the ui package's tests");
 
     const base_tests = b.addTest(.{ .root_module = base });
