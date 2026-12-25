@@ -131,7 +131,16 @@ pub fn build(b: *std.Build) void {
     test_base.dependOn(&base_unit.step);
 
     // B01: a log field that may carry user data must not compile.
-    const compile_fail = b.step("test-compile-fail", "Check that unsafe log fields do not compile");
+    const compile_fail = b.step("test-compile-fail", "Check invalid consumer programs");
+    @import("tools/build_stateless.zig").addStateless(
+        b,
+        target,
+        optimize,
+        base,
+        test_step,
+        check,
+        compile_fail,
+    );
     const cf = b.addSystemCommand(&.{
         b.graph.zig_exe,
         "test",
