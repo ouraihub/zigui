@@ -147,7 +147,7 @@ pub const Session = struct {
         const channel = &self.exchange;
         if (self.joined) |result| return result;
         channel.mutex.lockUncancelable(channel.io);
-        channel.stopping = true;
+        _ = channel.transitionLocked(.stop);
         tracing.finishStartup(&self.startup, self.startup_phase, .{ .failure = .canceled });
         channel.queue.finish(.{ .failure = .canceled });
         channel.changed.broadcast(channel.io);
@@ -162,6 +162,9 @@ pub const Session = struct {
         }
         channel.mutex.unlock(channel.io);
         self.thread.join();
+        channel.mutex.lockUncancelable(channel.io);
+        _ = channel.transitionLocked(.close);
+        channel.mutex.unlock(channel.io);
         self.joined = self.shutdown_result;
         return self.shutdown_result;
     }
@@ -188,12 +191,10 @@ pub const Session = struct {
 
     fn failLocked(self: *Session, err: anyerror) bool {
         const channel = &self.exchange;
-        if (channel.stopping or channel.update.status == .failed) return false;
+        if (!channel.transitionLocked(.{ .fault = err })) return false;
         const outcome = tracing.failure(err, .unavailable);
         tracing.finishStartup(&self.startup, self.startup_phase, outcome);
         channel.queue.finish(outcome);
-        channel.update.deinit();
-        channel.update = .{ .status = .failed, .failure = err };
         if (self.job) |child| child.terminate();
         channel.changed.broadcast(channel.io);
         return true;
@@ -231,7 +232,7 @@ pub const Session = struct {
         defer if (cwd_pin) |dir| dir.close(channel.io);
         channel.mutex.lockUncancelable(channel.io);
         defer channel.mutex.unlock(channel.io);
-        if (channel.stopping) return error.SessionStopped;
+        if (channel.stopping()) return error.SessionStopped;
         child.* = try proc.Child.spawn(self.gpa, .{
             .argv = options.argv,
             .env = options.env,
@@ -307,14 +308,14 @@ pub const Session = struct {
         const deadline = timeout(channel.io, initialize_ms);
         channel.mutex.lockUncancelable(channel.io);
         var report = false;
-        while (!channel.stopping and channel.update.status == .starting) {
+        while (!channel.stopping() and channel.update.status == .starting) {
             channel.changed.waitTimeout(channel.io, &channel.mutex, deadline) catch {
                 report = channel.update.status == .starting and
                     self.failLocked(error.InitializeTimeout);
                 break;
             };
         }
-        const watch_exit = !channel.stopping and channel.update.status == .ready;
+        const watch_exit = !channel.stopping() and channel.update.status == .ready;
         channel.mutex.unlock(channel.io);
         if (report) self.waker.wake();
         if (watch_exit) {
@@ -328,10 +329,10 @@ pub const Session = struct {
         try rpc.initialize(tx.pipe, tx.scratch, options.root_uri, options.initialization_options);
         while (true) {
             channel.mutex.lockUncancelable(channel.io);
-            while (!channel.stopping and channel.update.status != .failed and
+            while (!channel.stopping() and channel.update.status != .failed and
                 self.sync == null and channel.reply_count == 0)
                 channel.changed.waitUncancelable(channel.io, &channel.mutex);
-            const running = !channel.stopping and channel.update.status != .failed;
+            const running = !channel.stopping() and channel.update.status != .failed;
             const queued = if (running and self.sync == null) channel.popReply() else null;
             const sync = if (running) self.sync else null;
             channel.mutex.unlock(channel.io);
@@ -344,9 +345,8 @@ pub const Session = struct {
             if (sync == null) return null;
             try rpc.notify(tx.pipe, tx.scratch, "initialized", struct {}{});
             channel.mutex.lockUncancelable(channel.io);
-            const ready = !channel.stopping and channel.update.status != .failed;
+            const ready = channel.transitionLocked(.ready);
             if (ready) {
-                channel.update.status = .ready;
                 tracing.finishStartup(&self.startup, .initialize, .success);
                 channel.changed.broadcast(channel.io);
             }
@@ -360,7 +360,7 @@ pub const Session = struct {
     fn tryShutdown(self: *Session, tx: Writer) bool {
         const channel = &self.exchange;
         channel.mutex.lockUncancelable(channel.io);
-        const graceful = channel.stopping and channel.update.status == .ready;
+        const graceful = channel.stopping() and channel.update.status == .ready;
         self.shutdown_sent = graceful;
         channel.mutex.unlock(channel.io);
         if (!graceful) return false;
@@ -406,7 +406,7 @@ pub const Session = struct {
         const id = rpc.get(msg, "id");
         const result = rpc.get(msg, "result");
         const rpc_error = rpc.get(msg, "error");
-        if (channel.stopping) {
+        if (channel.stopping()) {
             if (self.shutdown_sent and rpc.integer(id) == rpc.shutdown_id and
                 rpc.get(msg, "method") == null and
                 result != null and result.? == .null and rpc_error == null)

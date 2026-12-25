@@ -38,6 +38,8 @@ pub const Options = struct {
     smoke: bool = false,
     config_dir: ?[]const u8 = null,
     workspace: ?[]const u8 = null,
+    agent_plan: ?[]const u8 = null,
+    agent_result: ?[]const u8 = null,
     location: ?[]const u8 = null,
     open_behavior: ?General.Open = null,
     locale: ?Locale = null,
@@ -53,7 +55,7 @@ pub const Options = struct {
 
     /// Launch modes that change the window itself must not be sent as path requests.
     pub fn canRoute(self: Options) bool {
-        return !self.smoke and self.capture == null and self.replay == null and
+        return self.agent_plan == null and !self.smoke and self.capture == null and self.replay == null and
             self.theme_pack == null and self.locale == null;
     }
 
@@ -180,6 +182,16 @@ pub const Options = struct {
             {
                 i += 1;
                 result.workspace = args[i];
+            } else if (std.mem.eql(u8, args[i], "--agent-plan") and result.agent_plan == null and
+                i + 1 < args.len and pathOperand(args[i + 1]))
+            {
+                i += 1;
+                result.agent_plan = args[i];
+            } else if (std.mem.eql(u8, args[i], "--agent-result") and result.agent_result == null and
+                i + 1 < args.len and pathOperand(args[i + 1]))
+            {
+                i += 1;
+                result.agent_result = args[i];
             } else if (std.mem.eql(u8, args[i], "--replay-codex") and result.replay == null and
                 i + 1 < args.len and pathOperand(args[i + 1]))
             {
@@ -194,6 +206,11 @@ pub const Options = struct {
                 // std.process already decoded Windows quoting, including spaces/backslashes.
                 result.location = args[i];
             } else return error.InvalidArgument;
+        }
+        if (result.agent_plan != null or result.agent_result != null) {
+            if (result.agent_plan == null or result.agent_result == null or result.workspace == null or result.config_dir == null or
+                result.open_behavior != null or result.capture != null or result.replay != null or result.smoke or
+                result.theme_pack != null or result.smoke_theme != null or result.locale != null) return error.InvalidArgument;
         }
         if (result.smoke_theme != null and (!result.smoke or result.config_dir == null or
             result.theme_pack != null or result.capture != null)) return error.InvalidArgument;
@@ -297,6 +314,22 @@ test "positional paths retain decoded spaces and do not swallow flags" {
     try t.expect(!(try Options.parse(&.{ "autocode", "--hidden-smoke" })).canRoute());
     try t.expectError(error.InvalidArgument, Options.parse(&.{ "autocode", "--config-dir", "--reuse-window", "project" }));
     try t.expectError(error.InvalidArgument, Options.parse(&.{ "autocode", "--capture-settings", "--new-window" }));
+}
+
+test "agent plan requires explicit input, output, workspace and config and cannot route to a window" {
+    const t = std.testing;
+    const root = if (@import("builtin").os.tag == .windows) "C:\\repo" else "/repo";
+    const args = [_][:0]const u8{ "autocode", "--agent-plan", "tasks.json", "--agent-result", "out.json", "--workspace", root, "--config-dir", "cfg" };
+    try t.expect(!(try Options.parse(&args)).canRoute());
+    for ([_]usize{ 1, 3, 5, 7 }) |skip| {
+        var partial: [args.len - 2][:0]const u8 = undefined;
+        @memcpy(partial[0..skip], args[0..skip]);
+        @memcpy(partial[skip..], args[skip + 2 ..]);
+        try t.expectError(error.InvalidArgument, Options.parse(&partial));
+    }
+    try t.expectError(error.InvalidArgument, Options.parse(&(args ++ .{"--hidden-smoke"})));
+    try t.expectError(error.InvalidArgument, Options.parse(&(args ++ .{"--reuse-window"})));
+    try t.expectError(error.InvalidArgument, Options.parse(&(args ++ .{ "--agent-plan", "other.json" })));
 }
 
 fn pathOperand(arg: []const u8) bool {

@@ -32,6 +32,7 @@ const partner_settings = @import("agents/engines/partner_settings.zig");
 const EngineManager = @import("agents/engines/manager.zig").Manager;
 test {
     _ = @import("startup/startup_cli.zig");
+    _ = @import("host/agents/plan_host.zig");
     _ = @import("host/workspace/workspace_locations.zig");
     _ = @import("host/workspace/workspace_locations_test.zig");
     _ = @import("host/workspace/recent_projects.zig");
@@ -76,6 +77,9 @@ pub fn main(init: std.process.Init) !void {
     StartupTiming.mark(&timing, .runtime_dirs);
     var config = try settings.Config.load(init.gpa, io, config_dir);
     defer config.deinit();
+    if (options.agent_plan) |path| {
+        return @import("host/agents/plan_host.zig").run(init.gpa, io, init.environ_map, config_dir, &config.editor, options.workspace.?, path, options.agent_result.?);
+    }
     StartupTiming.mark(&timing, .config);
     var log_memory = settings_log_viewer.LogMemorySink.init(init.gpa, io);
     defer log_memory.deinit();

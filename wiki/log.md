@@ -181,3 +181,7 @@ G3 本地组合：记录 [Mermaid 引擎选择](active/decisions/autocode.diagra
 ## [2026-12-25] add | decisions.dataflow
 
 [有界数据流](active/decisions/dataflow.md) `9526abf` 新增有界处理块、消息协商和设备示例；[状态机](active/decisions/stateless.md) `7f589ca` 改为 Zig 基线核对。验证入口：`zig build test-dataflow test-stateless test-dataflow-parity test-stateless-parity check-dataflow check-stateless check-layout dataflow-device --summary all -j4`。
+
+## [2026-12-25] update | zigui.architecture
+
+[工作台接入状态机与数据流](../docs/topics/14-Autocode状态机与数据流接入.md)：会话、调试与语言服务分别管理生命周期，事件由宿主线程取走，多 Agent 计划只通过显式启动参数运行。验证入口：`zig build test-autocode-transcript test-agent-backends test-autocode-agent-plan test-autocode-debugger test-autocode-lsp test-autocode-search`。

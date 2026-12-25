@@ -7,6 +7,42 @@ const Turn = @import("execution/turn.zig").Turn;
 const io = testing.io;
 const gpa = testing.allocator;
 
+test {
+    _ = @import("workflow/runner_test.zig");
+}
+
+test "stopping a full agent event queue releases the blocked native producer" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(root);
+    const exe = try std.Io.Dir.cwd().realPathFileAlloc(io, @import("agent_test_options").peer, gpa);
+    defer gpa.free(exe);
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
+    try env.put("PI_EXECUTABLE", exe);
+    var wake: Wake = .{};
+    const worker = try Turn.start(gpa, io, .{ .ptr = &wake, .wakeFn = Wake.wake }, &env, .pi, root, "burst plan task");
+    defer worker.deinit();
+    const deadline: std.Io.Timeout = .{ .deadline = .fromNow(io, .{ .clock = .awake, .raw = .fromSeconds(5) }) };
+    while (worker.pipe.buffer.output.count() < Turn.capacity) {
+        try wake.event.waitTimeout(io, deadline);
+        wake.event.reset();
+    }
+    worker.stop();
+    while (true) {
+        var queue: [Turn.capacity]events.Event = undefined;
+        const batch = worker.take(&queue);
+        for (queue[0..batch.len]) |event| Turn.release(gpa, event);
+        if (batch.result) |r| {
+            try testing.expectEqual(events.Outcome.canceled, r.outcome);
+            break;
+        }
+        try wake.event.waitTimeout(io, deadline);
+        wake.event.reset();
+    }
+}
+
 const Wake = struct {
     event: std.Io.Event = .unset,
     fn wake(ptr: *anyopaque) void {

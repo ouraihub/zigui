@@ -1,6 +1,7 @@
 //! Per-conversation event reducer. Providers translate wire messages before calling `apply`.
 const std = @import("std");
 const markdown = @import("zigui_markdown");
+const fsm = @import("zigui_stateless");
 const Allocator = std.mem.Allocator;
 
 const events = @import("autocode_agent_events");
@@ -91,6 +92,36 @@ pub const Session = struct {
     const transcript_limit = 4 * 1024 * 1024;
     const entry_limit = 4096;
 
+    const MachineState = std.meta.Tag(Phase);
+    const MachineEvent = union(enum) { start, retry, permission_requested: usize, decide, done: Outcome };
+    const Machine = fsm.StateMachine(MachineState, MachineEvent, Session, .{ .queue_capacity = 0, .max_callbacks = 0 });
+
+    fn configureMachine(d: *Machine.Definition) Machine.ConfigError!void {
+        try d.permit(.idle, .start, .running);
+        try d.permit(.finished, .start, .running);
+        try d.permit(.finished, .retry, .running);
+        try d.permit(.running, .permission_requested, .waiting);
+        try d.permit(.waiting, .decide, .running);
+        try d.permit(.running, .done, .finished);
+        try d.permit(.waiting, .done, .finished);
+    }
+
+    const machine_definition = Machine.define(.idle, configureMachine);
+
+    // A Session can move when a tab list grows. Borrow its current tag only
+    // for one dispatch and commit the payload together with the destination.
+    fn transition(self: *Session, event: MachineEvent) Error!void {
+        var state = std.meta.activeTag(self.phase);
+        var machine = Machine.initExternal(&machine_definition, self, &state) catch unreachable;
+        _ = machine.fire(event) catch return error.InvalidEvent;
+        self.phase = switch (state) {
+            .idle => unreachable,
+            .running => .running,
+            .waiting => .{ .waiting = event.permission_requested },
+            .finished => .{ .finished = event.done },
+        };
+    }
+
     /// Creates an empty session. Mutate only on its owning thread.
     pub fn init(gpa: Allocator) Session {
         return .{ .gpa = gpa };
@@ -152,18 +183,21 @@ pub const Session = struct {
     pub fn begin(self: *Session, prompt: []const u8) Error!u64 {
         try self.addLocal(prompt);
         self.prompt_index = self.entries.items.len - 1;
+        self.transition(.start) catch unreachable;
         return self.startTurn();
     }
 
     /// Begins importing a recorded turn which has no user prompt.
     pub fn beginReplay(self: *Session) Error!u64 {
-        if (self.phase == .running or self.phase == .waiting) return error.Busy;
+        self.transition(.start) catch return error.Busy;
+        self.prompt_index = null;
         return self.startTurn();
     }
 
     /// Opens a new generation without duplicating the previous prompt.
     pub fn retry(self: *Session) Error!u64 {
-        if (self.phase != .finished or self.prompt_index == null) return error.InvalidEvent;
+        if (self.prompt_index == null) return error.InvalidEvent;
+        try self.transition(.retry);
         return self.startTurn();
     }
 
@@ -173,7 +207,6 @@ pub const Session = struct {
         self.streaming = false;
         self.reply = null;
         self.progress = .preparing;
-        self.phase = .running;
         return self.generation;
     }
 
@@ -228,7 +261,8 @@ pub const Session = struct {
                         return error.InvalidEvent;
                 }
                 const summary = try self.copyText(request.summary);
-                self.phase = .{ .waiting = self.entries.items.len };
+                errdefer self.gpa.free(summary);
+                try self.transition(.{ .permission_requested = self.entries.items.len });
                 self.entries.appendAssumeCapacity(.{ .permission = .{
                     .id = request.id,
                     .summary = summary,
@@ -245,9 +279,9 @@ pub const Session = struct {
         if (self.phase != .waiting) return error.InvalidEvent;
         const permission = &self.entries.items[self.phase.waiting].permission;
         if (permission.id != id) return error.InvalidEvent;
+        try self.transition(.decide);
         permission.status = if (decision == .allow_once) .allowed else .denied;
         self.reply = .{ .turn = turn, .id = id, .decision = decision };
-        self.phase = .running;
     }
 
     /// Takes the decision for the host to deliver once. No tool is executed here.
@@ -258,14 +292,13 @@ pub const Session = struct {
     }
 
     fn finish(self: *Session, outcome: Outcome) void {
-        if (self.phase == .waiting) {
-            self.entries.items[self.phase.waiting].permission.status = .expired;
-        }
+        const waiting_index = if (self.phase == .waiting) self.phase.waiting else null;
+        self.transition(.{ .done = outcome }) catch unreachable;
+        if (waiting_index) |index| self.entries.items[index].permission.status = .expired;
         for (self.entries.items[self.start_index..]) |*entry| {
             if (entry.* == .tool and entry.tool.status == .running) entry.tool.status = .interrupted;
         }
         self.reply = null;
-        self.phase = .{ .finished = outcome };
     }
 
     fn toolIndex(self: *const Session, id: u64) ?usize {
@@ -333,4 +366,62 @@ pub const Session = struct {
 
 test {
     _ = codex_replay;
+}
+
+test "Session FSM rejects stale turns and preserves terminal payload" {
+    var session = Session.init(std.testing.allocator);
+    defer session.deinit();
+    const turn = try session.begin("hello");
+    try std.testing.expectError(error.StaleTurn, session.apply(turn + 1, .{ .done = .completed }));
+    try session.apply(turn, .{ .done = .failed });
+    try std.testing.expectEqual(Outcome.failed, session.phase.finished);
+    try std.testing.expectError(error.InvalidEvent, session.apply(turn, .{ .progress = .responding }));
+    const retry_turn = try session.retry();
+    try std.testing.expectEqual(turn + 1, retry_turn);
+    try std.testing.expectEqualStrings("hello", session.lastPrompt());
+    try session.apply(retry_turn, .{ .done = .completed });
+    try std.testing.expectEqual(Outcome.completed, session.phase.finished);
+}
+
+test "Session FSM handles one approval and expires terminal approval" {
+    var session = Session.init(std.testing.allocator);
+    defer session.deinit();
+    const turn = try session.begin("run");
+    try session.apply(turn, .{ .permission_requested = .{ .id = 9, .summary = "write" } });
+    try std.testing.expectError(error.InvalidEvent, session.apply(turn, .{ .permission_requested = .{ .id = 10, .summary = "again" } }));
+    try session.apply(turn, .{ .progress = .awaiting_reply });
+    try std.testing.expectError(error.InvalidEvent, session.decide(turn, 8, .allow_once));
+    try std.testing.expectError(error.StaleTurn, session.decide(turn + 1, 9, .deny));
+    try std.testing.expectError(error.InvalidEvent, session.apply(turn, .{ .text_delta = "late" }));
+    try session.decide(turn, 9, .allow_once);
+    try std.testing.expectEqual(.allow_once, session.takeReply().?.decision);
+    try std.testing.expect(session.takeReply() == null);
+    try session.apply(turn, .{ .permission_requested = .{ .id = 10, .summary = "again" } });
+    const card = session.phase.waiting;
+    try session.apply(turn, .{ .done = .canceled });
+    try std.testing.expectEqual(.expired, session.transcript()[card].permission.status);
+    try std.testing.expectError(error.InvalidEvent, session.decide(turn, 10, .allow_once));
+    try std.testing.expectEqual(Outcome.canceled, session.phase.finished);
+}
+
+test "Session allocation failure leaves phase idle" {
+    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
+    var session = Session.init(failing.allocator());
+    defer session.deinit();
+    try std.testing.expectError(error.OutOfMemory, session.begin("allocation"));
+    try std.testing.expect(session.phase == .idle);
+    try std.testing.expectEqual(@as(usize, 0), session.transcript().len);
+}
+
+test "Session approval allocation failure cannot manufacture a waiting card" {
+    const t = std.testing;
+    var failing = t.FailingAllocator.init(t.allocator, .{});
+    var session = Session.init(failing.allocator());
+    defer session.deinit();
+    const turn = try session.begin("read");
+    failing.fail_index = failing.alloc_index;
+    try t.expectError(error.OutOfMemory, session.apply(turn, .{ .permission_requested = .{ .id = 2, .summary = "approve" } }));
+    try t.expect(session.phase == .running);
+    try t.expectEqual(1, session.transcript().len);
+    try t.expectError(error.InvalidEvent, session.decide(turn, 2, .allow_once));
 }

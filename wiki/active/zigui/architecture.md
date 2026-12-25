@@ -8,6 +8,8 @@ code_refs:
   - build.zig
   - tools/build_support.zig
   - tools/build_autocode.zig
+  - tools/build_agent_tests.zig
+  - app/autocode/startup/startup_cli.zig
   - app/autocode/main.zig
   - app/autocode/shell/root.zig
   - app/autocode/shell/root_test.zig
@@ -160,6 +162,8 @@ verified_by:
 
 ## 8. Autocode 应用结构
 
+[状态机与数据流接入设计](../../../docs/topics/14-Autocode状态机与数据流接入.md)约束事件所有权、状态迁移、背压和退出顺序。`--agent-plan` 在窗口装配之前运行；它独立检查每次进程启动的信任和模型来源，不复用 GUI 的授权卡、不从项目自动加载计划。
+
 [main.zig](../../../app/autocode/main.zig) 解析启动参数、打开配置和日志目录，按设置尝试把目标转发到现有窗口。新实例装配 DirectWrite、会话、模型服务、扩展和 Shell，注册工作台帧钩子。普通启动处理目标或恢复会话，再进入窗口消息循环；隐藏冒烟与截图使用单独的无界面流程。
 
 普通启动不打开空白对话标签，也不把占位会话列入历史。没有要恢复的文档时显示欢迎页；选择历史会话、使用空态的智能体快捷入口或从「＋」新建后才打开对话。历史为空且未搜索时，侧栏只提供已启用的 Pi、OMP、DSH 快捷入口。搜索无结果时仍显示搜索提示；「＋」菜单保留本地对话。显式回放仍显示录制内容或导入失败提示。
@@ -172,7 +176,7 @@ verified_by:
 |---|---|
 | 打开项目、预览、编辑 | `project/worker/` 调度扫描、预览和监听；`host/editor/` 持有草稿，`host/editor/save/` 按版本交付格式化结果和写入文件；`shell/editor/` 展示内容 |
 | 版本控制 | `project/git/` 管理仓库、工作树和状态，`history/` 读取历史，`write/` 执行索引及提交事务；`host/git/` 协调意图 |
-| 引擎与会话 | [轮次宿主](../../../app/autocode/host/agents/turn_controller.zig)连接界面和后台。`agents/engines/` 发现与管理引擎，`execution/` 持有进程、队列和启动配置，`adapters/` 解析各引擎协议，`transcript/` 将事件归入会话 |
+| 引擎与会话 | [轮次宿主](../../../app/autocode/host/agents/turn_controller.zig)连接界面和后台。`agents/engines/` 管理引擎，`execution/` 持有进程，`adapters/` 解析协议，`pipeline/` 管理有界事件，`transcript/` 按状态机归约。`workflow/` 只编排显式提交的任务计划 |
 | 聊天界面 | [Conversation](../../../app/autocode/shell/chat/conversation.zig) 持有会话与草稿。`sessions/` 切换会话，`composer/` 处理编辑和提交意图，`models/` 管理模型选择，`transcript/` 渲染消息与一次性权限卡。对话和编辑器共享 [Markdown](../contracts/autocode-markdown.md) |
 | 模型服务 | [provider](../../../app/autocode/provider/root.zig) 导出目录和发现接口。`inventory/` 定义数据与校验，`mutations/` 修改事务内的模型和线路，`storage/` 负责凭据与原子写入，`discovery/` 负责请求及响应解析 |
 | 设置界面 | [设置页](../../../app/autocode/shell/settings/settings_page.zig) 持有选中项和控件草稿；`navigation/` 建树和索引，`controls/` 复用行、字段表与数字编辑器，`pages/` 呈现各专题，`documents/` 提供独立键位和偏好文档。跨页面文案由 `autocode_i18n` 提供 |

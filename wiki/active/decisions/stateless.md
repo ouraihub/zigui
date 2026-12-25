@@ -36,6 +36,6 @@ verified_by:
 
 [上游用例移植与差异](../../../docs/topics/stateless/04-上游测试与差异.md)按 Stateless 5.21.0 测试标识逐项对应。`test-stateless-upstream` 不依赖 .NET。`test-host-tasks` 只在测试消费端组合 `zigui_base` 和 `zigui_stateless`，引擎本身仍只依赖标准库。
 
-`zigui_stateless` 仅导入标准库，按应用需要显式选择。状态机无需窗口、基础日志或工作台服务，不宜塞进 UI 或 base；仓库已有独立包和消费者测试机制，不需要新建工程。定义冻结后只读共享，实例由单个执行者持有；调度、日志和快照存储归宿主。本决策不替换 Autocode 的会话状态机。
+`zigui_stateless` 仅导入标准库，按应用需要显式选择。定义冻结后只读共享，实例由单个执行者持有；调度、日志和快照存储归宿主。[Autocode 接入设计](../../../docs/topics/14-Autocode状态机与数据流接入.md)区分会话、DAP 和语言服务的状态所有者，不把业务规则放进 UI 或 base。
 
 [需求评审](../../../docs/topics/stateless/01-需求评审与计划.md) · [概要](../../../docs/topics/stateless/02-概要设计.md) · [API 与验证](../../../docs/topics/stateless/03-详细设计.md)。默认以实例内定长 FIFO 串行处理嵌套事件，也可显式选择立即处理。异步任务由宿主 `std.Io` 调度，单次分派依次等待各回调；外部存储、启停和订阅归单个实例。若需要并发写入或多个活动叶状态，重新评审执行和所有权模型。

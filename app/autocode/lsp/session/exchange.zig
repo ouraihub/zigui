@@ -1,6 +1,7 @@
 //! Shared protocol state for producers, the single writer and the stdout reader.
 //! Session lifecycle transitions use the same mutex; never write or wake while locked.
 const std = @import("std");
+const fsm = @import("zigui_stateless");
 const rpc = @import("../protocol/protocol.zig");
 const model = @import("model.zig");
 const tracing = @import("tracing.zig");
@@ -11,6 +12,29 @@ const Request = @import("request.zig").Request;
 const Writer = @import("request.zig").Writer;
 const Queue = @import("queue.zig").Queue;
 const response = @import("response.zig");
+
+const LifecycleState = enum { starting, ready, failed, stopping, closed };
+const LifecycleEvent = union(enum) { ready, fault: anyerror, stop, close };
+const LifecycleContext = struct {};
+const Lifecycle = fsm.StateMachine(
+    LifecycleState,
+    LifecycleEvent,
+    LifecycleContext,
+    .{ .firing_mode = .immediate },
+);
+
+fn configureLifecycle(d: *Lifecycle.Definition) Lifecycle.ConfigError!void {
+    try d.permit(.starting, .ready, .ready);
+    try d.permit(.starting, .fault, .failed);
+    try d.permit(.starting, .stop, .stopping);
+    try d.permit(.ready, .fault, .failed);
+    try d.permit(.ready, .stop, .stopping);
+    try d.permit(.failed, .stop, .stopping);
+    try d.permit(.stopping, .close, .closed);
+    try d.ignore(.closed, .close);
+}
+
+const lifecycle_definition = Lifecycle.define(.starting, configureLifecycle);
 
 const Action = union(enum) {
     stop,
@@ -25,7 +49,7 @@ pub const Exchange = struct {
     io: Io,
     mutex: Io.Mutex = .init,
     changed: Io.Condition = .init,
-    stopping: bool = false,
+    phase: LifecycleState = .starting,
     capabilities: ?std.EnumSet(State.AssistKind) = null,
     legend: @import("../document/features.zig").Legend = .{},
     diagnostic_identifier: ?[]const u8 = null,
@@ -38,6 +62,27 @@ pub const Exchange = struct {
     reply_head: usize = 0,
     reply_count: usize = 0,
     update: model.Update = .{},
+
+    pub fn stopping(self: *const Exchange) bool {
+        return self.phase == .stopping or self.phase == .closed;
+    }
+
+    /// Call under the channel mutex. Keep the last user-visible status during shutdown.
+    pub fn transitionLocked(self: *Exchange, event: LifecycleEvent) bool {
+        var ctx: LifecycleContext = .{};
+        var machine = Lifecycle.initExternal(&lifecycle_definition, &ctx, &self.phase) catch unreachable;
+        if ((machine.tryFire(event) catch unreachable) != .ok) return false;
+        switch (event) {
+            .ready => self.update.status = .ready,
+            .fault => |err| {
+                self.update.deinit();
+                self.update.status = .failed;
+                self.update.failure = err;
+            },
+            .stop, .close => {},
+        }
+        return true;
+    }
 
     /// Release unread work after all producers and consumers have stopped.
     pub fn deinit(self: *Exchange) void {
@@ -72,7 +117,7 @@ pub const Exchange = struct {
     }
 
     fn requireRunning(self: *Exchange) !void {
-        if (self.stopping or self.update.status == .failed) return error.SessionStopped;
+        if (self.stopping() or self.phase == .failed) return error.SessionStopped;
     }
 
     /// Moves the latest results into the returned value. The caller owns `Update.deinit()`.
@@ -184,7 +229,7 @@ pub const Exchange = struct {
         const guard = tracing.trace(req.span).associatePanic();
         defer guard.restore();
         self.mutex.lockUncancelable(self.io);
-        const send = self.queue.dispatch(&req, self.stopping, self.update.failure);
+        const send = self.queue.dispatch(&req, self.stopping(), self.update.failure);
         self.mutex.unlock(self.io);
         // The outstanding slot owns the span, including if writing the request fails.
         if (send) try req.write(tx, uri, self.diagnostic_identifier);
@@ -219,7 +264,7 @@ pub const Exchange = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         while (true) {
-            if (self.stopping or self.update.status == .failed) return .stop;
+            if (self.stopping() or self.phase == .failed) return .stop;
             if (self.popReply()) |reply| return .{ .reply = reply };
             if (self.pending_select) {
                 const doc = self.next_document;
@@ -277,3 +322,33 @@ pub const Exchange = struct {
         );
     }
 };
+
+test "lifecycle rejects late ready after stop" {
+    const t = std.testing;
+    var exchange: Exchange = .{ .io = t.io };
+    defer exchange.deinit();
+
+    try t.expect(exchange.transitionLocked(.ready));
+    try t.expectEqual(.ready, exchange.phase);
+    try t.expect(exchange.transitionLocked(.stop));
+    try t.expect(!exchange.transitionLocked(.ready));
+    try t.expectEqual(.stopping, exchange.phase);
+    try t.expect(exchange.transitionLocked(.close));
+    try t.expectEqual(.closed, exchange.phase);
+}
+
+test "lifecycle fault prevents ready and permits stop" {
+    const t = std.testing;
+    var exchange: Exchange = .{ .io = t.io };
+    defer exchange.deinit();
+
+    try t.expect(exchange.transitionLocked(.{ .fault = error.TestFault }));
+    try t.expectEqual(.failed, exchange.phase);
+    try t.expect(!exchange.transitionLocked(.{ .fault = error.LateFailure }));
+    try t.expectEqual(error.TestFault, exchange.update.failure.?);
+    try t.expectError(error.SessionStopped, exchange.requireRunning());
+    try t.expect(!exchange.transitionLocked(.ready));
+    try t.expect(exchange.transitionLocked(.stop));
+    try t.expect(exchange.transitionLocked(.close));
+    try t.expectEqual(.closed, exchange.phase);
+}

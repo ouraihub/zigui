@@ -8,7 +8,7 @@ const State = @import("autocode_language_contract").State;
 // Simulate a completed write without retaining a second copy of a queued span.
 fn dispatch(exchange: *@import("exchange.zig").Exchange) !void {
     var req = exchange.queue.next() orelse return error.MissingRequest;
-    const sent = exchange.queue.dispatch(&req, exchange.stopping, exchange.update.failure);
+    const sent = exchange.queue.dispatch(&req, exchange.stopping(), exchange.update.failure);
     try std.testing.expect(sent);
 }
 

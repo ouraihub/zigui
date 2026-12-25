@@ -101,13 +101,42 @@ flowchart TD
 
 接口数据放在 [contracts/](contracts/)，不依赖窗口的应用用例放在 [features/](features/)。新增代码时，先确定谁持有状态、谁执行副作用，再确定目录。跨页面文案使用 [i18n](i18n/root.zig)，不要为获取翻译导入某个设置页。
 
-## 5. 改完后运行哪些检查？
+## 5. 显式运行多 Agent 计划
+
+普通聊天仍然只启动一轮。要让多个任务按依赖运行，先在使用**同一配置目录**的工作台中显式信任工作区，确认所需引擎和模型已配置。全局信任开关不代替这条目录授权。计划文件不会被自动读取。
+
+例如，将下列内容保存为 `plan.json`。两项检查可以并行，汇总任务最后运行。前置结果按 `depends_on` 的顺序作为 JSON 行附加到提示词，仅传递助手正文，不传思考、工具预览和授权卡。
+
+```json
+{
+  "concurrency": 2,
+  "tasks": [
+    { "id": "api", "backend": "pi", "prompt": "只读检查公开接口，列出变更风险。" },
+    { "id": "tests", "backend": "dsh", "prompt": "只读检查测试覆盖，列出缺失场景。" },
+    { "id": "review", "backend": "omp", "depends_on": ["api", "tests"], "prompt": "根据两项检查汇总风险，不执行工具。" }
+  ]
+}
+```
+
+```powershell
+zig build workbench -- --workspace C:\work\demo --config-dir C:\Autocode\data --agent-plan C:\plans\plan.json --agent-result C:\plans\result.json
+```
+
+- 计划最多 1 MiB、1–32 项；并发数默认 1、最多 4。ID 只用英文字母、数字、`-`、`_`，最多 64 个字符。未知依赖、重复 ID 或依赖、环、未知字段都拒绝。单项合并前置正文后的提示不超过 128 KiB。
+- `pi`、`omp`、`dsh` 使用当前配置的来源。无窗口模式拒绝收到的授权请求，不自动选择允许。**这不是沙箱**：引擎自身可能无须询问就执行工具；计划会调用模型、可能产生费用，前置结果可能发送到另一家服务。只运行已审阅的计划。写同一文件的任务必须串行。
+- 结果的 `results` 数组按计划顺序列出 `id`、`backend`、`status`、`text`、`failure`。失败或超时会阻断依赖它的任务，独立任务继续；有失败时写出结果并以非零状态退出。输出路径必须不存在。撤销信任将停止执行，不发布结果。结果可能含项目内容，请保存在受控目录。
+
+[设计与验收](../../docs/topics/14-Autocode状态机与数据流接入.md) · [会话状态机](agents/transcript/session.zig) · [事件管道](agents/pipeline/event_pipe.zig) · [依赖调度](agents/workflow/plan.zig) · [计划宿主](host/agents/plan_host.zig)
+
+## 6. 改完后运行哪些检查？
 
 | 修改范围 | 在仓库根目录执行 |
 |---|---|
 | 目录、导入、构建入口 | `zig build check` |
 | 设置页与快捷键 | `zig build test-autocode-shell test-autocode-keymap` |
-| 发送、授权、引擎协议 | `zig build test-autocode-agent-chat test-agent-backends` |
+| 发送、授权、引擎协议和计划 | `zig build test-autocode-transcript test-autocode-agent-chat test-agent-backends test-autocode-agent-plan` |
+| 调试与语言服务 | `zig build test-autocode-debugger test-autocode-lsp` |
+| 全文搜索 | `zig build test-autocode-search`；[并行试验与基准](../../docs/topics/14-Autocode状态机与数据流接入.md#全文搜索保留串行默认路径)在独立分支 |
 | 模型配置与发现 | `zig build test-model-services test-autocode-backend` |
 | 工作台、LSP 与桌面装配 | `zig build test-workbench test-integration test-autocode-integration` |
 | 构建任务与日志 | `zig build test-autocode-embedded test-autocode-logging test-autocode-panic-log` |

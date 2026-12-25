@@ -8,6 +8,7 @@ const launch = @import("../../../lsp/server/launch.zig");
 const wire = @import("../../../features/debugger/protocol.zig");
 const trace = @import("../../../features/debugger/log.zig");
 const tcp = @import("tcp.zig");
+const runtime = @import("runtime.zig");
 const Io = std.Io;
 const w = std.os.windows;
 const operation_ms: u64 = 15_000;
@@ -17,6 +18,7 @@ const preparation = @import("launch.zig");
 const Preparation = preparation.Preparation;
 const Plan = preparation.Plan;
 const node = @import("node.zig");
+const lifecycle = @import("lifecycle.zig");
 
 const Transport = struct {
     reader: *Io.Reader,
@@ -40,13 +42,12 @@ pub const Session = struct {
     thread: std.Thread = undefined,
     mutex: Io.Mutex = .init,
     job: ?*proc.Child = null,
-    canceled: bool = false,
-    stopping: bool = false,
     paused_thread: ?u32 = null,
     pause_requested: bool = false,
     queued_resume: ?struct { thread: u32, action: wire.Resume } = null,
     log: trace.Trace = .{},
     progress: Progress = .{ .status = .starting },
+    lifecycle: lifecycle.Controller = .{},
 
     pub const Progress = struct {
         status: contract.session.Status,
@@ -70,7 +71,7 @@ pub const Session = struct {
     pub fn resumeTarget(self: *Session, action: wire.Resume) void {
         self.mutex.lockUncancelable(self.p.io);
         defer self.mutex.unlock(self.p.io);
-        if (self.stopping or self.canceled or self.queued_resume != null) return;
+        if (self.lifecycleState() != .paused or self.queued_resume != null) return;
         const thread = self.paused_thread orelse return;
         self.queued_resume = .{ .thread = thread, .action = action };
         self.paused_thread = null;
@@ -79,15 +80,14 @@ pub const Session = struct {
     pub fn pauseTarget(self: *Session) void {
         self.mutex.lockUncancelable(self.p.io);
         defer self.mutex.unlock(self.p.io);
-        if (!self.stopping and !self.canceled and self.progress.status == .running and !self.pause_requested)
+        if (self.lifecycleState() == .running and !self.pause_requested)
             self.pause_requested = true;
     }
 
     pub fn disconnect(self: *Session) void {
         self.mutex.lockUncancelable(self.p.io);
         defer self.mutex.unlock(self.p.io);
-        if (self.stopping or self.canceled) return;
-        self.stopping = true;
+        if (!self.transition(.disconnect)) return;
         self.progress.stopping = true;
         self.progress.deadline = GetTickCount64() + (if (self.p.attach != null) detach_ms else disconnect_ms);
     }
@@ -95,10 +95,9 @@ pub const Session = struct {
     pub fn join(self: *Session) void {
         self.mutex.lockUncancelable(self.p.io);
         if (self.p.attach == null) {
-            self.canceled = true;
+            _ = self.transition(.canceled);
             if (self.job) |child| child.terminate();
-        } else if (!self.stopping and !self.progress.done) {
-            self.stopping = true;
+        } else if (self.transition(.disconnect)) {
             self.progress.stopping = true;
             self.progress.deadline = GetTickCount64() + detach_ms;
         }
@@ -109,7 +108,13 @@ pub const Session = struct {
     pub fn run(self: *Session) void {
         const status = self.drive() catch |err| failureForSession(err);
         self.mutex.lockUncancelable(self.p.io);
-        self.progress.status = if (self.stopping and self.p.attach == null) .stopped else status;
+        const final_status = if (self.isStopping() and self.p.attach == null) .stopped else status;
+        _ = self.transition(switch (final_status) {
+            .stopped => .canceled,
+            .ended => .ended,
+            else => .failed,
+        });
+        self.progress.status = final_status;
         self.progress.done = true;
         self.progress.inspection.clearStopped();
         self.mutex.unlock(self.p.io);
@@ -122,7 +127,7 @@ pub const Session = struct {
         defer adapter_pin.close(p.io);
         self.mutex.lockUncancelable(p.io);
         defer self.mutex.unlock(p.io);
-        if (self.canceled or self.stopping) return error.Canceled;
+        if (self.isStopping()) return error.Canceled;
         const argv = self.plan.argv;
         return proc.Child.spawn(p.gpa, .{
             .argv = argv,
@@ -151,7 +156,7 @@ pub const Session = struct {
         var adapter_may_be_attached = false;
         self.mutex.lockUncancelable(p.io);
         self.job = &child;
-        const canceled = self.canceled;
+        const canceled = self.lifecycleState() == .stopped;
         self.mutex.unlock(p.io);
         var stderr: ?std.Thread = null;
         var stdout: ?std.Thread = null;
@@ -171,11 +176,11 @@ pub const Session = struct {
             _ = child.waitTimeout(disconnect_ms) catch null;
         }
         if (canceled) return .stopped;
-        stderr = try std.Thread.spawn(.{}, drainPipe, .{ p.io, child.stderrFile(), drain_stop });
+        stderr = try std.Thread.spawn(.{}, runtime.drainPipe, .{ p.io, child.stderrFile(), drain_stop });
         var rx_buffer: [8192]u8 = undefined;
         var tx_buffer: [4096]u8 = undefined;
         if (self.plan.port) |port| {
-            stdout = try std.Thread.spawn(.{}, drainPipe, .{ p.io, child.stdoutFile(), drain_stop });
+            stdout = try std.Thread.spawn(.{}, runtime.drainPipe, .{ p.io, child.stdoutFile(), drain_stop });
             const network = try tcp.Runtime.init();
             defer network.deinit();
             const socket = try tcp.open(p.gpa, p.io, port, child.processId(), p.tcp_timeout.?, stopConnecting, self);
@@ -196,34 +201,46 @@ pub const Session = struct {
                 return self.driveProtocol(.{
                     .reader = &session.reader,
                     .writer = &session.writer,
-                    .poll = pollTcp,
+                    .poll = runtime.pollTcp,
                     .context = &session,
                     .node_target = &target,
                 }, &target_pin);
             }
-            return self.driveProtocol(.{ .reader = &connection.reader, .writer = &connection.writer, .poll = pollTcp, .context = &connection, .attach_job = if (attaching) child.job else null, .adapter_may_be_attached = if (attaching) &adapter_may_be_attached else null }, &target_pin);
+            return self.driveProtocol(.{ .reader = &connection.reader, .writer = &connection.writer, .poll = runtime.pollTcp, .context = &connection, .attach_job = if (attaching) child.job else null, .adapter_may_be_attached = if (attaching) &adapter_may_be_attached else null }, &target_pin);
         }
         if (attaching) {
             var pipe = try pipes.AttachPipe.init(p.io, child.stdoutFile(), child.stdinFile().?, &rx_buffer, &tx_buffer);
-            return self.driveProtocol(.{ .reader = &pipe.reader, .writer = &pipe.writer, .poll = pollChild, .context = &child, .attach_pipe = &pipe, .attach_job = child.job, .adapter_may_be_attached = &adapter_may_be_attached }, &target_pin);
+            return self.driveProtocol(.{ .reader = &pipe.reader, .writer = &pipe.writer, .poll = runtime.pollChild, .context = &child, .attach_pipe = &pipe, .attach_job = child.job, .adapter_may_be_attached = &adapter_may_be_attached }, &target_pin);
         }
         var tx = child.stdinFile().?.writerStreaming(p.io, &tx_buffer);
         var rx = child.stdoutFile().readerStreaming(p.io, &rx_buffer);
-        return self.driveProtocol(.{ .reader = &rx.interface, .writer = &tx.interface, .poll = pollChild, .context = &child }, &target_pin);
+        return self.driveProtocol(.{ .reader = &rx.interface, .writer = &tx.interface, .poll = runtime.pollChild, .context = &child }, &target_pin);
+    }
+
+    fn lifecycleState(self: *const Session) lifecycle.State {
+        return self.lifecycle.state();
+    }
+
+    fn transition(self: *Session, event: lifecycle.Event) bool {
+        return self.lifecycle.transition(event);
     }
 
     fn isCanceled(ctx: *anyopaque) bool {
         const self: *Session = @ptrCast(@alignCast(ctx));
         self.mutex.lockUncancelable(self.p.io);
         defer self.mutex.unlock(self.p.io);
-        return self.canceled;
+        return self.lifecycleState() == .stopped;
     }
 
     fn stopConnecting(ctx: *anyopaque) bool {
         const self: *Session = @ptrCast(@alignCast(ctx));
         self.mutex.lockUncancelable(self.p.io);
         defer self.mutex.unlock(self.p.io);
-        return self.stopping or self.canceled;
+        return self.isStopping();
+    }
+
+    fn isStopping(self: *const Session) bool {
+        return self.lifecycleState() == .stopping or self.lifecycleState() == .stopped;
     }
 
     fn driveProtocol(self: *Session, transport: Transport, target_pin: *?preparation.TargetPin) !contract.session.Status {
@@ -253,9 +270,9 @@ pub const Session = struct {
         var output_wake: u64 = 0;
         while (true) {
             self.mutex.lockUncancelable(p.io);
-            const stop = self.stopping;
+            const stop = self.lifecycleState() == .stopping;
             const deadline = self.progress.deadline;
-            const cancel = self.canceled;
+            const cancel = self.lifecycleState() == .stopped;
             const queued = self.queued_resume;
             self.queued_resume = null;
             const pause_requested = self.pause_requested;
@@ -335,7 +352,7 @@ pub const Session = struct {
                     const confirmed = try p.pinRoot();
                     defer confirmed.close(p.io);
                     self.mutex.lockUncancelable(p.io);
-                    const canceled_launch = self.canceled or self.stopping;
+                    const canceled_launch = self.isStopping();
                     self.mutex.unlock(p.io);
                     if (canceled_launch) continue;
                     if (transport.node_target) |target| try target.start(.launch, p, transport.writer, &self.log) else try preparation.sendLaunch(&self.plan, p.gpa, transport.writer, p.io, &self.log);
@@ -447,7 +464,20 @@ pub const Session = struct {
 
     fn publish(self: *Session, status: contract.session.Status, thread: ?u32, timeout_ms: u64) void {
         self.mutex.lockUncancelable(self.p.io);
-        if (!self.stopping and !self.canceled) {
+        if (!self.isStopping()) {
+            const event: ?lifecycle.Event = switch (status) {
+                .running => switch (self.lifecycleState()) {
+                    .starting => .started,
+                    .paused => .resumed,
+                    else => null,
+                },
+                .paused, .breakpoint => if (self.lifecycleState() != .paused) .paused else null,
+                else => null,
+            };
+            if (event) |next| if (!self.transition(next)) {
+                self.mutex.unlock(self.p.io);
+                return;
+            };
             self.paused_thread = thread;
             self.progress.status = status;
             self.progress.deadline = if (timeout_ms != 0) GetTickCount64() + timeout_ms else 0;
@@ -463,34 +493,6 @@ const JobLimits = extern struct {
     memory_limits: [4]usize,
 };
 const zero_job_limits = std.mem.zeroes(JobLimits);
-
-fn pollChild(ctx: ?*anyopaque, io: Io) !bool {
-    const child: *proc.Child = @ptrCast(@alignCast(ctx.?));
-    const bytes = pipes.pipeAvailable(child.stdoutFile()) orelse return error.AdapterExited;
-    if (bytes == 0) return (try child.waitTimeout(0)) != null;
-    _ = io;
-    return true;
-}
-
-fn pollTcp(ctx: ?*anyopaque, _: Io) !bool {
-    return tcp.Connection.ready(ctx.?);
-}
-
-fn drainPipe(io: Io, file: Io.File, stop: ?*const std.atomic.Value(bool)) void {
-    var scratch: [8192]u8 = undefined;
-    while (true) {
-        const len = if (stop) |done| blk: {
-            if (done.load(.acquire)) return;
-            const bytes = pipes.pipeAvailable(file) orelse return;
-            if (bytes == 0) {
-                io.sleep(.fromMilliseconds(25), .awake) catch return;
-                continue;
-            }
-            break :blk @min(bytes, scratch.len);
-        } else scratch.len;
-        if ((file.readStreaming(io, &.{scratch[0..len]}) catch return) == 0) return;
-    }
-}
 
 extern "kernel32" fn GetTickCount64() callconv(.winapi) u64;
 extern "kernel32" fn SetInformationJobObject(w.HANDLE, u32, *const JobLimits, u32) callconv(.winapi) w.BOOL;

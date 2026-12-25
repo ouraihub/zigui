@@ -13,6 +13,7 @@ code_refs:
   - tools/build_support.zig
   - pkg/ui/src/root.zig
   - tools/build_autocode.zig
+  - tools/build_agent_tests.zig
   - examples/diagram/build.zig
   - examples/diagram/build.zig.zon
 contract_refs:
@@ -63,7 +64,7 @@ flowchart LR
   portico_desktop
 ```
 
-[状态机](../decisions/stateless.md)与[数据流](../decisions/dataflow.md)是独立引擎，仅依赖 Zig 标准库。构建注册不代表 UI、基础包或工作台链接了它们。两种引擎均由 Zig 消费端校验固定的行为轨迹，无需另装参考运行时。
+[状态机](../decisions/stateless.md)与[数据流](../decisions/dataflow.md)是独立引擎，仅依赖 Zig 标准库。Autocode 的会话、调试和语言服务使用状态机，进程事件使用数据流。`zigui_ui` 和 `zigui_base` 均不依赖它们。两种引擎由 Zig 消费端校验固定行为轨迹，无需另装参考运行时。
 
 Portico `build.zig` 的 `portico` 门面还直接公开 base/router/di/middleware/extract/response/log/config/core/testing/server；`testing` 依赖 base。SQL 仅显式启用；SQLite 由调用方注入。desktop 按平台选 WebView2 / WebKitGTK，既不是 server 的依赖，也不是原生 UI 的依赖。
 

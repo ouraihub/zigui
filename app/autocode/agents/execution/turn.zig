@@ -4,6 +4,7 @@ const std = @import("std");
 const base = @import("zigui_base");
 const proc = @import("zigui_proc");
 const events = @import("autocode_agent_events");
+const EventPipe = @import("../pipeline/event_pipe.zig").EventPipe;
 const launch = @import("../engines/launch.zig");
 const wire = @import("../adapters/wire.zig");
 const Io = std.Io;
@@ -39,16 +40,10 @@ pub const Turn = struct {
     expires_at: Io.Clock.Timestamp = undefined, // Under mutex; initialized when the child is published.
     timeout_reason: ?TimeoutReason = null,
     permission_id: u64 = 0,
-    bytes: usize = 0,
-    frames: usize = 0,
-    queue: [capacity]events.Event = undefined,
-    head: usize = 0,
-    count: usize = 0,
+    pipe: EventPipe = undefined,
 
-    pub const capacity = 128;
+    pub const capacity = EventPipe.capacity;
     pub const max_prompt_bytes = 128 * 1024;
-    const max_event_bytes = 4 * 1024 * 1024;
-    const max_events = 65_536;
     const max_idle_ms = 5 * 60 * 1000;
     const max_approval_ms = 5 * 60 * 1000;
     const max_discovery_ms = 5_000;
@@ -138,6 +133,8 @@ pub const Turn = struct {
             };
         }
         self.args = arena;
+        try self.pipe.init(gpa, io);
+        errdefer self.pipe.deinit();
         self.thread = try std.Thread.spawn(.{}, run, .{self});
         return self;
     }
@@ -160,10 +157,7 @@ pub const Turn = struct {
         self.thread.join();
         const outcome = self.result.?.outcome;
         self.finish(override orelse if (outcome == .completed) .canceled else outcome);
-        while (self.count > 0) : (self.count -= 1) {
-            release(self.gpa, self.queue[self.head]);
-            self.head = (self.head + 1) % capacity;
-        }
+        self.pipe.deinit();
         self.args.deinit();
         self.gpa.destroy(self);
     }
@@ -219,30 +213,17 @@ pub const Turn = struct {
     pub fn take(self: *Turn, out: *[capacity]events.Event) Batch {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        const len = self.count;
-        for (out[0..len], 0..) |*event, i| event.* = self.queue[(self.head + i) % capacity];
-        self.head = (self.head + len) % capacity;
-        self.count = 0;
-        self.changed.broadcast(self.io);
-        return .{ .len = len, .result = self.result, .trace = self.trace() };
+        // Publication of result is serialized with the snapshot. The producer
+        // never sends again after publishing a result.
+        return .{ .len = self.pipe.take(out), .result = self.result, .trace = self.trace() };
     }
 
-    pub fn release(gpa: Allocator, event: events.Event) void {
-        switch (event) {
-            .text_delta, .text_completed, .thought_delta, .native_id => |text| gpa.free(text),
-            .tool_started => |item| {
-                gpa.free(item.label);
-                gpa.free(item.input);
-            },
-            .tool_finished => |item| gpa.free(item.output),
-            .permission_requested => |item| gpa.free(item.summary),
-            else => {},
-        }
-    }
+    pub const release = EventPipe.release;
 
     fn stopLocked(self: *Turn, reason: events.Outcome) void {
         if (self.stop_reason != null or self.result != null) return;
         self.stop_reason = reason;
+        self.pipe.close();
         if (self.child) |child| child.terminate();
         self.changed.broadcast(self.io);
     }
@@ -258,6 +239,7 @@ pub const Turn = struct {
         self.mutex.lockUncancelable(self.io);
         if (self.stop_reason) |reason| result = .{ .outcome = reason };
         if (self.prompt.len == 0) self.catalog_state = if (result.outcome == .completed and rows != null) .{ .ready = rows.? } else .failed;
+        self.pipe.close();
         self.result = result;
         self.mutex.unlock(self.io);
         self.waker.wake();
@@ -400,39 +382,26 @@ pub const Turn = struct {
 
     fn emit(ptr: *anyopaque, event: events.Event) !void {
         const self: *Turn = @ptrCast(@alignCast(ptr));
-        const size = switch (event) {
-            .text_delta, .text_completed, .thought_delta, .native_id => |text| text.len,
-            .tool_started => |item| item.label.len + item.input.len,
-            .tool_finished => |item| item.output.len,
-            .permission_requested => |item| item.summary.len,
-            else => 0,
+        const deadline = blk: {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            if (self.stop_reason != null or self.expireLocked(.now(self.io, .awake))) return error.Stopped;
+            break :blk self.expires_at;
         };
-        if (size > max_event_bytes - self.bytes or self.frames == max_events) return error.LimitExceeded;
-        self.bytes += size;
-        self.frames += 1;
-        self.mutex.lockUncancelable(self.io);
-        errdefer self.mutex.unlock(self.io);
-        while (self.count == capacity and self.stop_reason == null) self.changed.waitUncancelable(self.io, &self.mutex);
-        if (self.stop_reason != null) return error.Stopped;
-        const now = Io.Clock.Timestamp.now(self.io, .awake);
-        if (self.expireLocked(now)) return error.Stopped;
-        const owned: events.Event = switch (event) {
-            .text_delta => |text| .{ .text_delta = try self.gpa.dupe(u8, text) },
-            .text_completed => |text| .{ .text_completed = try self.gpa.dupe(u8, text) },
-            .thought_delta => |text| .{ .thought_delta = try self.gpa.dupe(u8, text) },
-            .native_id => |text| .{ .native_id = try self.gpa.dupe(u8, text) },
-            .tool_started => |item| blk: {
-                const label = try self.gpa.dupe(u8, item.label);
-                errdefer self.gpa.free(label);
-                break :blk .{ .tool_started = .{ .id = item.id, .label = label, .input = try self.gpa.dupe(u8, item.input) } };
+        // Backpressure must not hold the process lock needed by stop and the watchdog.
+        self.pipe.send(event, .{ .deadline = deadline }) catch |err| switch (err) {
+            error.Closed => return error.Stopped,
+            error.Timeout => {
+                self.mutex.lockUncancelable(self.io);
+                defer self.mutex.unlock(self.io);
+                if (self.stop_reason == null) _ = self.expireLocked(.now(self.io, .awake));
+                return error.Stopped;
             },
-            .tool_finished => |item| .{ .tool_finished = .{ .id = item.id, .failed = item.failed, .output = try self.gpa.dupe(u8, item.output) } },
-            .permission_requested => |item| .{ .permission_requested = .{ .id = item.id, .summary = try self.gpa.dupe(u8, item.summary) } },
-            else => event,
+            else => return err,
         };
-        self.queue[(self.head + self.count) % capacity] = owned;
-        self.count += 1;
-        self.recordProgressLocked(event, now);
+        self.mutex.lockUncancelable(self.io);
+        const now = Io.Clock.Timestamp.now(self.io, .awake);
+        if (self.stop_reason == null and !self.expireLocked(now)) self.recordProgressLocked(event, now);
         self.mutex.unlock(self.io);
         if (event == .progress and event.progress == .retrying) if (self.span) |*span| {
             const retry = event.progress.retrying;
@@ -475,6 +444,8 @@ test "only meaningful progress extends the turn past its original idle deadline"
     var turn: Turn = undefined;
     turn.io = t.io;
     turn.changed = .init;
+    try turn.pipe.init(t.allocator, t.io);
+    defer turn.pipe.deinit();
     turn.child = null;
     turn.stop_reason = null;
     turn.result = null;

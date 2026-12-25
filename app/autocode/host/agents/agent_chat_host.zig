@@ -43,12 +43,17 @@ fn agentSource(app: *Workbench, request: @import("autocode_shell").Conversation.
     const host = app.model_services orelse return null;
     if (request.model) |model| if (model.provider != null) return null;
     const model_id = if (request.model) |model| model.id else null;
-    const source = host.service.source(request.source orelse return null, model_id) orelse return null;
+    const source = resolveSource(host.service, app.config_dir orelse return null, request.source orelse return null, model_id) orelse return null;
     if (request.effort) |effort| {
         if (source.efforts & (@as(u8, 1) << @backingInt(effort)) == 0) return null;
     }
+    return source;
+}
+
+pub fn resolveSource(service: *const @import("autocode_model_services").Service, dir: @import("std").Io.Dir, id: u32, model: ?[]const u8) ?managed.Selection {
+    const source = service.source(id, model) orelse return null;
     return .{
-        .dir = app.config_dir orelse return null,
+        .dir = dir,
         .id = source.id,
         .name = source.name,
         .url = source.url,
@@ -65,6 +70,10 @@ fn agentSource(app: *Workbench, request: @import("autocode_shell").Conversation.
 pub fn syncTrace(app: *Workbench) void {
     app.agent.logger = app.log;
     app.agent.trace_clock = @import("zigui_base").log.ioMonotonicClock(&app.io);
+}
+
+pub fn enabledBackends(prefs: *const E.Settings) [3]bool {
+    return .{ prefs.flag(.agent_chat_pi, null), prefs.flag(.agent_chat_omp, null), prefs.flag(.agent_chat_dsh, null) };
 }
 
 pub fn project(app: *Workbench) void {
@@ -93,7 +102,7 @@ pub fn project(app: *Workbench) void {
     chat.compact_model_picker = prefs.choice(enum { full, compact }, .agent_chat_model_picker, null) == .compact;
     chat.dictation = prefs.flag(.agent_chat_dictation, null);
     chat.default_effort = prefs.choice(@TypeOf(chat.default_effort), .agent_chat_default_effort, null);
-    chat.enabled_backends = .{ prefs.flag(.agent_chat_pi, null), prefs.flag(.agent_chat_omp, null), prefs.flag(.agent_chat_dsh, null) };
+    chat.enabled_backends = enabledBackends(prefs);
     chat.deny_requests = .{
         prefs.choice(enum { ask, deny }, .agent_chat_pi_permission, null) == .deny,
         prefs.choice(enum { ask, deny }, .agent_chat_omp_permission, null) == .deny,

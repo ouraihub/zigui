@@ -20,6 +20,8 @@ pub fn addWorkbench(
     check: *std.Build.Step,
 ) void {
     const all = suites.common;
+    const stateless = b.modules.get("zigui_stateless").?;
+    const dataflow = b.modules.get("zigui_dataflow").?;
     const agent_events = b.createModule(.{
         .root_source_file = b.path("app/autocode/agents/events.zig"),
         .target = target,
@@ -34,6 +36,7 @@ pub fn addWorkbench(
             .{ .name = "autocode_agent_events", .module = agent_events },
         },
     });
+    transcript.addImport("zigui_stateless", stateless);
     const provider = b.createModule(.{
         .root_source_file = b.path("app/autocode/provider/root.zig"),
         .target = target,
@@ -196,6 +199,7 @@ pub fn addWorkbench(
         const unit = b.addTest(.{ .root_module = module });
         check.dependOn(&unit.step);
         const tests = b.addRunArtifact(unit);
+        if (module == transcript) b.step("test-autocode-transcript", "Check agent transcript lifecycle").dependOn(&tests.step);
         test_workbench.dependOn(&tests.step);
         all.dependOn(&tests.step);
     }
@@ -258,32 +262,16 @@ pub fn addWorkbench(
     b.step("test-autocode-backend", "Run model-service use cases without a UI").dependOn(&model_services_tests.step);
     test_workbench.dependOn(&model_services_tests.step);
     all.dependOn(&model_services_tests.step);
-    const peer = b.addExecutable(.{ .name = "backend-peer", .root_module = b.createModule(.{
-        .root_source_file = b.path("tests/proc/backend_peer.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{.{ .name = "zigui_proc", .module = proc }},
-    }) });
-    const agent_tests = b.createModule(.{
-        .root_source_file = b.path("app/autocode/agents/peer_test.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{
-            .{ .name = "zigui_base", .module = base },
-            .{ .name = "zigui_proc", .module = proc },
-            .{ .name = "autocode_agent_events", .module = agent_events },
-            .{ .name = "autocode_provider", .module = provider },
-            .{ .name = "autocode_model_services_contract", .module = model_services_contract },
-            .{ .name = "zigui_package_install", .module = package_install },
-        },
-    });
-    const agent_test_options = b.addOptions();
-    agent_test_options.addOptionPath("peer", peer.getEmittedBin());
-    agent_tests.addOptions("agent_test_options", agent_test_options);
-    const run_agent_tests = b.addRunArtifact(b.addTest(.{ .root_module = agent_tests }));
-    b.step("test-agent-backends", "Exercise Pi, OMP and DSH over Windows pipes").dependOn(&run_agent_tests.step);
-    test_workbench.dependOn(&run_agent_tests.step);
-    all.dependOn(&run_agent_tests.step);
+    @import("build_agent_tests.zig").add(b, target, optimize, &.{
+        .{ .name = "zigui_base", .module = base },
+        .{ .name = "zigui_proc", .module = proc },
+        .{ .name = "autocode_agent_events", .module = agent_events },
+        .{ .name = "autocode_provider", .module = provider },
+        .{ .name = "autocode_model_services_contract", .module = model_services_contract },
+        .{ .name = "zigui_package_install", .module = package_install },
+        .{ .name = "zigui_dataflow", .module = dataflow },
+        .{ .name = "autocode_transcript", .module = transcript },
+    }, proc, test_workbench, all, check);
     const vterm = @import("build_terminal_vt.zig").createModule(b, target, optimize);
     const terminal_unit = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("app/autocode/platform/windows/terminal/terminal.zig"),
@@ -331,11 +319,13 @@ pub fn addWorkbench(
             .{ .name = "autocode_settings", .module = settings },
         },
     });
+    lsp_tests.addImport("zigui_stateless", stateless);
     const lsp_test = suites.environment(lsp_tests, .daily);
     check.dependOn(&lsp_test.producer.?.step);
     logging_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lsp_tests, .filters = &.{"LSP tracing"} })).step);
     panel_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lsp_tests, .filters = &.{"document symbols"} })).step);
     test_workbench.dependOn(&lsp_test.step);
+    b.step("test-autocode-lsp", "Check language service sessions and requests").dependOn(&lsp_test.step);
     const panic_log = b.createModule(.{
         .root_source_file = b.path("app/autocode/platform/windows/logging/panic_log.zig"),
         .target = target,
@@ -393,6 +383,8 @@ pub fn addWorkbench(
             .{ .name = "vterm_c", .module = vterm },
         },
     }) });
+    exe.root_module.addImport("zigui_stateless", stateless);
+    exe.root_module.addImport("zigui_dataflow", dataflow);
     @import("build_default_icons.zig").add(b, exe.root_module);
     exe.root_module.linkSystemLibrary("ws2_32", .{});
     exe.root_module.linkSystemLibrary("iphlpapi", .{});
@@ -405,6 +397,7 @@ pub fn addWorkbench(
         .file = b.path(icon_dir ++ "autocode.rc"),
         .include_paths = &.{b.path(icon_dir)},
     });
+    b.step("test-autocode-agent-plan", "Check explicit agent plans and workspace authorization").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{"agent plan"} })).step);
     const location_test = suites.environment(exe.root_module, .desktop);
     check.dependOn(&location_test.producer.?.step);
     check.dependOn(&exe.step);
