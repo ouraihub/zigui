@@ -3,7 +3,7 @@ const std = @import("std");
 const epoch = std.time.epoch;
 const Locale = @import("autocode_i18n").Locale;
 const Format = @import("autocode_settings_contract").editor.version_control.GraphDateFormat;
-const tr = @import("../settings/settings_content.zig").localized;
+const tr = @import("autocode_i18n").localized;
 const first_supported_second = -62135596800; // 0001-01-01 UTC, proleptic Gregorian.
 pub fn label(a: std.mem.Allocator, locale: Locale, timestamp: i64, format: Format) []const u8 {
     if (timestamp < first_supported_second or timestamp >= 253402300800) return tr(locale, "Unknown date", "未知日期");

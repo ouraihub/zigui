@@ -14,8 +14,8 @@ code_refs:
   - app/autocode/host/workspace/workspace_scan_host.zig
   - app/autocode/host/workspace/workspace_trust.zig
   - app/autocode/host/terminal/terminal_host.zig
-  - app/autocode/platform/windows/links.zig
-  - app/autocode/platform/windows/git_avatar_image.zig
+  - app/autocode/platform/windows/system/links.zig
+  - app/autocode/platform/windows/images/decode.zig
   - app/autocode/workbench.zig
   - pkg/svg/src/ # Bounded SVG decoding for document images
   - pkg/ui/src/text/system.zig
@@ -35,6 +35,7 @@ contract_refs:
   - docs/topics/06-Autocode工作台设计与交接.md
   - wiki/active/decisions/autocode.diagram.md
 verified_by:
+  - ef50bb9794c5ee40d93ff284286e011de417bc23
   - f931b0861df0b0ef9a008e6f67f9fd6540b264ed
   - f80ada894a442b8cff83dbd1dc6a251b6dcb26e8
   - 4c8bce499a2f5a46a5174446534635bd1f449b74

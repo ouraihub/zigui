@@ -1,6 +1,6 @@
 //! Owns local sessions started by explicit commands in a trusted workspace.
 const std = @import("std");
-const web_links = @import("../../platform/windows/links.zig");
+const web_links = @import("../../platform/windows/system/links.zig");
 const Task = @import("autocode_debugger_trace").session.Task;
 const Workbench = @import("../../workbench.zig").Workbench;
 const View = @import("autocode_shell").Debugger;

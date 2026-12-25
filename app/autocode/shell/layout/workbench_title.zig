@@ -2,7 +2,7 @@
 const ui = @import("zigui_ui");
 const Shell = @import("../root.zig").Shell;
 const menu = @import("../menus/app_menu.zig");
-const tr = @import("../settings/settings_content.zig").localized;
+const tr = @import("autocode_i18n").localized;
 
 pub fn draw(s: *Shell, c: *ui.Context, enabled: menu.Commands, blocked: bool) ?menu.Command {
     const layout = if (s.workspace.editor_settings.get(.title_bar_button_layout, null)) |value| switch (value) {

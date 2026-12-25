@@ -3,7 +3,7 @@ const std = @import("std");
 const contract = @import("autocode_debugger_trace");
 const launch = @import("../../platform/windows/debugger/launch.zig");
 const build = @import("../../platform/windows/debugger/build.zig");
-const Runtime = @import("../../lsp/launch.zig").Runtime;
+const Runtime = @import("../../lsp/server/launch.zig").Runtime;
 const Session = @import("../../platform/windows/debugger/session.zig").Session;
 const Task = contract.session.Task;
 

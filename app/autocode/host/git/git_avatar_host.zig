@@ -7,7 +7,7 @@ const Workbench = @import("../../workbench.zig").Workbench;
 const Source = @import("autocode_shell").GitAvatarSource;
 const trust = @import("../workspace/workspace_trust.zig");
 const transport = @import("git_avatar_fetch.zig");
-const image = @import("../../platform/windows/git_avatar_image.zig");
+const image = @import("../../platform/windows/images/decode.zig");
 const Oid = [20]u8;
 const Job = struct {
     gpa: std.mem.Allocator,

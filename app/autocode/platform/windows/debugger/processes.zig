@@ -1,7 +1,7 @@
 //! Discovers local executables and revalidates the explicitly selected process.
 const std = @import("std");
-const paths = @import("../embedded_build_files.zig");
-const uri = @import("../../../lsp/uri.zig");
+const paths = @import("../build/files.zig");
+const uri = @import("../../../lsp/protocol/uri.zig");
 const w = std.os.windows;
 const Io = std.Io;
 const A = std.mem.Allocator;

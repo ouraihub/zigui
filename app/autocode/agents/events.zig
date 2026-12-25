@@ -20,7 +20,7 @@ pub const Model = struct {
 };
 
 pub const Catalog = union(enum) { idle, loading, failed, ready: []const Model };
-pub const install_state = @import("install_state.zig");
+pub const install_state = @import("engines/install_state.zig");
 pub const Outcome = enum { completed, canceled, failed, timed_out };
 pub const Decision = enum { allow_once, deny };
 pub const Event = union(enum) {

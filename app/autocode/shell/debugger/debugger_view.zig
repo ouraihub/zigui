@@ -1,7 +1,7 @@
 //! User intent only. Drawing the debugger controls never starts a process.
 const ui = @import("zigui_ui");
 const Locale = @import("autocode_i18n").Locale;
-const tr = @import("../settings/settings_content.zig").localized;
+const tr = @import("autocode_i18n").localized;
 const session_data = @import("autocode_debugger_trace").session;
 const statusLabel = @import("debugger_view_status.zig").label;
 const launcher_ui = @import("debugger_launcher.zig");

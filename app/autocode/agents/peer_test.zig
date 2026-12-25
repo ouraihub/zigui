@@ -3,7 +3,7 @@ const std = @import("std");
 const testing = std.testing;
 const base = @import("zigui_base");
 const events = @import("autocode_agent_events");
-const Turn = @import("turn.zig").Turn;
+const Turn = @import("execution/turn.zig").Turn;
 const io = testing.io;
 const gpa = testing.allocator;
 
@@ -77,7 +77,7 @@ test "OMP discovery publishes catalog and advertises only supported efforts" {
 
 test "managed launch files select the route protocol without embedding credentials" {
     const provider = @import("autocode_provider");
-    const managed = @import("managed.zig");
+    const managed = @import("execution/managed.zig");
     var temp = testing.tmpDir(.{});
     defer temp.cleanup();
     const key = "synthetic-launch-key";
@@ -162,7 +162,7 @@ fn runPeerWithSelection(backend: events.Backend, stop: bool, model: ?events.Mode
     const managed = if (model) |choice| choice.provider == null else false;
     const key = if (managed) try @import("autocode_provider").seal(gpa, "test-key") else null;
     defer if (key) |secret| gpa.free(secret);
-    const source: ?@import("managed.zig").Selection = if (key) |secret| .{
+    const source: ?@import("execution/managed.zig").Selection = if (key) |secret| .{
         .dir = temp.dir,
         .id = 7,
         .name = "Managed fixture",

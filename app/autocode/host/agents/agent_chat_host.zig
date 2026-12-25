@@ -1,7 +1,7 @@
 //! Project saved Agent Chat settings into the current workbench and Windows runtime.
 const Workbench = @import("../../workbench.zig").Workbench;
 const E = @import("autocode_settings_contract").editor;
-const managed = @import("../../agents/managed.zig");
+const managed = @import("../../agents/execution/managed.zig");
 const trust = @import("../workspace/workspace_trust.zig");
 
 /// Refresh the conversation snapshot before drawing its controls.
@@ -102,7 +102,7 @@ pub fn dictate(app: *Workbench) void {
     const c = &window.ctx;
     if (!app.shell.agent_chat_enabled or !chat.dictation or !c.window_active or
         c.focus != target or (c.ime_caret orelse return).owner != target) return;
-    if (!@import("../../platform/windows/voice_typing.zig").open(window.hwnd)) {
+    if (!@import("../../platform/windows/system/voice_typing.zig").open(window.hwnd)) {
         chat.sessionAtMut(chat.active).dictation_failed = true;
         window.waker().wake();
     }

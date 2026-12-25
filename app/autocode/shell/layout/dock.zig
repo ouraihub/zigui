@@ -203,7 +203,7 @@ fn terminalPane(s: *Shell, c: *ui.Context, width: f32, height: f32) void {
     const pane = ui.div(c).w(width).h(height).shrink(0).clip();
     defer pane.end();
     if (s.debugger.build_in_terminal) if (s.debugger.build_output) |output| {
-        const tr = @import("../settings/settings_content.zig").localized;
+        const tr = @import("autocode_i18n").localized;
         const bar = ui.div(c).row().wFull().h(30).px(c.theme.controls.inset).itemsCenter().bg(c.theme.title_background orelse c.theme.surface);
         ui.text(c, tr(s.locale, "Terminal · Build", "终端 · 构建"), .{ .truncate = true });
         ui.spacer(c);

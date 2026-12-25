@@ -5,7 +5,7 @@ const project = @import("autocode_project_contract");
 const Snapshot = project.GitPanelResult.Snapshot;
 const panel = @import("git_panel.zig");
 const history_view = @import("git_history.zig");
-const tr = @import("../settings/settings_content.zig").localized;
+const tr = @import("autocode_i18n").localized;
 
 pub const State = struct {
     tab: enum { changes, history } = .changes,

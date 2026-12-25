@@ -3,7 +3,7 @@ const std = @import("std");
 const ui = @import("zigui_ui");
 const Shell = @import("../root.zig").Shell;
 const Message = @import("autocode_i18n").Message;
-const tr = @import("../settings/settings_content.zig").localized;
+const tr = @import("autocode_i18n").localized;
 
 pub fn draw(s: *Shell, c: *ui.Context) void {
     const th = c.theme;

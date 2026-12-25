@@ -1,6 +1,6 @@
 //! Opt-in startup timings. Keep checkpoints in memory and emit one summary after startup.
 const std = @import("std");
-const console = @import("../platform/windows/trace_console.zig");
+const console = @import("../platform/windows/logging/trace_console.zig");
 const Writer = std.Io.Writer;
 const Window = @import("zigui_ui").platform.Window;
 const phases = std.enums.values(Window.StartupPhase);

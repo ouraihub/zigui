@@ -1,20 +1,24 @@
 //! Workbench preferences. The host applies changes after the frame, without writing files.
+const agent_chat_view = @import("pages/agent_chat.zig");
+const debugger_view = @import("pages/debugger.zig");
+const panels_view = @import("pages/workspace/panels.zig");
+const window_layout_view = @import("pages/workspace/window_layout.zig");
 const ui = @import("zigui_ui");
 const i18n = @import("autocode_i18n");
 const settings = @import("autocode_settings_contract");
-const nav = @import("settings_nav.zig");
-const content_view = @import("settings_content.zig");
-const terminal_view = @import("settings_terminal.zig");
-const general_view = @import("settings_general.zig");
-const keymap_view = @import("settings_keymap.zig");
-const appearance_view = @import("settings_appearance.zig");
-const editor_view = @import("settings_editor.zig");
-const languages_tools_view = @import("settings_language_tools.zig");
-const search_files_view = @import("settings_search_files.zig");
-const version_control_view = @import("settings_version_control.zig");
+const nav = @import("navigation/tree.zig");
+const content_view = @import("controls/content.zig");
+const terminal_view = @import("pages/workspace/terminal.zig");
+const general_view = @import("pages/general.zig");
+const keymap_view = @import("pages/keymap.zig");
+const appearance_view = @import("pages/workspace/appearance.zig");
+const editor_view = @import("pages/editor/editor.zig");
+const languages_tools_view = @import("pages/editor/language_tools.zig");
+const search_files_view = @import("pages/search_files.zig");
+const version_control_view = @import("pages/version_control.zig");
 const ThemeChoice = settings.ThemeChoice;
 pub const ModelServices = @import("zigui_model_services_view").Page;
-pub const CodingPartners = @import("coding_partners.zig").Page;
+pub const CodingPartners = @import("pages/coding_partners.zig").Page;
 pub const Section = nav.Section;
 
 /// Session-only editor font size step, never written to settings.json (Rust's `persist: false`).
@@ -279,12 +283,12 @@ pub const Page = struct {
             .languages_tools => languages_tools_view.draw(self, c, locale, page, entry, pane_width),
             .search_files => search_files_view.draw(self, c, locale, page, entry, pane_width),
             .version_control => version_control_view.draw(self, c, locale, page, entry, pane_width),
-            .window_layout => @import("settings_window_layout.zig").draw(self, c, locale, page, entry, pane_width),
-            .panels => @import("settings_panels.zig").draw(self, c, locale, page, entry, pane_width),
-            .debugger => @import("settings_debugger.zig").draw(self, c, locale, page, entry, pane_width),
+            .window_layout => window_layout_view.draw(self, c, locale, page, entry, pane_width),
+            .panels => panels_view.draw(self, c, locale, page, entry, pane_width),
+            .debugger => debugger_view.draw(self, c, locale, page, entry, pane_width),
             .terminal, .terminal_environment, .terminal_font, .terminal_display, .terminal_behavior, .terminal_layout, .terminal_advanced, .terminal_toolbar, .terminal_scrollbar => terminal_view.drawTerminal(self, c, locale, page, entry, pane_width),
             .logs => self.logs.draw(c, locale, page, if (tree_size) |size| size.h else c.size.h, pane_width),
-            .agent_chat => @import("settings_agent_chat.zig").draw(self, c, locale, page, entry, pane_width),
+            .agent_chat => agent_chat_view.draw(self, c, locale, page, entry, pane_width),
             .unavailable => drawUnavailable(c, locale, page, entry),
         };
         // A content action can request another page; that page's controls are built next pass.
@@ -300,7 +304,10 @@ pub const Page = struct {
         const row_h = c.text.lineHeight(.{ .size = c.theme.font_size }) + 2 * m.button_pad_y;
         const row = ui.div(c).row().wFull().h(row_h).gap(m.inset).shrink(0).scrollX();
         defer row.end();
-        if (ui.button(c, content_view.localized(locale, "All settings", "全部设置"), .{ .key = "all-settings", .variant = .ghost }).clicked) {
+        if (ui.button(c, i18n.localized(locale, "All settings", "全部设置"), .{
+            .key = "all-settings",
+            .variant = .ghost,
+        }).clicked) {
             self.all_categories = true;
             self.focus_content = true;
         }
@@ -315,16 +322,20 @@ pub const Page = struct {
 fn drawUnavailable(c: *ui.Context, locale: i18n.Locale, page: ui.Div, entry: nav.Entry) ui.Id {
     const header = content_view.pageHeader(c, locale, page, entry);
     const message = if (entry.section == .services)
-        content_view.localized(locale, "Model services are unavailable in this session.", "此会话无法使用模型服务。")
+        i18n.localized(locale, "Model services are unavailable in this session.", "此会话无法使用模型服务。")
     else
-        content_view.localized(locale, "No editable settings are available here in this build.", "此版本没有可在此处编辑的设置。");
+        i18n.localized(
+            locale,
+            "No editable settings are available here in this build.",
+            "此版本没有可在此处编辑的设置。",
+        );
     ui.text(c, message, .{ .wrap = true, .color = c.theme.muted });
     return header;
 }
 
 test {
     _ = @import("settings_page_test.zig");
-    _ = @import("keymap_editor.zig");
-    _ = @import("settings_editor_test.zig");
+    _ = @import("documents/keymap.zig");
+    _ = @import("pages/editor/editor_test.zig");
     _ = settings.Shortcut;
 }

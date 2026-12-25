@@ -149,9 +149,9 @@ pub const State = struct {
 
 /// Outside images have no workspace-relative path. Reject invalid paths inside the workspace.
 pub fn workspaceRelative(a: std.mem.Allocator, root: []const u8, path: []const u8) !?[]const u8 {
-    const uri = @import("../../lsp/uri.zig");
+    const uri = @import("../../lsp/protocol/uri.zig");
     const base = uri.localPath(root) orelse return error.RestrictedPath;
-    if (!@import("../../platform/windows/embedded_build_files.zig").within(base, path)) return null;
+    if (!@import("../../platform/windows/build/files.zig").within(base, path)) return null;
     const copy = try a.dupe(u8, path);
     errdefer a.free(copy);
     const relative = path_picker.workspaceRelative(root, copy) orelse return error.RestrictedPath;

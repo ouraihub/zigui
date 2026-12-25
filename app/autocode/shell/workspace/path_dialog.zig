@@ -2,7 +2,7 @@
 const std = @import("std");
 const ui = @import("zigui_ui");
 const Locale = @import("autocode_i18n").Locale;
-const tr = @import("../settings/settings_content.zig").localized;
+const tr = @import("autocode_i18n").localized;
 
 /// Host operation requested by a file or project command.
 pub const OpenKind = enum { file, folder, close_project, save_as, create_file };

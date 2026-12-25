@@ -26,7 +26,7 @@ pub fn addWorkbench(
         .optimize = optimize,
     });
     const transcript = b.createModule(.{
-        .root_source_file = b.path("app/autocode/agents/session.zig"),
+        .root_source_file = b.path("app/autocode/agents/transcript/session.zig"),
         .target = target,
         .optimize = optimize,
         .imports = &.{
@@ -337,7 +337,7 @@ pub fn addWorkbench(
     panel_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lsp_tests, .filters = &.{"document symbols"} })).step);
     test_workbench.dependOn(&lsp_test.step);
     const panic_log = b.createModule(.{
-        .root_source_file = b.path("app/autocode/platform/windows/panic_log.zig"),
+        .root_source_file = b.path("app/autocode/platform/windows/logging/panic_log.zig"),
         .target = target,
         .optimize = optimize,
         .imports = &.{.{ .name = "zigui_base", .module = base }},

@@ -1,4 +1,5 @@
 //! Connects the settings log viewer to its sources and schedules visible-page refreshes.
+const log_folder = @import("../../platform/windows/logging/folder.zig");
 const std = @import("std");
 const ui = @import("zigui_ui");
 const Workbench = @import("../../workbench.zig").Workbench;
@@ -13,7 +14,7 @@ pub fn installLogViewer(self: *Workbench, folder: ?std.Io.Dir, memory: *LogMemor
         .folder = folder,
         .memory = memory,
         .recent = LogMemorySink.recent,
-        .local_seconds = @import("../../platform/windows/log_viewer_time.zig").localSeconds,
+        .local_seconds = @import("../../platform/windows/logging/time.zig").localSeconds,
     };
 }
 
@@ -52,9 +53,11 @@ pub fn updateLogViewer(self: *Workbench, window: *ui.platform.Window) void {
     if (viewer.open_requested) {
         viewer.open_requested = false;
         viewer.notice = .none;
-        if (viewer.source.?.folder) |folder| @import("../../platform/windows/log_viewer_folder.zig").open(self.allocator, self.io, folder) catch {
-            viewer.notice = .folder_failed;
-        };
+        if (viewer.source.?.folder) |folder| {
+            log_folder.open(self.allocator, self.io, folder) catch {
+                viewer.notice = .folder_failed;
+            };
+        }
         window.waker().wake();
     }
     if (!viewer.visible) {

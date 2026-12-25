@@ -214,7 +214,7 @@ test "settings search finds controls in both languages without changing other br
 }
 
 test {
-    _ = @import("settings_terminal_test.zig");
+    _ = @import("pages/workspace/terminal_test.zig");
 }
 test "general choices and temporary profiles request changes without changing the snapshot" {
     const t = std.testing;

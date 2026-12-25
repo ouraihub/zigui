@@ -6,7 +6,7 @@ const project = @import("autocode_project");
 const Workbench = @import("../../workbench.zig").Workbench;
 const trust = @import("../workspace/workspace_trust.zig");
 const paths = @import("markdown_paths.zig");
-const wic = @import("../../platform/windows/git_avatar_image.zig");
+const wic = @import("../../platform/windows/images/decode.zig");
 const Allocator = std.mem.Allocator;
 const max_pixels = 12 << 20;
 const max_entries = 64;
@@ -14,7 +14,7 @@ const max_entries = 64;
 extern "kernel32" fn GetDriveTypeW([*:0]const u16) callconv(.winapi) u32;
 
 fn localDrive(root: []const u8) bool {
-    const local = @import("../../lsp/uri.zig").localPath(root) orelse return false;
+    const local = @import("../../lsp/protocol/uri.zig").localPath(root) orelse return false;
     const drive: [3:0]u16 = .{ local[0], ':', '\\' };
     return switch (GetDriveTypeW(&drive)) {
         2, 3, 6 => true, // removable, fixed or RAM disk; never a network share

@@ -4,8 +4,8 @@ const workspace_editor = @import("../editor/workspace_editor.zig");
 const App = @import("../../workbench.zig").Workbench;
 const View = @import("autocode_shell").Debugger;
 const trust = @import("../workspace/workspace_trust.zig");
-const uri = @import("../../lsp/uri.zig");
-const paths = @import("../../platform/windows/embedded_build_files.zig");
+const uri = @import("../../lsp/protocol/uri.zig");
+const paths = @import("../../platform/windows/build/files.zig");
 const files = @import("autocode_project").editor_file;
 
 pub fn pick(app: *App, field: enum { target, runtime, cwd, node_adapter }) !void {

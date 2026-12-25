@@ -3,10 +3,10 @@ const std = @import("std");
 const ui = @import("zigui_ui");
 const agent = @import("autocode_transcript");
 const codex_replay = agent.codex_replay;
-const session_list = @import("conversation_sidebar.zig");
-const presentation = @import("conversation_view.zig");
-const composer = @import("composer_input.zig");
-const model_picker = @import("chat_model_picker.zig");
+const session_list = @import("sessions/sidebar.zig");
+const presentation = @import("transcript/view.zig");
+const composer = @import("composer/input.zig");
+const model_picker = @import("models/picker.zig");
 const Provider = @import("zigui_model_services_view").catalog.Provider;
 const Locale = @import("autocode_i18n").Locale;
 
@@ -124,7 +124,7 @@ pub const Conversation = struct {
     model_refresh: bool = false,
     model_favorites: std.ArrayList(Favorite) = .empty,
     history_unavailable: bool = false,
-    history_ui: @import("conversation_history_ui.zig").State = .{},
+    history_ui: @import("sessions/history.zig").State = .{},
 
     const Favorite = struct { backend: events.Backend, source: ?u32, choice: events.ModelChoice };
 

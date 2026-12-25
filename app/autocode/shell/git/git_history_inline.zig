@@ -5,7 +5,7 @@ const E = @import("autocode_settings_contract").editor;
 const Locale = @import("autocode_i18n").Locale;
 const project = @import("autocode_project_contract");
 const date = @import("git_history_date.zig");
-const tr = @import("../settings/settings_content.zig").localized;
+const tr = @import("autocode_i18n").localized;
 
 pub const Inline = struct {
     caret: ?usize = null,

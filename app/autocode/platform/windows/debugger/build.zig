@@ -3,8 +3,8 @@ const std = @import("std");
 const proc = @import("zigui_proc");
 const base = @import("zigui_base");
 const contract = @import("autocode_debugger_trace");
-const launch = @import("../../../lsp/launch.zig");
-const uri = @import("../../../lsp/uri.zig");
+const launch = @import("../../../lsp/server/launch.zig");
+const uri = @import("../../../lsp/protocol/uri.zig");
 const tcp = @import("tcp.zig");
 
 const Io = std.Io;
@@ -235,9 +235,9 @@ pub const Run = struct {
         return error.Canceled;
     }
 
-    fn pinCwd(self: *Run) !?@import("../embedded_build_files.zig").Pin {
+    fn pinCwd(self: *Run) !?@import("../build/files.zig").Pin {
         if (std.mem.eql(u8, self.root, self.cwd)) return null;
-        const paths = @import("../embedded_build_files.zig");
+        const paths = @import("../build/files.zig");
         return try paths.Pin.init(self.gpa, self.cwd, true, null);
     }
 

@@ -1,5 +1,5 @@
 const Locale = @import("autocode_i18n").Locale;
-const tr = @import("../settings/settings_content.zig").localized;
+const tr = @import("autocode_i18n").localized;
 
 const Status = @import("autocode_debugger_trace").session.Status;
 

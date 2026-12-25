@@ -1,7 +1,7 @@
 //! Applies coding-partner preferences and publishes engine worker results to the UI.
 const base = @import("zigui_base");
-const partner_settings = @import("../../agents/partner_settings.zig");
-const engines = @import("../../agents/engine_manager.zig");
+const partner_settings = @import("../../agents/engines/partner_settings.zig");
+const engines = @import("../../agents/engines/manager.zig");
 const engine_events = @import("autocode_agent_events");
 const Workbench = @import("../../workbench.zig").Workbench;
 

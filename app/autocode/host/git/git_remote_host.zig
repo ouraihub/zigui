@@ -4,8 +4,8 @@ const std = @import("std");
 const project = @import("autocode_project");
 const Workbench = @import("../../workbench.zig").Workbench;
 const trust = @import("../workspace/workspace_trust.zig");
-const runner = @import("../../platform/windows/git_remote_run.zig");
-const askpass = @import("../../platform/windows/git_askpass.zig");
+const runner = @import("../../platform/windows/git/remote_run.zig");
+const askpass = @import("../../platform/windows/git/askpass.zig");
 
 pub const State = struct {
     run: ?*runner.Run = null,

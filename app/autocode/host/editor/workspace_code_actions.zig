@@ -2,7 +2,7 @@
 const std = @import("std");
 const Workbench = @import("../../workbench.zig").Workbench;
 const files = @import("autocode_project").editor_file;
-const uri = @import("../../lsp/uri.zig");
+const uri = @import("../../lsp/protocol/uri.zig");
 const trust = @import("../workspace/workspace_trust.zig");
 
 pub fn apply(app: *Workbench) void {

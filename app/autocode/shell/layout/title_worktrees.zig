@@ -3,7 +3,7 @@ const std = @import("std");
 const ui = @import("zigui_ui");
 const Locale = @import("autocode_i18n").Locale;
 const Entry = @import("autocode_project_contract").GitWorktree;
-const tr = @import("../settings/settings_content.zig").localized;
+const tr = @import("autocode_i18n").localized;
 
 pub const Picker = struct {
     open: bool = false,

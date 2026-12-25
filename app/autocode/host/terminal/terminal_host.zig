@@ -5,7 +5,7 @@ const Workbench = @import("../../workbench.zig").Workbench;
 const Terminal = @import("../../platform/windows/terminal/terminal.zig").Terminal;
 const vt = @import("autocode_terminal_contract");
 const native = @import("../../platform/windows/terminal/win32.zig");
-const links = @import("../../platform/windows/links.zig");
+const links = @import("../../platform/windows/system/links.zig");
 const trust = @import("../workspace/workspace_trust.zig");
 
 const Tabs = @import("autocode_shell").TerminalTabs;

@@ -10,7 +10,7 @@ const document = @import("../editor/editor_document_lsp.zig");
 const Language = @import("autocode_language_contract").State;
 const E = @import("autocode_settings_contract").editor;
 const P = E.panels;
-const tr = @import("../settings/settings_content.zig").localized;
+const tr = @import("autocode_i18n").localized;
 
 pub const Source = document.Outline;
 const Pinned = @import("outline_controls.zig").Pinned;

@@ -4,7 +4,7 @@ const app_menu = @import("app_menu.zig");
 const Command = app_menu.Command;
 const Shell = @import("../root.zig").Shell;
 const std = @import("std");
-const tr = @import("../settings/settings_content.zig").localized;
+const tr = @import("autocode_i18n").localized;
 const ShellShortcut = @import("autocode_settings_contract").Shortcut;
 
 pub const Menu = struct {

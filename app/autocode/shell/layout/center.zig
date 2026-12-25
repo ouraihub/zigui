@@ -1,4 +1,5 @@
 //! Central navigation and pane layout. File I/O remains with the workbench host.
+const chat_tabs = @import("../chat/sessions/tab_strip.zig");
 const std = @import("std");
 const ui = @import("zigui_ui");
 const shell = @import("../root.zig");
@@ -266,7 +267,7 @@ pub fn draw(app: *shell.Shell, c: *ui.Context, extent: ui.Size) ?ui.Id {
             const items = ui.div(c).row().wFull().hFull().gap(m.inset).itemsCenter().scrollX();
             defer items.end();
             if (chat_visible) {
-                @import("../chat/conversation_tab_strip.zig").draw(app, c);
+                chat_tabs.draw(app, c);
             } else if (!chat_enabled) {
                 if (ui.tabButton(c, "companion", locale.text(.overview), app.active_tab == .overview).clicked) app.active_tab = .overview;
             }
@@ -300,7 +301,7 @@ pub fn draw(app: *shell.Shell, c: *ui.Context, extent: ui.Size) ?ui.Id {
             if (app.workspace_open and icon(c, "close-workspace-accessible", locale.text(.close_tab), .close, false)) {
                 if (!state.closeDocument(app, c)) app.hideWorkspace();
             }
-            if (app.hasChatTab() and @import("../chat/conversation_tab_strip.zig").closeButton(app, c, app.conversation.?.active))
+            if (app.hasChatTab() and chat_tabs.closeButton(app, c, app.conversation.?.active))
                 app.closeConversation(c, app.conversation.?.active);
             if (app.extensions_open and icon(c, "close-extensions", locale.text(.ext_close_tab), .close, false))
                 app.hideExtensions();
@@ -372,7 +373,7 @@ fn splitButton(app: *shell.Shell, c: *ui.Context, enabled: bool, h: bool, v: boo
     _ = popup.panel.gap(0).scrollY();
     const prefs = &app.workspace.editor_settings;
     const locale = app.locale;
-    const tr = @import("../settings/settings_content.zig").localized;
+    const tr = @import("autocode_i18n").localized;
     const defaults = [_]struct { label: []const u8, direction: Direction, allowed: bool }{
         .{ .label = tr(locale, "Split vertically", "垂直拆分"), .allowed = h, .direction = if (prefs.choice(enum { left, right }, .pane_split_direction_vertical, null) == .left) .left else .right },
         .{ .label = tr(locale, "Split horizontally", "水平拆分"), .allowed = v, .direction = if (prefs.choice(enum { up, down }, .pane_split_direction_horizontal, null) == .up) .up else .down },

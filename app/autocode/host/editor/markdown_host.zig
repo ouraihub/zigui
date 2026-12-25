@@ -5,7 +5,7 @@ const shell = @import("autocode_shell");
 const project = @import("autocode_project");
 const Workbench = @import("../../workbench.zig").Workbench;
 const trust = @import("../workspace/workspace_trust.zig");
-const web = @import("../../platform/windows/links.zig");
+const web = @import("../../platform/windows/system/links.zig");
 const paths = @import("markdown_paths.zig");
 
 const Target = union(enum) {

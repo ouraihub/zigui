@@ -1,13 +1,13 @@
 const std = @import("std");
-const Controller = @import("controller.zig").Controller;
+const Controller = @import("client/controller.zig").Controller;
 const View = @import("autocode_language_contract").State;
 const settings = @import("autocode_settings");
 
 test {
-    _ = @import("session.zig");
-    _ = @import("grants.zig");
-    _ = @import("uri.zig");
-    _ = @import("document_features.zig");
+    _ = @import("session/session.zig");
+    _ = @import("server/grants.zig");
+    _ = @import("protocol/uri.zig");
+    _ = @import("document/features.zig");
 }
 
 test "restricted workspaces cannot prepare or approve a language server" {
@@ -68,7 +68,7 @@ test "[integration] local zls honors authorization, definition, diagnostics and 
     try env.put("LOCALAPPDATA", root);
     try env.put("APPDATA", root);
     const policy = @import("test_policy");
-    const tool = @import("zls_test_tool.zig");
+    const tool = @import("server/zls_test_tool.zig");
     var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();
     const zls = try tool.locate(arena.allocator(), io, &env, tmp.dir) orelse
