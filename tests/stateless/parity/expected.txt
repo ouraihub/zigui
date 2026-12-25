@@ -1,0 +1,15 @@
+Queued +root +a +root +a -a -root exit:a write:b to:b enter:b after:b done:b exit:b exit:root write:c to:c enter:c done:c final:c
+Immediate +root +a +root +a -a -root exit:a write:b to:b enter:b exit:b exit:root write:c to:c enter:c done:c after:c done:c final:c
+initial write:group to:off>group@group enter:off>group@group to:group>sub@group enter:off>sub@group to:sub>leaf@group enter:off>leaf@group write:leaf done:off>leaf@leaf final:leaf
+reentry exit:leaf>group@leaf exit:leaf>group@leaf exit:group>group@leaf to:group>group@leaf enter:group>group@leaf done:group>group@leaf write:group final:group
+none activate:a guard:a exit:a sync transitioned:b first entry:b last completed:b audit:b deactivate:b final:b
+guard activate:a guard:a failed final:a
+exit activate:a guard:a exit:a failed final:a
+entry activate:a guard:a exit:a sync transitioned:b first entry:b failed final:b
+completed activate:a guard:a exit:a sync transitioned:b first entry:b last completed:b failed final:b
+mixed:B
+rejected:B:0
+dynamic:B:11
+blocked:one:two
+DOT:digraph {|compound=true;|node [shape=Mrecord]|rankdir="LR"|"A" [label="A"];|"B" [label="B"];||"A" -> "B" [style="solid", label="X / entered [allowed]"];|"A" -> "A" [style="solid", label="Y"];| init [label="", shape=point];| init -> "A"[style = "solid"]|}
+Mermaid:stateDiagram-v2|	direction LR|	A --> B : X / entered [allowed]|	A --> A : Y|[*] --> A

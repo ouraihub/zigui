@@ -1,0 +1,24 @@
+fifo full:declined stopped:declined drain:31 12
+link default 5 extra:accepted drain:[9]
+link propagated 5 extra:declined drain:[]
+transform-action 14 4 22
+many 3 13 5 15
+batch trigger:8,1 full:4,2,3 tail:6
+join 2:19 1:13
+broadcast 4 17 latest:17 again:17
+once second:declined first:11 again:11
+faulted BadInput post:declined
+canceled pending:empty post:declined
+bounded 31 33
+postponed:True 20:23
+group 7,8:9 tail:12
+link canceled:True receiver:True
+choose 1:22
+skip-one 3 9
+peek True mismatch:False first:9 rest:10,11 end:False
+named True
+discard finished:False post:accepted
+circular 32
+observe cached:True 4 7 10 / 4 7 10
+readers 8 3 7 1 2
+expand declined 12

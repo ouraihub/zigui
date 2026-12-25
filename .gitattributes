@@ -1,6 +1,8 @@
 # Zig sources use LF regardless of core.autocrlf; zig fmt rejects CRLF.
 *.zig text eol=lf
 *.zon text eol=lf
+# Zig parity runners compare stdout byte for byte on all platforms.
+tests/*/parity/expected.txt text eol=lf
 # The D3D11 bytecode tracks the exact HLSL source bytes.
 *.hlsl text eol=lf
 *.dxbc binary

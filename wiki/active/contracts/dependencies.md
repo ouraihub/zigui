@@ -7,6 +7,8 @@ updated: 2026-12-25
 code_refs:
   - build.zig
   - tools/build_stateless.zig
+  - tools/build_dataflow.zig
+  - pkg/dataflow/src/root.zig
   - pkg/stateless/src/root.zig
   - tools/build_support.zig
   - pkg/ui/src/root.zig
@@ -17,6 +19,8 @@ contract_refs:
   - docs/archive/ecosystem/15-Zig应用生态统一概要设计.md
   - wiki/active/decisions/autocode.diagram.md
 verified_by:
+  - 7f589cac6829ad3a03bce5f3c71a9450b44ab819
+  - 9526abf0fb56a4a75b060f6ef66c84f8b279c567
   - 338e47c3174ef06d8f0e3ba0ffffc4a54b0c226f
   - f80ada894a442b8cff83dbd1dc6a251b6dcb26e8
   - 7ed288ecf5f63a22a17945fb699347c9b2f8b854
@@ -40,6 +44,7 @@ flowchart LR
   zigui_text
   zigui_toml
   zigui_stateless
+  zigui_dataflow
   portico --> app
   app --> server
   app --> middleware
@@ -58,7 +63,7 @@ flowchart LR
   portico_desktop
 ```
 
-[状态机](../decisions/stateless.md)是独立引擎，仅依赖 Zig 标准库。构建注册不代表 UI、基础包或工作台链接了它。
+[状态机](../decisions/stateless.md)与[数据流](../decisions/dataflow.md)是独立引擎，仅依赖 Zig 标准库。构建注册不代表 UI、基础包或工作台链接了它们。两种引擎均由 Zig 消费端校验固定的行为轨迹，无需另装参考运行时。
 
 Portico `build.zig` 的 `portico` 门面还直接公开 base/router/di/middleware/extract/response/log/config/core/testing/server；`testing` 依赖 base。SQL 仅显式启用；SQLite 由调用方注入。desktop 按平台选 WebView2 / WebKitGTK，既不是 server 的依赖，也不是原生 UI 的依赖。
 

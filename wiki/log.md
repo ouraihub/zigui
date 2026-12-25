@@ -177,3 +177,7 @@ G3 本地组合：记录 [Mermaid 引擎选择](active/decisions/autocode.diagra
 ## [2026-12-15] fix | zigui.architecture
 
 [工作台对话](active/zigui/architecture.md#8-autocode-应用结构)的 OMP 权限入口可展开四档；运行中可为后续轮次改档，受限或拒绝时可查看禁用原因。验证入口：`zig build test-autocode-agent-chat` 与 `--capture-chat-model-picker`。
+
+## [2026-12-25] add | decisions.dataflow
+
+[有界数据流](active/decisions/dataflow.md) `9526abf` 新增有界处理块、消息协商和设备示例；[状态机](active/decisions/stateless.md) `7f589ca` 改为 Zig 基线核对。验证入口：`zig build test-dataflow test-stateless test-dataflow-parity test-stateless-parity check-dataflow check-stateless check-layout dataflow-device --summary all -j4`。

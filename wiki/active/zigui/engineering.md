@@ -17,6 +17,7 @@ contract_refs:
   - wiki/active/zigui/architecture.md
 supersedes: [archive.zigui.05]
 verified_by:
+  - 9526abf0fb56a4a75b060f6ef66c84f8b279c567
   - ef50bb9794c5ee40d93ff284286e011de417bc23
   - f931b0861df0b0ef9a008e6f67f9fd6540b264ed
   - b35f1fdeab124deaeeedbb50a698054e4735a1a5
@@ -107,6 +108,7 @@ verified_by:
 - 每个包一个 `root.zig` 作为唯一公开入口，只导出稳定、已使用的声明；其他文件是包内实现。
   包外代码不 `@import` 包内文件路径。
 - `pkg/ui/src/` 与 `pkg/ui/src/platform/` 顶层各只放 `root.zig`；Windows 实现按职责进入 `platform/windows/` 的子目录。文件落点见[UI 包内职责](architecture.md#包内职责)。
+- `pkg/dataflow/src/` 顶层只保留 `root.zig`；契约、图运行时、块和扩展分别放到 `contracts/`、`runtime/`、`blocks/`、`ext/`。消费端测试在 `tests/dataflow/`，见[数据流决策](../decisions/dataflow.md)。
 - 普通控件不接收 `std.Io` 或原生句柄，不依赖布局节点数组、索引和焦点表的表示。已有产品代码直接读取
   这些内部状态的地方，随触及它的产品用例验证并收敛，不为统一外观单独重写。
 - 一个状态机、DTO、错误码表、事务入口只有一个权威来源。
