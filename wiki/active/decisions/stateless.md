@@ -10,9 +10,8 @@ code_refs:
   - examples/stateless/ # 订单与红绿灯：带载荷和无载荷的公开接口消费端
   - pkg/stateless/src/root.zig
   - tests/stateless/root.zig
-  - tests/stateless/parity/Program.cs
+  - tests/stateless/parity/ # Zig 消费端与固定轨迹
   - tests/stateless/upstream/root.zig
-  - tests/stateless/upstream/compare.mjs
   - pkg/stateless/src/model/ # 配置、规则存储、回调与只读元数据
   - pkg/stateless/src/runtime/ # 实例、事件队列、守卫判定、查询和迁移执行
   - pkg/stateless/src/formats/ # 版本化快照、Graphviz DOT 与 Mermaid 导出
@@ -21,12 +20,13 @@ contract_refs:
   - docs/topics/stateless/03-详细设计.md
 supersedes: []
 verified_by:
+  - 7f589cac6829ad3a03bce5f3c71a9450b44ab819
   - 338e47c3174ef06d8f0e3ba0ffffc4a54b0c226f
 ---
 
 # 状态机作为独立引擎
 
-验证范围：`338e47c` 的消费端、上游场景和 .NET 对照由 `zig build test-stateless test-stateless-parity` 验证。对照只覆盖指定轨迹，不等于所有 CLR 行为都已复现。
+验证范围：`zig build test-stateless test-stateless-parity` 运行消费者、上游移植场景和 15 条固定基线。基线已与真实 Stateless 5.21.0 核对，不等于所有 CLR 行为都已复现。
 
 [使用指南](../../../pkg/stateless/README.md)区分冻结的规则定义和每个业务对象持有的实例。`model` 保存规则、动作和描述；`runtime` 让查询与分派共用守卫判定。`formats` 的图形导出读取定义，快照只记录版本和当前状态，不序列化回调或待处理事件，也不在恢复时重新执行进入动作。
 
@@ -38,4 +38,4 @@ verified_by:
 
 `zigui_stateless` 仅导入标准库，按应用需要显式选择。状态机无需窗口、基础日志或工作台服务，不宜塞进 UI 或 base；仓库已有独立包和消费者测试机制，不需要新建工程。定义冻结后只读共享，实例由单个执行者持有；调度、日志和快照存储归宿主。本决策不替换 Autocode 的会话状态机。
 
-[需求评审](../../../docs/topics/stateless/01-需求评审与计划.md) · [概要](../../../docs/topics/stateless/02-概要设计.md) · [API 与验证](../../../docs/topics/stateless/03-详细设计.md)。默认以实例内定长 FIFO 串行处理嵌套事件，也可显式选择立即处理。异步任务由宿主 `std.Io` 调度，单次分派依次等待各回调；外部存储、启停和订阅归单个实例。`test-stateless-parity` 以 .NET 为独立测试依赖，不引入运行时依赖。若需要并发写入或多个活动叶状态，重新评审执行和所有权模型。
+[需求评审](../../../docs/topics/stateless/01-需求评审与计划.md) · [概要](../../../docs/topics/stateless/02-概要设计.md) · [API 与验证](../../../docs/topics/stateless/03-详细设计.md)。默认以实例内定长 FIFO 串行处理嵌套事件，也可显式选择立即处理。异步任务由宿主 `std.Io` 调度，单次分派依次等待各回调；外部存储、启停和订阅归单个实例。若需要并发写入或多个活动叶状态，重新评审执行和所有权模型。
