@@ -176,7 +176,7 @@ verified_by:
 |---|---|
 | 打开项目、预览、编辑 | `project/worker/` 调度扫描、预览和监听；`host/editor/` 持有草稿，`host/editor/save/` 按版本交付格式化结果和写入文件；`shell/editor/` 展示内容 |
 | 版本控制 | `project/git/` 管理仓库、工作树和状态，`history/` 读取历史，`write/` 执行索引及提交事务；`host/git/` 协调意图 |
-| 引擎与会话 | [轮次宿主](../../../app/autocode/host/agents/turn_controller.zig)连接界面和后台。`agents/engines/` 管理引擎，`execution/` 持有进程，`adapters/` 解析协议，`pipeline/` 管理有界事件，`transcript/` 按状态机归约。`workflow/` 只编排显式提交的任务计划 |
+| 引擎与会话 | [轮次宿主](../../../app/autocode/host/agents/turn_controller.zig)连接界面和后台。`agents/engines/` 管理引擎，`execution/` 持有进程，`adapters/` 解析协议，`execution/turn.zig` 管理原生有界事件 FIFO，`transcript/` 按状态机归约，嵌入式构建审批也使用状态机。`workflow/` 只编排显式提交的任务计划 |
 | 聊天界面 | [Conversation](../../../app/autocode/shell/chat/conversation.zig) 持有会话与草稿。`sessions/` 切换会话，`composer/` 处理编辑和提交意图，`models/` 管理模型选择，`transcript/` 渲染消息与一次性权限卡。对话和编辑器共享 [Markdown](../contracts/autocode-markdown.md) |
 | 模型服务 | [provider](../../../app/autocode/provider/root.zig) 导出目录和发现接口。`inventory/` 定义数据与校验，`mutations/` 修改事务内的模型和线路，`storage/` 负责凭据与原子写入，`discovery/` 负责请求及响应解析 |
 | 设置界面 | [设置页](../../../app/autocode/shell/settings/settings_page.zig) 持有选中项和控件草稿；`navigation/` 建树和索引，`controls/` 复用行、字段表与数字编辑器，`pages/` 呈现各专题，`documents/` 提供独立键位和偏好文档。跨页面文案由 `autocode_i18n` 提供 |

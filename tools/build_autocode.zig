@@ -21,7 +21,6 @@ pub fn addWorkbench(
 ) void {
     const all = suites.common;
     const stateless = b.modules.get("zigui_stateless").?;
-    const dataflow = b.modules.get("zigui_dataflow").?;
     const agent_events = b.createModule(.{
         .root_source_file = b.path("app/autocode/agents/events.zig"),
         .target = target,
@@ -269,7 +268,6 @@ pub fn addWorkbench(
         .{ .name = "autocode_provider", .module = provider },
         .{ .name = "autocode_model_services_contract", .module = model_services_contract },
         .{ .name = "zigui_package_install", .module = package_install },
-        .{ .name = "zigui_dataflow", .module = dataflow },
         .{ .name = "autocode_transcript", .module = transcript },
     }, proc, test_workbench, all, check);
     const vterm = @import("build_terminal_vt.zig").createModule(b, target, optimize);
@@ -384,7 +382,13 @@ pub fn addWorkbench(
         },
     }) });
     exe.root_module.addImport("zigui_stateless", stateless);
-    exe.root_module.addImport("zigui_dataflow", dataflow);
+    const embedded_lifecycle = b.createModule(.{
+        .root_source_file = b.path("app/autocode/platform/windows/build/lifecycle.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{ .{ .name = "zigui_stateless", .module = stateless }, .{ .name = "autocode_shell", .module = shell } },
+    });
+    exe.root_module.addImport("autocode_embedded_lifecycle", embedded_lifecycle);
     @import("build_default_icons.zig").add(b, exe.root_module);
     exe.root_module.linkSystemLibrary("ws2_32", .{});
     exe.root_module.linkSystemLibrary("iphlpapi", .{});
@@ -415,6 +419,8 @@ pub fn addWorkbench(
     test_icons.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shell, .filters = &.{"themed tree icons"} })).step);
     logging_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{ "startup log level", "log viewer", "trace console", "operation log", "file selection reuses", "workspace drafts survive" } })).step);
     const embedded_tests = b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{ "embedded tasks", "embedded build" } }));
+    const embedded_lifecycle_tests = b.addRunArtifact(b.addTest(.{ .root_module = embedded_lifecycle, .filters = &.{"embedded lifecycle"} }));
+    embedded_tests.step.dependOn(&embedded_lifecycle_tests.step);
     const embedded_step = b.step("test-autocode-embedded", "Check local embedded build tasks");
     embedded_step.dependOn(&embedded_tests.step);
     embedded_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shell, .filters = &.{"embedded review"} })).step);

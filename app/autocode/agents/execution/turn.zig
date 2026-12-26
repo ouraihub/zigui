@@ -40,7 +40,7 @@ pub const Turn = struct {
     expires_at: Io.Clock.Timestamp = undefined, // Under mutex; initialized when the child is published.
     timeout_reason: ?TimeoutReason = null,
     permission_id: u64 = 0,
-    pipe: EventPipe = undefined,
+    pipe: EventPipe = .{},
 
     pub const capacity = EventPipe.capacity;
     pub const max_prompt_bytes = 128 * 1024;
@@ -133,8 +133,6 @@ pub const Turn = struct {
             };
         }
         self.args = arena;
-        try self.pipe.init(gpa, io);
-        errdefer self.pipe.deinit();
         self.thread = try std.Thread.spawn(.{}, run, .{self});
         return self;
     }
@@ -157,7 +155,7 @@ pub const Turn = struct {
         self.thread.join();
         const outcome = self.result.?.outcome;
         self.finish(override orelse if (outcome == .completed) .canceled else outcome);
-        self.pipe.deinit();
+        self.pipe.deinit(self.gpa);
         self.args.deinit();
         self.gpa.destroy(self);
     }
@@ -213,9 +211,9 @@ pub const Turn = struct {
     pub fn take(self: *Turn, out: *[capacity]events.Event) Batch {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        // Publication of result is serialized with the snapshot. The producer
-        // never sends again after publishing a result.
-        return .{ .len = self.pipe.take(out), .result = self.result, .trace = self.trace() };
+        const len = self.pipe.take(out);
+        if (len == capacity) self.changed.broadcast(self.io);
+        return .{ .len = len, .result = self.result, .trace = self.trace() };
     }
 
     pub const release = EventPipe.release;
@@ -223,7 +221,6 @@ pub const Turn = struct {
     fn stopLocked(self: *Turn, reason: events.Outcome) void {
         if (self.stop_reason != null or self.result != null) return;
         self.stop_reason = reason;
-        self.pipe.close();
         if (self.child) |child| child.terminate();
         self.changed.broadcast(self.io);
     }
@@ -239,7 +236,6 @@ pub const Turn = struct {
         self.mutex.lockUncancelable(self.io);
         if (self.stop_reason) |reason| result = .{ .outcome = reason };
         if (self.prompt.len == 0) self.catalog_state = if (result.outcome == .completed and rows != null) .{ .ready = rows.? } else .failed;
-        self.pipe.close();
         self.result = result;
         self.mutex.unlock(self.io);
         self.waker.wake();
@@ -382,27 +378,21 @@ pub const Turn = struct {
 
     fn emit(ptr: *anyopaque, event: events.Event) !void {
         const self: *Turn = @ptrCast(@alignCast(ptr));
-        const deadline = blk: {
+        {
             self.mutex.lockUncancelable(self.io);
             defer self.mutex.unlock(self.io);
-            if (self.stop_reason != null or self.expireLocked(.now(self.io, .awake))) return error.Stopped;
-            break :blk self.expires_at;
-        };
-        // Backpressure must not hold the process lock needed by stop and the watchdog.
-        self.pipe.send(event, .{ .deadline = deadline }) catch |err| switch (err) {
-            error.Closed => return error.Stopped,
-            error.Timeout => {
-                self.mutex.lockUncancelable(self.io);
-                defer self.mutex.unlock(self.io);
-                if (self.stop_reason == null) _ = self.expireLocked(.now(self.io, .awake));
-                return error.Stopped;
-            },
-            else => return err,
-        };
-        self.mutex.lockUncancelable(self.io);
-        const now = Io.Clock.Timestamp.now(self.io, .awake);
-        if (self.stop_reason == null and !self.expireLocked(now)) self.recordProgressLocked(event, now);
-        self.mutex.unlock(self.io);
+            // Waiting releases the same mutex used by stop, take and the watchdog.
+            while (self.pipe.count == capacity and self.stop_reason == null) {
+                self.changed.waitTimeout(self.io, &self.mutex, .{ .deadline = self.expires_at }) catch |err| switch (err) {
+                    error.Timeout => if (self.expireLocked(.now(self.io, .awake))) return error.Stopped,
+                    error.Canceled => return err,
+                };
+            }
+            const now = Io.Clock.Timestamp.now(self.io, .awake);
+            if (self.stop_reason != null or self.result != null or self.expireLocked(now)) return error.Stopped;
+            try self.pipe.send(self.gpa, event);
+            self.recordProgressLocked(event, now);
+        }
         if (event == .progress and event.progress == .retrying) if (self.span) |*span| {
             const retry = event.progress.retrying;
             span.event(.warn, "app.agent.turn.retrying", .{
@@ -439,13 +429,24 @@ pub const Turn = struct {
     }
 };
 
+test "full turn expires without a host drain and refuses further delivery" {
+    const t = std.testing;
+    var turn: Turn = .{ .gpa = t.allocator, .io = t.io, .waker = undefined, .args = .init(t.allocator), .env = undefined, .cwd = "", .cwd_inode = null, .prompt = "prompt", .backend = .pi, .omp_permission = .ask, .span = null };
+    defer turn.pipe.deinit(t.allocator);
+    for (0..Turn.capacity) |_| try turn.pipe.send(t.allocator, .text_boundary);
+    turn.expires_at = Turn.after(.now(t.io, .awake), 1);
+    try t.expectError(error.Stopped, Turn.emit(&turn, .{ .text_delta = "late" }));
+    try t.expectEqual(events.Outcome.timed_out, turn.stop_reason.?);
+    var batch: [Turn.capacity]events.Event = undefined;
+    try t.expectEqual(Turn.capacity, turn.take(&batch).len);
+    try t.expectError(error.Stopped, Turn.emit(&turn, .text_boundary));
+}
+
 test "only meaningful progress extends the turn past its original idle deadline" {
     const t = std.testing;
     var turn: Turn = undefined;
     turn.io = t.io;
     turn.changed = .init;
-    try turn.pipe.init(t.allocator, t.io);
-    defer turn.pipe.deinit();
     turn.child = null;
     turn.stop_reason = null;
     turn.result = null;

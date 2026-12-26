@@ -1,6 +1,7 @@
 //! Explicit, reviewed build commands only. Build configurations can run toolchain hooks;
 //! approval is not a sandbox, and the host also checks workspace trust.
 const std = @import("std");
+const lifecycle = @import("autocode_embedded_lifecycle");
 const View = @import("autocode_shell").EmbeddedTasks;
 const Waker = @import("zigui_base").Waker;
 const Child = @import("zigui_proc").Child;
@@ -78,10 +79,7 @@ pub const Run = struct {
     pub fn approve(self: *Run) void {
         self.mutex.lockUncancelable(self.opts.io);
         defer self.mutex.unlock(self.opts.io);
-        if (self.state.phase == .approval and !self.canceled.load(.acquire)) {
-            self.state.phase = .checking;
-            self.approved.store(true, .release);
-        }
+        if (!self.canceled.load(.acquire) and self.transition(.approve)) self.approved.store(true, .release);
     }
 
     pub fn cancel(self: *Run) void {
@@ -107,20 +105,24 @@ pub const Run = struct {
     fn work(self: *Run) void {
         const result = self.execute();
         self.mutex.lockUncancelable(self.opts.io);
-        if (result) |code| {
-            self.state.exit_code = code;
-            self.state.phase = exitPhase(self.opts.tool, self.opts.operation, code);
-        } else |err| {
-            self.state.phase = .failed;
-            self.state.failure = @errorName(err);
-        }
-        if (self.canceled.load(.acquire)) {
-            self.state.phase = .canceled;
-            self.state.failure = "";
-        }
+        self.complete(result);
         self.mutex.unlock(self.opts.io);
         self.done.store(true, .release);
         self.wake();
+    }
+
+    fn complete(self: *Run, result: anyerror!u32) void {
+        self.state.exit_code = lifecycle.finish(&self.state.phase, result, self.opts.tool, self.opts.operation, &self.state.failure);
+        if (self.canceled.load(.acquire)) {
+            _ = self.transition(.canceled);
+            self.state.failure = "";
+        }
+    }
+
+    fn transition(self: *Run, event: lifecycle.Event) bool {
+        var context: lifecycle.Context = .{};
+        var machine = lifecycle.Machine.initExternal(&lifecycle.definition, &context, &self.state.phase) catch unreachable;
+        return (machine.tryFire(event) catch unreachable) == .ok;
     }
 
     fn checkCanceled(self: *Run) !void {
@@ -161,7 +163,7 @@ pub const Run = struct {
         for (argv[1..]) |arg| try review.writer.print("\n  \"{s}\"", .{arg});
         self.mutex.lockUncancelable(o.io);
         self.state.details = review.written();
-        self.state.phase = .approval;
+        _ = self.transition(.review_ready);
         self.mutex.unlock(o.io);
         self.wake();
         while (!self.approved.load(.acquire)) {
@@ -185,7 +187,7 @@ pub const Run = struct {
         defer child.deinit();
         child.closeStdin();
         self.mutex.lockUncancelable(o.io);
-        self.state.phase = .running;
+        _ = self.transition(.begin);
         self.mutex.unlock(o.io);
         self.wake();
         return self.collect(&child, temp);

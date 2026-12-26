@@ -1,6 +1,6 @@
 # Autocode 状态机与数据流接入设计
 
-目标是把已有业务约束变成可执行规则，而不是让所有功能依赖同一个调度器。[Stateless](../../pkg/stateless/README.md)控制合法迁移，[Dataflow](../../pkg/dataflow/README.md)控制交付、容量与结束；窗口、工作区信任、进程和模型凭据仍归应用。两个包彼此独立，不把应用逻辑放入 `pkg`。各阶段列出验收条件，文末记录实测范围。
+目标是把已有业务约束变成可执行规则，而不是让所有功能依赖同一个调度器。[Stateless](../../pkg/stateless/README.md)控制合法迁移；Dataflow 仅在实测有收益时控制交付、容量与结束。窗口、工作区信任、进程和模型凭据仍归应用。两个包彼此独立，不把应用逻辑放入 `pkg`。各阶段列出验收条件，文末记录实测范围。
 
 ## P0：一次发送只有一个所有者
 
@@ -8,7 +8,7 @@
 sequenceDiagram
     participant H as 工作台宿主
     participant T as Turn 进程线程
-    participant Q as 有界 BufferBlock
+    participant Q as 有界 FIFO
     participant S as 会话记录
     H->>H: 检查工作区身份、引擎和模型
     H->>S: begin 或 retry，生成轮次号
@@ -41,7 +41,7 @@ stateDiagram-v2
 
 ### A07 交付与资源
 
-[Turn](../../app/autocode/agents/execution/turn.zig) 持有固定地址的图和 128 个容量的事件缓冲，不创建额外的消息处理线程。保留每轮 4 MiB、65,536 事件和 128 KiB 输入限制。适配器借出的切片在入队前复制；入队失败由生产者释放，取走后由宿主释放。结果和最后一批必须一致，不能先见终态再见文本。阻塞等待不能占有停止、授权和看门狗所用的锁。停机先停收、唤醒满队列，再 join，释放未读载荷后销毁图。禁止对仍持有切片的队列直接丢弃式取消。
+[Turn](../../app/autocode/agents/execution/turn.zig) 持有固定地址的原生有界 FIFO。保留每轮 4 MiB、65,536 事件和 128 KiB 输入限制。适配器借出的切片在入队前复制；取走后由宿主释放，未读事件由 Turn 释放。结果和最后一批必须一致，不能先见终态再见文本。阻塞等待不能占有停止、授权和看门狗所用的锁。停机先唤醒满队列，再 join 并释放未读载荷。Dataflow 试验因吞吐无收益和更高内存占用不进入默认路径。
 
 [轮次宿主](../../app/autocode/host/agents/turn_controller.zig) 保持 `beforeFrame` 交付和 `afterFrame` 意图处理。工作线程只唤醒窗口；不直接碰 UI，不把管道读线程再套进 HostTasks。验证：错误 ID、迟到回复、代次切换、空增量、满队列停机、终态顺序和分配泄漏；实管道夹具覆盖 Pi、OMP、DSH。
 
@@ -51,7 +51,7 @@ stateDiagram-v2
 |---|---|---|
 | 调试器 | Windows 调试会话在原互斥锁内迁移；准备、运行、暂停、停止和终态与展示文案分离。DAP 请求、断点和挂起线程 ID 仍由协议层管理 | 非运行态不暂停，非暂停态不恢复；停止后迟到事件不复活。启动模式释放子进程，附加模式只断开 |
 | LSP | 通道在原锁内管理启动、就绪、失败和关闭，保留双向收发、请求 ID、代次和文档版本。失败/关闭后拒绝普通请求 | 初始化成功、出错、超时、停止中到达响应、重复关闭；保留优雅 shutdown / exit |
-| 全文搜索 | 先比较同一快照的串行和有序并行路径。安全读取和全局预算由原拥有者控制，不并发修改模型、共享匹配器或 arena。只对可独立计算的文件做并行试验 | 命中、顺序、UTF-8 列、上下文、截断与取消一致。保留 200 条、2,048 文件、单文件 256 KiB、合计 16 MiB、正则预算和过期代次保护。以小规模对照决定是否启用，不因接入组件强推慢路径 |
+| 全文搜索 | 在独立分支比较同一快照的串行和有序并行路径；默认保持串行。安全读取和全局预算由原拥有者控制，不并发修改模型、共享匹配器或 arena | 结果一致；小样本无稳定加速且并行占用四倍正文内存，因此不进入工作台 |
 
 ## P2：显式多 Agent 工作流
 
@@ -68,7 +68,7 @@ stateDiagram-v2
 
 ### 实测结果（Windows x64，Zig 0.17.1）
 
-- **会话与事件**：[事件管道](../../app/autocode/agents/pipeline/event_pipe.zig)覆盖载荷复制、容量、超时和关闭。原生管道测试分别验证 300 条增量完整交付、128 条满队列时停止并回收生产者。会话测试覆盖错误轮次、授权过期、重试和分配失败。
+- **会话与事件**：[事件管道](../../app/autocode/agents/pipeline/event_pipe.zig)使用原生有界 FIFO，覆盖载荷复制、容量、停机和资源释放。原生管道测试验证 300 条增量完整交付、128 条满队列时停止并回收生产者。A/B 测量中，原生交付中位数为 188.68 ns/条，Dataflow 为 409.59 ns/条；因此不保留 Dataflow 默认实现。会话测试覆盖错误轮次、授权过期、重试和分配失败。
 - **调试与语言服务**：[调试生命周期](../../app/autocode/platform/windows/debugger/lifecycle.zig)和 [LSP 通道](../../app/autocode/lsp/session/exchange.zig)的定向测试通过，覆盖提前暂停、停止后迟到事件、失败后拒绝就绪和保留首错。工作台通过独立配置的隐藏启动冒烟。
 - **计划模式**：使用 [本地协议进程](../../tests/proc/backend_peer.zig)替代真实引擎运行工作台 CLI。两个前置任务均拒绝授权，汇总任务收到按依赖 ID 排列的原始正文，不包含工具预览。成功退出 `0`；报告已存在、工作区失信和任务失败均退出 `1`。已有报告不变，失信不发布，分支失败时按声明顺序得到 `blocked`、`failed`、`completed`。参数和计划示例见 [Autocode 使用说明](../../app/autocode/README.md)。
 - **复验入口**：`zig build check check-layout test-autocode-search test-autocode-transcript test-agent-backends test-autocode-agent-plan test-autocode-agent-chat test-autocode-debugger test-autocode-lsp test-autocode-integration -j4 --summary all` 通过，112/112 步，汇总 293/293 项通过（部分目标复用缓存）。不含真实付费模型、人工实窗交互、设备兼容性或长时间运行验收。
@@ -82,4 +82,4 @@ stateDiagram-v2
 | 试验分支串行对照 | 2.787 ms | 32 KiB |
 | [四槽有序并行](https://github.com/ouraihub/zigui/blob/experiment/autocode-search-dataflow/app/autocode/project/search/dataflow.zig) | 2.788 ms | 128 KiB |
 
-本样本未见可区分的加速，并行同时保留的文件正文为串行的四倍。只保留测试和基准入口，不切换工作台。试验由项目线程读取，四个槽各自持有匹配器，只并行处理字面量；按扫描顺序结算工作预算，正则仍走串行。定向测试另覆盖 Unicode 列、上下文、200 条截断、预算边界和在途取消。此结果不外推到大型仓库或其他存储设备。
+本样本未见可区分的加速，并行同时保留的文件正文为串行的四倍，因此搜索试验保留在独立分支，不进入工作台。事件交付另做了 15 个样本的 ReleaseSafe A/B：原生 FIFO 为 188.68 ns/条，Dataflow BufferBlock 为 409.59 ns/条；批量取事件为 46.67 ns/条和 102.87 ns/条。原生实现既快又少一层调度，已切回默认路径。Stateless 不以微基准淘汰，保留在有明确非法迁移风险的会话、LSP、调试器和嵌入式构建审批流程。

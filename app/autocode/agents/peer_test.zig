@@ -25,7 +25,11 @@ test "stopping a full agent event queue releases the blocked native producer" {
     const worker = try Turn.start(gpa, io, .{ .ptr = &wake, .wakeFn = Wake.wake }, &env, .pi, root, "burst plan task");
     defer worker.deinit();
     const deadline: std.Io.Timeout = .{ .deadline = .fromNow(io, .{ .clock = .awake, .raw = .fromSeconds(5) }) };
-    while (worker.pipe.buffer.output.count() < Turn.capacity) {
+    while (true) {
+        worker.mutex.lockUncancelable(io);
+        const full = worker.pipe.count == Turn.capacity;
+        worker.mutex.unlock(io);
+        if (full) break;
         try wake.event.waitTimeout(io, deadline);
         wake.event.reset();
     }
