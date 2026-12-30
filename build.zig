@@ -23,6 +23,11 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
+    const note = b.addModule("zigui_note", .{
+        .root_source_file = b.path("pkg/note/src/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
     const math = b.addModule("zigui_math", .{
         .root_source_file = b.path("pkg/math/src/root.zig"),
         .target = target,
@@ -148,6 +153,11 @@ pub fn build(b: *std.Build) void {
     const run_secrets = b.addRunArtifact(secrets_tests);
     b.step("test-secrets", "Check current-user secret protection").dependOn(&run_secrets.step);
     test_step.dependOn(&run_secrets.step);
+    const note_tests = b.addTest(.{ .root_module = note });
+    check.dependOn(&note_tests.step);
+    const run_note = b.addRunArtifact(note_tests);
+    b.step("test-note", "Check UTF-8 document transactions and Markdown edits").dependOn(&run_note.step);
+    test_step.dependOn(&run_note.step);
     const math_tests = b.addTest(.{ .root_module = math });
     check.dependOn(&math_tests.step);
     const run_math = b.addRunArtifact(math_tests);

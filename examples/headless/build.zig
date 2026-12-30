@@ -17,6 +17,16 @@ pub fn build(b: *std.Build) void {
     const tests = b.step("test", "Check job notifications and scene layout without a window");
     tests.dependOn(&run.step);
 
+    const note = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("note.zig"),
+        .target = options.target,
+        .optimize = options.optimize,
+        .imports = &.{.{ .name = "zigui_note", .module = zigui.module("zigui_note") }},
+    }) });
+    const run_note = b.addRunArtifact(note);
+    b.step("note", "Replay note transactions without a window or file system").dependOn(&run_note.step);
+    tests.dependOn(&run_note.step);
+
     const chat = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("chat.zig"),
         .target = options.target,

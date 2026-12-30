@@ -237,3 +237,7 @@ G3 本地组合：记录 [Mermaid 引擎选择](active/decisions/autocode.diagra
 ## [2026-12-30] add | autocode.embedded
 
 基线 `75fb8bc`。[内嵌引擎](active/decisions/autocode.embedded.md)仅通过受管模型执行，新会话显式选择，项目读取和修改分别授权。验证入口：`zig build test-agent-backends test-autocode-agent-chat test-autocode-backend`。
+
+## [2026-12-30] add | zigui_note
+
+基线 `304059f`。[无界面笔记事务](active/contracts/dependencies.md)保留原文字节、选区和撤销历史。验证入口：根目录 `zig build test-note`、`examples/headless` 下 `zig build note`。
