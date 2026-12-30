@@ -17,6 +17,8 @@ pub fn addWorkbench(
     markdown: *std.Build.Module,
     diagram: *std.Build.Module,
     provider: *std.Build.Module,
+    ai: *std.Build.Module,
+    agent: *std.Build.Module,
     provider_tests: *std.Build.Step,
     toml: *std.Build.Module,
     suites: @import("build_test_policy.zig").Suites,
@@ -189,6 +191,10 @@ pub fn addWorkbench(
     keymap_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shell, .filters = &.{ "keymap tab", "keymap aligns" } })).step);
     keymap_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = settings, .filters = &.{ "keymap edit moves", "context-local removal" } })).step);
     const chat_tests = b.step("test-autocode-agent-chat", "Check Agent Chat settings and conversation presentation");
+    chat_tests.dependOn(&b.addRunArtifact(b.addTest(.{
+        .root_module = shell,
+        .filters = &.{ "Embedded", "Agent toolbar" },
+    })).step);
     chat_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = settings, .filters = &.{ "Agent Chat", "agent send shortcut" } })).step);
     chat_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shell, .filters = &.{ "Agent Chat", "local conversation submission", "streamed blocks and consent", "a recording renders", "live Markdown follows", "backend selection sends", "composer picker scopes", "managed default and explicit selection", "completion replaces only the token", "a long draft leaves the send button" } })).step);
     const search_tests = b.step("test-autocode-search", "Test search matching, document navigation, and file finder policies");
@@ -248,6 +254,9 @@ pub fn addWorkbench(
             .{ .name = "zigui_proc", .module = proc },
             .{ .name = "autocode_agent_events", .module = agent_events },
             .{ .name = "zigui_model_provider", .module = provider },
+            .{ .name = "zigui_ai", .module = ai },
+            .{ .name = "zigui_agent", .module = agent },
+            .{ .name = "autocode_project", .module = project },
             .{ .name = "autocode_model_services_contract", .module = model_services_contract },
             .{ .name = "zigui_package_install", .module = package_install },
         },
@@ -256,7 +265,8 @@ pub fn addWorkbench(
     agent_test_options.addOptionPath("peer", peer.getEmittedBin());
     agent_tests.addOptions("agent_test_options", agent_test_options);
     const run_agent_tests = b.addRunArtifact(b.addTest(.{ .root_module = agent_tests }));
-    b.step("test-agent-backends", "Exercise Pi, OMP and DSH over Windows pipes").dependOn(&run_agent_tests.step);
+    const backend_checks = b.step("test-agent-backends", "Exercise embedded tools and external engines");
+    backend_checks.dependOn(&run_agent_tests.step);
     test_workbench.dependOn(&run_agent_tests.step);
     all.dependOn(&run_agent_tests.step);
     const vterm = @import("build_terminal_vt.zig").createModule(b, target, optimize);
@@ -359,6 +369,8 @@ pub fn addWorkbench(
             .{ .name = "autocode_agent_events", .module = agent_events },
             .{ .name = "autocode_transcript", .module = transcript },
             .{ .name = "zigui_model_provider", .module = provider },
+            .{ .name = "zigui_ai", .module = ai },
+            .{ .name = "zigui_agent", .module = agent },
             .{ .name = "autocode_update", .module = update },
             .{ .name = "zigui_model_services_view", .module = model_services_view },
             .{ .name = "autocode_model_services_contract", .module = model_services_contract },
@@ -409,6 +421,10 @@ pub fn addWorkbench(
     panel_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{"file selection reuses a project"} })).step);
     debugger_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{ "Debugger settings", "debugger step", "debugger trace", "debugger breakpoints", "debugger TCP", "debugger lifecycle", "debugger inspection", "debug target", "reject reverse requests", "catalog ", "attach " } })).step);
     git_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module, .filters = &.{ "Git remote", "Git avatar" } })).step);
+    backend_checks.dependOn(&b.addRunArtifact(b.addTest(.{
+        .root_module = exe.root_module,
+        .filters = &.{"local chat history"},
+    })).step);
     exe.subsystem = .windows;
     b.getInstallStep().dependOn(&b.addInstallArtifact(exe, .{
         .dest_dir = .{ .override = .prefix },

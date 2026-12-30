@@ -60,7 +60,9 @@ pub fn draw(c: *ui.Context, s: *State, p: Props) ?Intent {
     const source = p.managed;
     const native = source == null and p.backend == .omp;
     const selected = catalog.selectedRow(p);
-    const title = if (selected) |r| r.label else if (p.selection) |choice|
+    const title = if (p.backend == .embedded and source == null)
+        tr(l, "Source unavailable", "来源不可用")
+    else if (selected) |r| r.label else if (p.selection) |choice|
         if (choice.provider) |provider|
             format(c, "{s}: {s}/{s}", .{ tr(l, "Unavailable", "不可用"), provider, choice.id })
         else
@@ -121,7 +123,8 @@ pub fn draw(c: *ui.Context, s: *State, p: Props) ?Intent {
     const tab_before = s.only_favorites;
     const tabs = ui.div(c).row().gap(m.inset);
     if (tab(c, "favorites", tr(l, "Favorites", "收藏"), s.only_favorites, row_h)) s.only_favorites = true;
-    if (tab(c, "models", if (native) tr(l, "Native", "原生") else backendLabel(p.backend), !s.only_favorites, row_h)) s.only_favorites = false;
+    const models_label = if (native) tr(l, "Native", "原生") else backendLabel(l, p.backend);
+    if (tab(c, "models", models_label, !s.only_favorites, row_h)) s.only_favorites = false;
     tabs.end();
     const search = tr(l, "Search models", "搜索模型");
     const field = ui.textField(c, search, &s.query, .{
@@ -204,7 +207,10 @@ fn trigger(c: *ui.Context, p: Props, open: bool, label: []const u8) ui.input.Int
     const b = ui.div(c).row().w(@min(248, c.size.w * 0.45)).h(32).shrink(1).itemsCenter().gap(6)
         .px(6).rounded(th.radius).clip();
     defer b.end();
-    const model = format(c, "{s} · {s}", .{ backendLabel(p.backend), label });
+    const model = if (p.backend == .embedded and p.managed != null)
+        format(c, "{s} · {s} / {s}", .{ backendLabel(p.locale, p.backend), p.managed.?.name, label })
+    else
+        format(c, "{s} · {s}", .{ backendLabel(p.locale, p.backend), label });
     const effort = if (p.backend == .omp and p.effort != null) effortLabel(p.locale, p.effort) else null;
     const summary = if (effort) |suffix| format(c, "{s} {s}", .{ model, suffix }) else model;
     const it = b.interact(.{ .name = summary, .focusable = !p.disabled, .cursor = if (p.disabled) .arrow else .hand });

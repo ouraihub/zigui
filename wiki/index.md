@@ -17,6 +17,8 @@
 
 ## 现行契约与决策
 
+- AutoCode：[内嵌引擎、工作区与单次授权](active/decisions/autocode.embedded.md)
+
 - 存储：[已有 SQLite 库与日志模式](active/decisions/db.existing.md)
 - 网络：[直连 GET、POST 和流式响应](active/decisions/net.direct.md)
 - 模型服务：[公共目录、重新配置与选路](active/decisions/model.provider.md) · [无窗口消费](../examples/headless/provider.zig)

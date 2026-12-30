@@ -21,11 +21,11 @@ test "Agent Chat startup shows the welcome page until a conversation is created"
     try t.expect(!tester.has("New conversation 1"));
     try tester.expectText("No chats yet");
     for ([_][]const u8{ "New Pi chat", "New OMP chat", "New DSH chat" }) |name| try tester.expectText(name);
-    chat.enabled_backends = .{ false, false, false };
+    chat.enabled_backends = .{ false, false, false, false };
     tester.frame(ui.View.init(&app, shell.Shell.view));
     try tester.expectText("Enable an agent in Settings, or use + to start a local chat.");
     try t.expect(!tester.has("New OMP chat"));
-    chat.enabled_backends = .{ false, true, false };
+    chat.enabled_backends = .{ false, true, false, false };
     tester.frame(ui.View.init(&app, shell.Shell.view));
     try t.expect(!tester.has("New Pi chat") and !tester.has("New DSH chat"));
     try tester.click("New OMP chat");

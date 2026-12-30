@@ -18,7 +18,10 @@ pub fn beforeFrame(app: *Workbench) void {
         else
             .missing_directory;
         chat.default_backend = app.partners.default_backend;
-        chat.sources = app.partners.sources;
+        const managed_id = for (app.shell.preferences.partners.providers) |p| {
+            if (p.enabled and p.available) break p.id;
+        } else null;
+        chat.sources = app.partners.sources ++ [1]?u32{managed_id};
         app.agent.receive(chat, &app.config.editor, !app.terminal_fixture);
     }
     syncAwake(app);
@@ -56,7 +59,9 @@ fn agentSource(app: *Workbench, request: @import("autocode_shell").Conversation.
         .key = source.key,
         .protocol = source.protocol,
         .reasoning = source.reasoning,
+        .tools = source.tools,
         .efforts = source.efforts,
+        .private_files = if (request.backend == .embedded) app.config.general.private_files else &.{},
     };
 }
 
@@ -93,11 +98,12 @@ pub fn project(app: *Workbench) void {
     chat.compact_model_picker = prefs.choice(enum { full, compact }, .agent_chat_model_picker, null) == .compact;
     chat.dictation = prefs.flag(.agent_chat_dictation, null);
     chat.default_effort = prefs.choice(@TypeOf(chat.default_effort), .agent_chat_default_effort, null);
-    chat.enabled_backends = .{ prefs.flag(.agent_chat_pi, null), prefs.flag(.agent_chat_omp, null), prefs.flag(.agent_chat_dsh, null) };
+    chat.enabled_backends = .{ prefs.flag(.agent_chat_pi, null), prefs.flag(.agent_chat_omp, null), prefs.flag(.agent_chat_dsh, null), true };
     chat.deny_requests = .{
         prefs.choice(enum { ask, deny }, .agent_chat_pi_permission, null) == .deny,
         prefs.choice(enum { ask, deny }, .agent_chat_omp_permission, null) == .deny,
         prefs.choice(enum { ask, deny }, .agent_chat_dsh_permission, null) == .deny,
+        false, // Embedded tools always ask for individual approval.
     };
     syncAwake(app);
 }

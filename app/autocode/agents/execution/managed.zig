@@ -19,9 +19,20 @@ pub const Selection = struct {
     protocol: Protocol = .openai_chat,
     reasoning: bool = false,
     efforts: u8 = 0,
+    tools: bool = false,
+    private_files: []const []const u8 = &.{},
 
+    /// All copied data belongs to the turn arena.
     pub fn clone(self: Selection, a: Allocator) Allocator.Error!Selection {
-        return .{ .dir = self.dir, .id = self.id, .name = try a.dupe(u8, self.name), .url = try a.dupe(u8, self.url), .model = try a.dupe(u8, self.model), .key = try a.dupe(u8, self.key), .protocol = self.protocol, .reasoning = self.reasoning, .efforts = self.efforts };
+        var copy = self;
+        copy.name = try a.dupe(u8, self.name);
+        copy.url = try a.dupe(u8, self.url);
+        copy.model = try a.dupe(u8, self.model);
+        copy.key = try a.dupe(u8, self.key);
+        const files = try a.alloc([]const u8, self.private_files.len);
+        for (self.private_files, files) |path, *dest| dest.* = try a.dupe(u8, path);
+        copy.private_files = files;
+        return copy;
     }
 };
 
@@ -32,6 +43,12 @@ pub const Launch = struct {
     args: []const []const u8,
 
     pub fn init(a: Allocator, io: Io, parent: *const Map, backend: Backend, source: Selection) !Launch {
+        const suffix: []const u8 = switch (backend) {
+            .pi => ".mjs",
+            .omp => ".ts",
+            .dsh => ".yml",
+            .embedded => return error.UnsupportedBackend,
+        };
         var resolved = source;
         resolved.url = try provider.launchBaseUrl(a, source.url);
         if (source.protocol == .anthropic_messages) {
@@ -52,12 +69,6 @@ pub const Launch = struct {
         }
         try env.put(env_key, secret);
         const route = try std.fmt.allocPrint(a, "autocode-{d}", .{source.id});
-        const model_id = try std.fmt.allocPrint(a, "{s}/{s}", .{ route, source.model });
-        const suffix: []const u8 = switch (backend) {
-            .pi => ".mjs",
-            .omp => ".ts",
-            .dsh => ".yml",
-        };
         var nonce: [16]u8 = undefined;
         try io.randomSecure(&nonce);
         const filename = try std.fmt.allocPrint(a, "agent-launch-{s}{s}", .{ &std.fmt.bytesToHex(nonce, .lower), suffix });
@@ -72,8 +83,12 @@ pub const Launch = struct {
         try encode(a, &writer.interface, backend, resolved, route);
         try writer.interface.flush();
         const args = switch (backend) {
-            .pi, .omp => try a.dupe([]const u8, &.{ if (backend == .pi) "--extension" else "-e", path, "--model", model_id }),
+            .pi, .omp => blk: {
+                const model_id = try std.fmt.allocPrint(a, "{s}/{s}", .{ route, source.model });
+                break :blk try a.dupe([]const u8, &.{ if (backend == .pi) "--extension" else "-e", path, "--model", model_id });
+            },
             .dsh => try a.dupe([]const u8, &.{ "--patch", path }),
+            .embedded => unreachable,
         };
         return .{ .dir = source.dir, .filename = filename, .env = env, .args = args };
     }
@@ -134,4 +149,18 @@ fn encode(a: Allocator, out: *Io.Writer, backend: Backend, source: Selection, ro
         try std.json.Stringify.value(.{ .name = source.name, .baseUrl = source.url, .api = api, .apiKey = env_key, .auth = "apiKey", .authHeader = source.protocol != .anthropic_messages, .models = .{item} }, .{}, out);
     }
     try out.writeAll("); }\n");
+}
+
+test "turn selection owns the private file list and paths" {
+    const t = std.testing;
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    var path = "private.txt".*;
+    var files = [_][]const u8{ &path, "second.txt" };
+    const source: Selection = .{ .dir = .cwd(), .id = 7, .name = "test", .url = "", .model = "fixture", .key = "", .private_files = &files };
+    const copy = try source.clone(arena.allocator());
+    path[0] = 'X';
+    files[1] = "other.txt";
+    try t.expectEqualStrings("private.txt", copy.private_files[0]);
+    try t.expectEqualStrings("second.txt", copy.private_files[1]);
 }

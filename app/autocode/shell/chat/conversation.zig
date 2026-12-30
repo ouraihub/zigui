@@ -58,13 +58,6 @@ pub const Session = struct {
         return .{ .id = id, .provider = if (model.provider) |p| try a.dupe(u8, p) else null };
     }
 
-    fn sameModel(a: events.ModelChoice, b: events.ModelChoice) bool {
-        return std.mem.eql(u8, a.id, b.id) and if (a.provider) |provider|
-            if (b.provider) |other| std.mem.eql(u8, provider, other) else false
-        else
-            b.provider == null;
-    }
-
     fn deinit(self: *Session) void {
         self.transcript.deinit();
         if (self.model) |model| freeModel(model, self.draft.allocator);
@@ -92,6 +85,8 @@ pub const Session = struct {
 };
 
 pub const Conversation = struct {
+    const backend_count = std.enums.values(events.Backend).len;
+
     allocator: Allocator,
     // The first session is inline so opening the conversation never allocates.
     first: Session,
@@ -100,17 +95,16 @@ pub const Conversation = struct {
     active: usize = 0,
     search: ui.EditBuffer,
     default_backend: ?events.Backend = null,
-    /// Visibility of Pi, OMP, and DSH in the new-chat menu. Local notes remain available.
-    enabled_backends: [3]bool = .{ true, true, true },
-    deny_requests: [3]bool = @splat(false),
+    enabled_backends: [backend_count]bool = @splat(true),
+    deny_requests: [backend_count]bool = @splat(false),
     compact_transcript: bool = false,
     markdown_resources: ?@import("../editor/markdown/actions.zig").Resources = null,
     compact_model_picker: bool = false,
     dictation: bool = false,
     dictation_target: ?ui.Id = null,
     default_effort: enum { last_used, off, minimal, low, medium, high, xhigh, max } = .last_used,
-    last_effort: [3]?events.Effort = @splat(null),
-    sources: [3]?u32 = @splat(null),
+    last_effort: [backend_count]?events.Effort = @splat(null),
+    sources: [backend_count]?u32 = @splat(null),
     sidebar_menu: bool = false,
     central_menu: bool = false,
     open_services: bool = false,
@@ -184,6 +178,10 @@ pub const Conversation = struct {
     pub fn submission(self: *Conversation, index: usize, retry: bool) ?Submission {
         if (self.running != null or self.agent_availability != .ready) return null;
         const session = self.sessionAt(index);
+        if (session.backend == .embedded) {
+            if ((session.source orelse 0) == 0) return null;
+            if (session.model) |model| if (model.provider != null or model.id.len == 0) return null;
+        }
         const prompt = if (retry) session.transcript.lastPrompt() else std.mem.trim(u8, session.draft.text(), " \t\r\n");
         if (prompt.len == 0 or (retry and !session.retry_enabled)) return null;
         return .{
@@ -191,7 +189,7 @@ pub const Conversation = struct {
             .source = session.source,
             .model = session.model,
             .effort = if (session.backend == .omp and session.source == null and session.model == null) null else session.effort,
-            .omp_permission = if (session.deny_requests) .ask else session.omp_permission,
+            .omp_permission = if (session.deny_requests or session.backend == .embedded) .ask else session.omp_permission,
             .prompt = prompt,
         };
     }
@@ -365,7 +363,7 @@ pub const Conversation = struct {
     }
 
     /// Draws the model picker with read-only catalog entries. All settings stay per chat.
-    pub fn drawModels(self: *Conversation, c: *ui.Context, locale: Locale, providers: []const Provider, disabled: bool) void {
+    pub fn drawModels(self: *Conversation, c: *ui.Context, locale: Locale, provider: ?Provider, disabled: bool) void {
         const session = self.sessionAtMut(self.active);
         if (self.model_popup_session != self.active) {
             self.model_popup.deinit();
@@ -373,10 +371,6 @@ pub const Conversation = struct {
             self.model_popup_session = self.active;
         }
         const backend = session.backend orelse return;
-        const provider: ?Provider = if (session.source) |id| found: {
-            for (providers) |p| if (p.id == id) break :found p;
-            break :found null;
-        } else null;
         var favorites: std.ArrayList(events.ModelChoice) = .empty;
         for (self.model_favorites.items) |entry| {
             if (entry.backend == backend and entry.source == session.source)
@@ -386,7 +380,7 @@ pub const Conversation = struct {
             .locale = locale,
             .backend = backend,
             .icons = .{ .cache = self.icons },
-            .native = if (session.source != null) .failed else self.native_models,
+            .native = if (backend == .omp and session.source == null) self.native_models else .idle,
             .managed = provider,
             .selection = session.model,
             .effort = session.effort,
@@ -395,9 +389,12 @@ pub const Conversation = struct {
             .permission_locked = self.agent_availability == .restricted_workspace,
             .favorites = favorites.items,
             .compact = self.compact_model_picker,
-            .disabled = disabled or (session.source != null and (provider == null or
-                !provider.?.enabled or provider.?.lines.len == 0 or
-                provider.?.enabledKeyCount() == 0)) or (session.source == null and backend != .omp),
+            .disabled = disabled or (if (backend == .embedded)
+                provider == null
+            else if (session.source == null)
+                backend != .omp
+            else
+                provider == null or !provider.?.enabled or provider.?.lines.len == 0 or provider.?.enabledKeyCount() == 0),
         }) orelse return;
         self.applyModelIntent(session, backend, provider, intent) catch {
             session.submit_failed = true;
@@ -440,7 +437,7 @@ pub const Conversation = struct {
             .favorite => |picked| {
                 for (self.model_favorites.items, 0..) |favorite, index| {
                     if (favorite.backend == backend and favorite.source == session.source and
-                        Session.sameModel(favorite.choice, picked))
+                        model_catalog.same(favorite.choice, picked))
                     {
                         Session.freeModel(self.model_favorites.swapRemove(index).choice, self.allocator);
                         return;

@@ -14,6 +14,7 @@ pub const Resolved = struct { argv: []const []const u8, display: []const u8, man
 /// Allocations belong to the caller's arena.
 pub fn resolve(gpa: Allocator, io: Io, env: *const Map, config: ?Dir, backend: events.Backend) !Resolved {
     const names: struct { override: []const u8, exe: []const u8, args: []const []const u8 } = switch (backend) {
+        .embedded => return error.UnsupportedBackend,
         .pi => .{ .override = "PI_EXECUTABLE", .exe = "pi.exe", .args = &.{ "--mode", "rpc" } },
         .omp => .{ .override = "OMP_EXECUTABLE", .exe = "omp.exe", .args = &.{ "--mode", "rpc-ui" } },
         .dsh => .{ .override = "DSH_EXECUTABLE", .exe = "dsh.exe", .args = &.{ "--profile", "acp" } },
@@ -36,26 +37,27 @@ pub fn resolve(gpa: Allocator, io: Io, env: *const Map, config: ?Dir, backend: e
         var root = try dir.openDir(io, catalog.directory, .{ .follow_symlinks = false });
         defer root.close(io);
         if ((try root.stat(io)).kind != .directory) return error.InstallationChanged;
-        const script = (try packages.managed.locate(gpa, io, root, catalog.spec(backend))) orelse break :managed;
+        const script = (try packages.managed.locate(gpa, io, root, try catalog.spec(backend))) orelse break :managed;
         if (!std.ascii.endsWithIgnoreCase(script, ".js") and !std.ascii.endsWithIgnoreCase(script, ".mjs") and
             !std.ascii.endsWithIgnoreCase(script, ".cjs")) return error.InvalidExecutable;
-        const runtime = (try find(gpa, io, env, catalog.runtime(backend))) orelse return error.RuntimeMissing;
+        const runtime = (try find(gpa, io, env, try catalog.runtime(backend))) orelse return error.RuntimeMissing;
         return .{ .argv = try std.mem.concat(gpa, []const u8, &.{ &.{ runtime, script }, names.args }), .display = script, .managed = true };
     }
     if (backend != .omp) if (try find(gpa, io, env, names.exe)) |exe| {
         return .{ .argv = try std.mem.concat(gpa, []const u8, &.{ &.{exe}, names.args }), .display = exe };
     };
-    const runtime: []const u8, const entries: []const []const u8 = switch (backend) {
-        .pi => .{ "node.exe", &.{
+    const entries: []const []const u8 = switch (backend) {
+        .embedded => unreachable,
+        .pi => &.{
             "node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
             "node_modules/@mariozechner/pi-coding-agent/dist/cli.js",
-        } },
-        .omp => .{ "bun.exe", &.{"node_modules/@oh-my-pi/pi-coding-agent/dist/cli.js"} },
-        .dsh => .{ "node.exe", &.{"node_modules/@deepseek-ai/dsh/lib/bin.js"} },
+        },
+        .omp => &.{"node_modules/@oh-my-pi/pi-coding-agent/dist/cli.js"},
+        .dsh => &.{"node_modules/@deepseek-ai/dsh/lib/bin.js"},
     };
     for (entries) |entry| {
         if (try find(gpa, io, env, entry)) |script| {
-            const executable = (try find(gpa, io, env, runtime)) orelse return error.FileNotFound;
+            const executable = (try find(gpa, io, env, try catalog.runtime(backend))) orelse return error.FileNotFound;
             return .{ .argv = try std.mem.concat(gpa, []const u8, &.{ &.{ executable, script }, names.args }), .display = script };
         }
     }

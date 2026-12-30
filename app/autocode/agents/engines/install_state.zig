@@ -1,4 +1,9 @@
 //! Desktop-safe engine inventory and operation results. No package manager implementation.
+const Backend = @import("../events.zig").Backend;
+
+/// Order matches the external Backend indices in the v1 partner preferences.
+pub const external_backends = [_]Backend{ .pi, .omp, .dsh };
+
 pub const Inventory = struct {
     path: ?[]const u8 = null,
     managed: bool = false,

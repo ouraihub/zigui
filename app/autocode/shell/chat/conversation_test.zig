@@ -316,6 +316,55 @@ test "backend selection sends only a host intent and retry preserves the prompt 
     try t.expectError(error.StaleTurn, chat.apply(run, .{ .text_delta = "late" }));
 }
 
+test "Embedded requires its own managed source and submits the selected chat model" {
+    const t = std.testing;
+    const View = struct {
+        fn draw(chat: *Conversation, c: *ui.Context) void {
+            const column = ui.div(c).sizeFull();
+            defer column.end();
+            _ = chat.newMenu(c, .en, true);
+            _ = chat.view(c, .en, .{ .providers = &.{.{
+                .id = 7,
+                .name = "Managed",
+                .enabled = true,
+                .lines = &.{"https://example.invalid"},
+                .keys = &.{.{ .id = 1 }},
+                .models = &.{ .{ .id = "first" }, .{ .id = "second" } },
+            }} });
+        }
+    };
+    var chat = Conversation.init(t.allocator);
+    defer chat.deinit();
+    chat.default_backend = .omp;
+    chat.agent_availability = .ready;
+    chat.sources[@backingInt(events.Backend.omp)] = 7;
+    var tester = try ui.Tester.init(t.allocator, .{ .size = .{ .w = 720, .h = 580 } });
+    defer tester.deinit();
+    const view = ui.View.init(&chat, View.draw);
+    tester.frame(view);
+    try tester.click("New Chat");
+    try tester.click("Embedded");
+    try t.expectEqual(events.Backend.embedded, chat.activeBackend().?);
+    try tester.click("Write a message…");
+    tester.typeText("draft");
+    tester.key(.enter, .{});
+    try t.expect(chat.intent == null and chat.submission(chat.active, false) == null);
+    try t.expect((try tester.node("Embedded · Source unavailable")).semantic.button.disabled);
+    try t.expect((try tester.node("Send to agent")).semantic.button.disabled);
+    chat.sources[@backingInt(events.Backend.embedded)] = 7;
+    const index = try chat.newSession(.embedded);
+    try chat.sessionAtMut(index).draft.setText("send");
+    tester.frame(view);
+    try tester.click("Embedded · Managed / first");
+    try t.expect(!chat.model_refresh and !tester.has("Native"));
+    try t.expect((try tester.node("Permissions")).semantic.button.disabled);
+    try tester.click("second (second)");
+    const request = chat.submission(index, false).?;
+    try t.expectEqual(@as(u32, 7), request.source.?);
+    try t.expectEqualStrings("second", request.model.?.id);
+    try t.expect(request.model.?.provider == null);
+}
+
 test "Agent Chat expands tool previews and counts separate thoughts and failures" {
     const t = std.testing;
     const View = struct {

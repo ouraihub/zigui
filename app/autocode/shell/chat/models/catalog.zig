@@ -42,6 +42,20 @@ pub const Row = struct {
     }
 };
 
+/// An embedded session must stay bound to a usable managed chat source.
+pub fn sessionSource(backend: ?events.Backend, id: ?u32, providers: []const Provider) ?Provider {
+    const source = id orelse return null;
+    for (providers) |p| {
+        if (p.id != source) continue;
+        if (backend != .embedded) return p;
+        if (source == 0) return null;
+        if (!p.enabled or p.lines.len == 0 or p.enabledKeyCount() == 0) return null;
+        for (p.models) |model| if (model.settings.purpose == .chat) return p;
+        return null;
+    }
+    return null;
+}
+
 /// Resolve the trigger label and supported efforts from the current source.
 pub fn selectedRow(p: Props) ?Row {
     if (p.managed) |provider| {
@@ -84,6 +98,7 @@ pub fn matchingRows(
 ) std.ArrayList(Row) {
     const query = std.mem.trim(u8, search, " \t\r\n");
     var rows: std.ArrayList(Row) = .empty;
+    if (p.backend == .embedded and p.managed == null) return rows;
     const label: []const u8 = if (p.managed != null)
         (if (p.locale == .zh_cn) "来源默认" else "Source default")
     else
@@ -142,6 +157,33 @@ pub fn same(a: ?events.ModelChoice, b: ?events.ModelChoice) bool {
     if (!eql(u8, x.id, y.id)) return false;
     const provider = x.provider orelse return y.provider == null;
     return eql(u8, provider, y.provider orelse return false);
+}
+
+test "Embedded rejects missing or unusable sources even with a native catalog" {
+    const t = std.testing;
+    var provider: Provider = .{
+        .id = 7,
+        .name = "Managed",
+        .enabled = true,
+        .lines = &.{"https://example.invalid"},
+        .keys = &.{.{ .id = 1 }},
+        .models = &.{.{ .id = "image", .settings = .{ .purpose = .image } }},
+    };
+    try t.expect(sessionSource(.embedded, 7, &.{provider}) == null);
+    provider.models = &.{.{ .id = "chat" }};
+    try t.expect(sessionSource(.embedded, 8, &.{provider}) == null);
+    provider.keys = &.{.{ .id = 1, .enabled = false }};
+    try t.expect(sessionSource(.embedded, 7, &.{provider}) == null);
+    const props: Props = .{
+        .locale = .en,
+        .backend = .embedded,
+        .native = .{ .ready = &.{.{ .id = "chat", .provider = "native", .label = "Native" }} },
+        .selection = .{ .id = "chat", .provider = "native" },
+    };
+    try t.expect(selectedRow(props) == null);
+    var rows = matchingRows(t.allocator, props, "", false);
+    defer rows.deinit(t.allocator);
+    try t.expect(rows.items.len == 0);
 }
 
 test "managed default and explicit selection are chat-only" {

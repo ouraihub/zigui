@@ -3,11 +3,12 @@ const events = @import("autocode_agent_events");
 const Backend = events.Backend;
 const Locale = @import("autocode_i18n").Locale;
 
-pub fn backendLabel(backend: Backend) []const u8 {
+pub fn backendLabel(locale: Locale, backend: Backend) []const u8 {
     return switch (backend) {
         .pi => "Pi",
         .omp => "OMP",
         .dsh => "DSH",
+        .embedded => if (locale == .zh_cn) "内嵌引擎" else "Embedded",
     };
 }
 

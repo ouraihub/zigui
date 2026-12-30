@@ -44,7 +44,12 @@ pub fn main(init: std.process.Init) !void {
     var out_buf: [4096]u8 = undefined;
     var output = std.Io.File.stdout().writerStreaming(init.io, &out_buf);
     const wire: Wire = .{ .input = &reader, .output = &output.interface, .gpa = init.gpa };
-    if (std.mem.eql(u8, args[1], "--profile") and std.mem.eql(u8, args[2], "acp")) return dsh(wire);
+    if (std.mem.eql(u8, args[1], "--profile") and std.mem.eql(u8, args[2], "acp")) {
+        if (args.len == 3) return dsh(wire, false);
+        if (args.len != 5 or !std.mem.eql(u8, args[3], "--patch")) return error.WrongManagedModel;
+        try checkDshPatch(init, args[4]);
+        return dsh(wire, true);
+    }
     if (!std.mem.eql(u8, args[1], "--mode")) return error.WrongMode;
     if (std.mem.eql(u8, args[2], "rpc")) {
         const managed = args.len == 7;
@@ -244,7 +249,27 @@ fn update(wire: Wire, value: anytype) !void {
     try wire.send(.{ .jsonrpc = "2.0", .method = "session/update", .params = .{ .sessionId = "acp-test", .update = value } });
 }
 
-fn dsh(wire: Wire) !void {
+fn checkDshPatch(init: std.process.Init, path: []const u8) !void {
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(init.io, path, init.gpa, .limited(4096));
+    defer init.gpa.free(bytes);
+    const parsed = try std.json.parseFromSlice(std.json.Value, init.gpa, bytes, .{});
+    defer parsed.deinit();
+    if (parsed.value != .array or parsed.value.array.items.len != 2) return error.WrongPatch;
+    const llm, const acp = parsed.value.array.items[0..2].*;
+    const provider = get(get(get(llm, "config"), "providers"), "autocode-7");
+    const models = get(provider, "models");
+    const route = get(acp, "config");
+    if (!equal(get(llm, "id"), "llm-pi-ai") or !equal(get(acp, "id"), "acp") or
+        !equal(get(route, "provider"), "autocode-7") or !equal(get(route, "model"), "org/exact-model") or
+        models != .array or models.array.items.len != 1 or !equal(get(models.array.items[0], "id"), "org/exact-model") or
+        !equal(get(provider, "baseURL"), "http://127.0.0.1:8080/v1") or !equal(get(provider, "api"), "openai-completions"))
+        return error.WrongManagedModel;
+    const key = "AUTOCODE_MANAGED_API_KEY";
+    if (!equal(get(provider, "apiKeyEnv"), key) or std.mem.find(u8, bytes, "test-key") != null or
+        !std.mem.eql(u8, init.environ_map.get(key) orelse return error.MissingKey, "test-key")) return error.WrongKey;
+}
+
+fn dsh(wire: Wire, managed: bool) !void {
     const init = try wire.command("method", "initialize");
     defer init.deinit();
     try rpc(wire, get(init.value, "id"), .{ .protocolVersion = 1 });
@@ -266,19 +291,24 @@ fn dsh(wire: Wire) !void {
     try update(wire, .{ .sessionUpdate = "agent_thought_chunk", .content = .{ .type = "text", .text = "Public activity detail" } });
     try update(wire, .{ .sessionUpdate = "tool_call", .toolCallId = "tool-1", .title = "Read notes", .status = "pending", .rawInput = .{ .path = "fixture-preview.txt" } });
     try update(wire, .{ .sessionUpdate = "agent_message_chunk", .content = .{ .type = "text", .text = "# Summary\n\n" } });
-    const Option = struct { kind: []const u8, optionId: []const u8, name: []const u8 };
-    try wire.send(.{ .jsonrpc = "2.0", .id = "permission", .method = "session/request_permission", .params = .{
-        .sessionId = "acp-test",
-        .toolCall = .{ .toolCallId = "tool-1", .title = "Read notes" },
-        .options = [_]Option{ .{ .kind = "allow_always", .optionId = "always", .name = "Always" }, .{ .kind = "allow_once", .optionId = "once", .name = "Once" }, .{ .kind = "reject_once", .optionId = "deny", .name = "Deny" } },
-    } });
-    const reply = try wire.command("id", "permission");
-    defer reply.deinit();
-    const decision = get(get(reply.value, "result"), "outcome");
-    if (!equal(get(decision, "outcome"), "selected") or !equal(get(decision, "optionId"), "deny")) return error.WrongDecision;
+    if (managed) try dshPermission(wire, "permission-once", "Read notes: One-shot fixture", "once");
+    try dshPermission(wire, "permission", "Read notes", "deny");
     try update(wire, .{ .sessionUpdate = "tool_call_update", .toolCallId = "tool-1", .status = "completed", .rawOutput = "Private tool preview" });
     try update(wire, .{ .sessionUpdate = "agent_message_chunk", .content = .{ .type = "text", .text = "Denied." } });
     try rpc(wire, get(prompt.value, "id"), .{ .stopReason = "end_turn" });
+}
+
+fn dshPermission(wire: Wire, id: []const u8, title: []const u8, expected: []const u8) !void {
+    const Option = struct { kind: []const u8, optionId: []const u8, name: []const u8 };
+    try wire.send(.{ .jsonrpc = "2.0", .id = id, .method = "session/request_permission", .params = .{
+        .sessionId = "acp-test",
+        .toolCall = .{ .toolCallId = "tool-1", .title = title },
+        .options = [_]Option{ .{ .kind = "allow_always", .optionId = "always", .name = "Always" }, .{ .kind = "allow_once", .optionId = "once", .name = "Once" }, .{ .kind = "reject_once", .optionId = "deny", .name = "Deny" } },
+    } });
+    const reply = try wire.command("id", id);
+    defer reply.deinit();
+    const decision = get(get(reply.value, "result"), "outcome");
+    if (!equal(get(decision, "outcome"), "selected") or !equal(get(decision, "optionId"), expected)) return error.WrongDecision;
 }
 
 fn get(value: std.json.Value, key: []const u8) std.json.Value {

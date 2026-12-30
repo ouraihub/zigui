@@ -33,7 +33,7 @@ zig build workbench -- --config-dir $config --hidden-smoke
 | 打开项目、查找文件、查看 Git 变更 | [项目模型](project/root.zig)、[工作区宿主](host/workspace/)、[Git 视图](shell/git/) | 项目工作线程发布扫描结果；界面只展示当前工作区的快照 |
 | 编辑、保存或预览 Markdown | [编辑器宿主](host/editor/)、[编辑器视图](shell/editor/) | 输入草稿不等于磁盘内容；保存和格式化要核对文档版本 |
 | 更改设置、快捷键或主题 | [设置界面](shell/settings/)、[设置宿主](host/settings/)、[配置入口](settings/root.zig) | 切换页面不等于保存；配置写入由宿主发起 |
-| 配置模型、切换引擎、发送消息 | [模型服务](provider/root.zig)、[引擎](agents/)、[聊天界面](shell/chat/) | 模型服务提供模型和线路；Agent 引擎执行轮次。仅选择模型并不会启动引擎 |
+| 配置模型、切换引擎、发送消息 | [模型服务](features/model_services/service.zig)、[引擎](agents/)、[聊天界面](shell/chat/) | 模型服务提供模型和线路；Agent 引擎执行轮次。仅选择模型并不会启动引擎 |
 | 排查补全、跳转或诊断 | [语言服务](lsp/)、[语言服务契约](contracts/language_service.zig) | 语法高亮与 LSP 独立；当前文档、服务器许可和启动状态都影响结果 |
 | 运行终端、构建或调试 | [终端宿主](host/terminal/)、[任务宿主](host/tasks/)、[调试宿主](host/debugger/) | 宿主处理用户意图与信任判断；Windows 适配层负责原生进程和传输 |
 
@@ -82,12 +82,16 @@ flowchart TD
     A[聊天输入栏] -->|发送意图| B[轮次宿主]
     B -->|准备本轮配置| C[轮次执行器]
     C --> D[Pi / OMP / DSH 适配器]
+    C --> I[内嵌引擎 zigui_agent]
+    I -->|统一事件| B
     D -->|统一事件| B
     B --> E[会话记录]
     E --> F[消息视图]
     F -->|待授权请求| G[授权卡]
     G -->|本轮允许一次或拒绝| B
 ```
+
+新建会话选「内嵌引擎」（Embedded），使用模型服务中首个可用的受管聊天来源，在该来源内选择模型。它不是 Pi、OMP、DSH 的原生配置，不安装或启动外部引擎。没有可用来源时请先配置服务，再新建会话。仅在受信任的已打开项目中、模型允许工具时提供 `read_file` 和 `replace_text`。每次读取和修改分别授权；允许读取会把该文件的 UTF-8 正文发给所选模型。修改限本轮最近获准读取文件的一处唯一文本，版本变化时拒绝覆盖。停止不会撤销已经落盘的操作。
 
 - **输入和选择**：`shell/chat/composer/` 处理草稿与发送，`models/` 负责模型挑选，`sessions/` 管理侧栏、历史与标签。会话状态由 `conversation.zig` 持有。
 - **执行和回传**：`host/agents/turn_controller.zig` 协调界面与轮次；`agents/engines/` 负责引擎发现与启动准备，`execution/` 管理进程，`adapters/` 解释各引擎的消息。

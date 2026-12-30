@@ -1,5 +1,5 @@
 //! Provider-neutral events shared by the transport and UI-thread reducer.
-pub const Backend = enum { pi, omp, dsh };
+pub const Backend = enum { pi, omp, dsh, embedded };
 
 /// OMP's per-turn policy. Existing chats explicitly ask unless the user selects another mode.
 pub const OmpPermission = enum { ask, accept_edits, auto, full_access };

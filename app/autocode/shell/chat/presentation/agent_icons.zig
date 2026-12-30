@@ -9,6 +9,7 @@ pub fn draw(c: *ui.Context, cache: ?*ui.SvgCache, backend: Backend) void {
             .pi => pi,
             .omp => omp,
             .dsh => dsh,
+            .embedded => return ui.icon(c, .chat, null),
         }, fallback, .{});
     } else ui.icon(c, fallback, null);
 }

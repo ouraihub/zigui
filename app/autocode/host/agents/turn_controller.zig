@@ -123,6 +123,11 @@ pub const Controller = struct {
                 const env = self.env orelse return false;
                 const retry = intent == .retry;
                 const request = chat.submission(index, retry) orelse return false;
+                if (request.backend == .embedded and (source == null or request.source == null)) {
+                    chat.sourceFailed(index);
+                    waker.wake();
+                    return false;
+                }
                 if (request.source != null and (source == null or source.?.id != request.source.? or
                     (request.model != null and !std.mem.eql(u8, source.?.model, request.model.?.id))))
                 {

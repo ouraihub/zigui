@@ -7,6 +7,10 @@ const Turn = @import("execution/turn.zig").Turn;
 const io = testing.io;
 const gpa = testing.allocator;
 
+test {
+    _ = @import("execution/embedded_test.zig");
+}
+
 const Wake = struct {
     event: std.Io.Event = .unset,
     fn wake(ptr: *anyopaque) void {
@@ -16,8 +20,8 @@ const Wake = struct {
 };
 
 test "Pi OMP and DSH stream Markdown and round-trip a denied request over real pipes" {
-    var seen: [3]base.TraceId = undefined;
-    for ([_]events.Backend{ .pi, .omp, .dsh }, 0..) |backend, i| {
+    var seen: [events.install_state.external_backends.len]base.TraceId = undefined;
+    for (events.install_state.external_backends, 0..) |backend, i| {
         seen[i] = try runPeerWithSelection(backend, false, null, null, false);
         try testing.expect(std.mem.findScalar(base.TraceId, seen[0..i], seen[i]) == null);
     }
@@ -89,6 +93,39 @@ test "OMP explicit full access maps to its approval mode" {
 
 test "managed OMP projects the selected model, then checks its effective route" {
     _ = try runPeerWithSelection(.omp, false, .{ .id = "org/exact-model" }, .high, false);
+}
+
+test "managed DSH consumes the exact ACP patch and round-trips allow-once and deny over real pipes" {
+    _ = try runPeerWithSelection(.dsh, false, .{ .id = "org/exact-model" }, null, false);
+}
+
+test "embedded has no executable, launch projection, package, or engine operation" {
+    const catalog = @import("engines/catalog.zig");
+    var temp = testing.tmpDir(.{});
+    defer temp.cleanup();
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
+    try testing.expectError(error.UnsupportedBackend, catalog.spec(.embedded));
+    try testing.expectError(error.UnsupportedBackend, catalog.runtime(.embedded));
+    try testing.expectError(error.UnsupportedBackend, @import("engines/launch.zig").resolve(gpa, io, &env, temp.dir, .embedded));
+    try testing.expectError(error.UnsupportedBackend, @import("execution/managed.zig").Launch.init(gpa, io, &env, .embedded, .{
+        .dir = temp.dir,
+        .id = 7,
+        .name = "test",
+        .url = "http://localhost:8080/v1",
+        .model = "fixture",
+        .key = "not a sealed key",
+    }));
+    var manager = @import("engines/manager.zig").Manager.init(gpa, io, temp.dir, &env);
+    defer manager.deinit();
+    var wake: Wake = .{};
+    for (std.enums.values(events.install_state.Operation)) |op| {
+        try testing.expectError(error.UnsupportedBackend, manager.begin(.embedded, op, .{ .ptr = &wake, .wakeFn = Wake.wake }));
+    }
+}
+
+test {
+    _ = @import("engines/partner_settings.zig");
 }
 
 test "managed Pi reports a bad saved key as a credential failure before launching" {
@@ -180,7 +217,7 @@ test "managed launch files select the route protocol without embedding credentia
     try parent.put("OPENAI_API_KEY", "unrelated");
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
-    for ([_]events.Backend{ .pi, .omp, .dsh }) |backend| {
+    for (events.install_state.external_backends) |backend| {
         for ([_]struct { protocol: @import("autocode_model_services_contract").Protocol, wire: []const u8, url: []const u8 }{
             .{ .protocol = .openai_chat, .wire = "openai-completions", .url = "http://127.0.0.1:8080/v1" },
             .{ .protocol = .openai_responses, .wire = "openai-responses", .url = "http://127.0.0.1:8080/v1" },
@@ -225,7 +262,7 @@ test "OMP prefers the system executable and falls back to the managed install" {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
-    const spec = catalog.spec(.omp);
+    const spec = try catalog.spec(.omp);
     const package = try std.fmt.allocPrint(a, "{s}/{s}/node_modules/{s}", .{ catalog.directory, spec.id, spec.package });
     try temp.dir.createDirPath(io, package);
     try temp.dir.writeFile(io, .{
@@ -285,6 +322,7 @@ fn runPeerWithSelection(backend: events.Backend, stop: bool, model: ?events.Mode
         .pi => "PI_EXECUTABLE",
         .omp => "OMP_EXECUTABLE",
         .dsh => "DSH_EXECUTABLE",
+        .embedded => return error.UnsupportedBackend,
     };
     try env.put(name, exe);
     var cwd_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
@@ -369,6 +407,7 @@ fn runPeerWithSelection(backend: events.Backend, stop: bool, model: ?events.Mode
                 } else {
                     const decision: events.Decision = if (std.mem.endsWith(u8, item.summary, "One-shot fixture")) .allow_once else .deny;
                     try testing.expect(worker.reply(item.id, decision));
+                    try testing.expect(!worker.reply(item.id, .allow_once));
                 }
             },
             else => {},
@@ -412,7 +451,13 @@ fn runPeerWithSelection(backend: events.Backend, stop: bool, model: ?events.Mode
                 try testing.expectEqual(@as(usize, 0), collected.written().len);
                 return trace;
             }
-            try testing.expectEqual(@as(usize, if (backend == .omp and !stop) 3 else 1), permissions);
+            const expected_permissions: usize = if (stop) 1 else switch (backend) {
+                .pi => 1,
+                .omp => 3,
+                .dsh => if (managed) 2 else 1,
+                .embedded => unreachable,
+            };
+            try testing.expectEqual(expected_permissions, permissions);
             try testing.expect(saw_thought);
             try testing.expectEqual(if (stop) events.Outcome.canceled else .completed, terminal.outcome);
             try testing.expectEqualStrings(if (stop) "# Summary\n\n" else "# Summary\n\nDenied.", collected.written());

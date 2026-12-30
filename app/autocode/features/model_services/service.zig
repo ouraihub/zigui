@@ -432,6 +432,7 @@ pub const Service = struct {
             .key = key.ciphertext,
             .protocol = contractProtocol(target.route.protocol),
             .reasoning = target.profile.features.reasoning orelse false,
+            .tools = target.profile.features.tools orelse false,
             .efforts = target.profile.efforts orelse 0,
         };
     }

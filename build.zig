@@ -332,6 +332,8 @@ pub fn build(b: *std.Build) void {
         markdown,
         diagram,
         provider,
+        ai,
+        agent,
         provider_step,
         toml,
         suites,

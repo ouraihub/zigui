@@ -2,6 +2,7 @@
 //! a selected provider still exists and is enabled before launching a backend.
 const std = @import("std");
 pub const Backend = @import("autocode_agent_events").Backend;
+const external_backends = @import("autocode_agent_events").install_state.external_backends;
 
 pub const file_name = "coding-partners.json";
 const version = 1;
@@ -9,8 +10,8 @@ const max_file_bytes = 4096;
 
 pub const Settings = struct {
     default_backend: Backend = .pi,
-    /// Indexed by Backend. Null preserves the backend's official configuration.
-    sources: [3]?u32 = @splat(null),
+    /// External backend indices only. Null preserves the engine's official configuration.
+    sources: [external_backends.len]?u32 = @splat(null),
 };
 
 /// Missing file means defaults. Reject malformed and unsupported preferences
@@ -49,9 +50,10 @@ fn decode(gpa: std.mem.Allocator, bytes: []const u8) !Settings {
     var settings: Settings = .{
         .default_backend = std.meta.stringToEnum(Backend, default.string) orelse return error.InvalidPartnerSettings,
     };
+    if (settings.default_backend == .embedded) return error.InvalidPartnerSettings;
     const sources = root.object.get("sources") orelse return error.InvalidPartnerSettings;
     if (sources != .object or sources.object.count() != settings.sources.len) return error.InvalidPartnerSettings;
-    inline for ([_]Backend{ .pi, .omp, .dsh }) |backend| {
+    inline for (external_backends) |backend| {
         const value = sources.object.get(@tagName(backend)) orelse return error.InvalidPartnerSettings;
         settings.sources[@backingInt(backend)] = switch (value) {
             .null => null,
@@ -68,6 +70,7 @@ fn decode(gpa: std.mem.Allocator, bytes: []const u8) !Settings {
 /// Publish the complete versioned file with one atomic replacement. No source
 /// credentials, executable paths, or provider metadata are persisted here.
 pub fn save(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, settings: Settings) !void {
+    if (settings.default_backend == .embedded) return error.InvalidPartnerSettings;
     for (settings.sources) |id| if (id == 0) return error.InvalidPartnerSettings;
     const bytes = try std.json.Stringify.valueAlloc(gpa, .{
         .version = version,
@@ -95,6 +98,7 @@ test "partner settings round trip and failed save leaves prior preferences intac
     try save(t.allocator, t.io, tmp.dir, choice);
     try t.expectEqual(choice, try load(t.allocator, t.io, tmp.dir));
     try t.expectError(error.InvalidPartnerSettings, save(t.allocator, t.io, tmp.dir, .{ .sources = .{ null, 0, null } }));
+    try t.expectError(error.InvalidPartnerSettings, save(t.allocator, t.io, tmp.dir, .{ .default_backend = .embedded }));
     try t.expectEqual(choice, try load(t.allocator, t.io, tmp.dir));
 }
 
@@ -105,5 +109,9 @@ test "partner settings reject invalid defaults and managed IDs" {
         try t.expectError(error.InvalidPartnerSettings, decode(t.allocator, prefix ++ id ++ "}}"));
     }
     try t.expectError(error.InvalidPartnerSettings, decode(t.allocator, "{\"version\":1,\"default_backend\":\"other\",\"sources\":{}}"));
+    try t.expectError(error.InvalidPartnerSettings, decode(t.allocator,
+        \\{"version":1,"default_backend":"embedded","sources":{"pi":null,"omp":null,"dsh":7}}
+    ));
+    try t.expectError(error.InvalidPartnerSettings, decode(t.allocator, prefix ++ "null,\"embedded\":7}}"));
     try t.expectError(error.UnsupportedPartnerSettingsVersion, decode(t.allocator, "{\"version\":2}"));
 }

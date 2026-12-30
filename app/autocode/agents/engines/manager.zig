@@ -23,7 +23,7 @@ pub const Manager = struct {
     /// Inventory is replaced only after a completed operation.
     inventory: std.heap.ArenaAllocator,
     previous: ?std.heap.ArenaAllocator = null,
-    rows: [3]state.Inventory = @splat(.{}),
+    rows: [state.external_backends.len]state.Inventory = @splat(.{}),
     job: ?*Job = null,
     prepared: ?*Job = null,
 
@@ -53,7 +53,7 @@ pub const Manager = struct {
         self.previous = self.inventory;
         self.inventory = .init(self.gpa);
         const a = self.inventory.allocator();
-        for (std.enums.values(Backend), &self.rows) |backend, *row| {
+        for (state.external_backends, &self.rows) |backend, *row| {
             row.* = .{};
             const command = launch.resolve(a, self.io, self.env, self.dir, backend) catch continue;
             row.* = .{ .path = command.display, .managed = command.managed };
@@ -66,6 +66,7 @@ pub const Manager = struct {
     }
 
     pub fn begin(self: *Manager, backend: Backend, op: state.Operation, waker: base.Waker) !void {
+        if (backend == .embedded) return error.UnsupportedBackend;
         if (self.job != null) return error.EngineManagementBusy;
         const prior = self.prepared;
         const request: Request = switch (op) {
@@ -153,7 +154,7 @@ const Job = struct {
 
     fn execute(self: *Job) !Result {
         const a = self.arena.allocator();
-        const spec = catalog.spec(self.backend);
+        const spec = try catalog.spec(self.backend);
         const env = self.env;
         switch (self.request) {
             .install => {

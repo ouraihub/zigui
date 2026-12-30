@@ -99,5 +99,6 @@ pub const LaunchSource = struct {
     key: []const u8,
     protocol: Protocol,
     reasoning: bool,
+    tools: bool,
     efforts: u8,
 };

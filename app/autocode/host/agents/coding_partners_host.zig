@@ -24,8 +24,14 @@ pub fn update(self: *Workbench, waker: base.Waker) void {
             dismissRemoval(self);
             return;
         },
-        .set_default => |backend| next.default_backend = backend,
-        .set_source => |choice| next.sources[@backingInt(choice.backend)] = choice.provider_id,
+        .set_default => |backend| {
+            if (backend == .embedded) return;
+            next.default_backend = backend;
+        },
+        .set_source => |choice| {
+            if (choice.backend == .embedded) return;
+            next.sources[@backingInt(choice.backend)] = choice.provider_id;
+        },
     }
     const dir = self.config_dir orelse return;
     partner_settings.save(self.allocator, self.io, dir, next) catch {
@@ -78,6 +84,7 @@ fn startEngineOperation(
     op: engine_events.install_state.Operation,
     waker: base.Waker,
 ) void {
+    if (backend == .embedded) return;
     const manager = self.engine_manager orelse return;
     const partners = &self.shell.preferences.partners;
     if (partners.operation != null) return;

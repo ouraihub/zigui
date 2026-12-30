@@ -229,7 +229,10 @@ fn validateRoot(root: Root) !void {
             if ((row.source == null) != (model.provider != null)) return error.InvalidHistory;
             if (model.provider) |provider| if (provider.len == 0 or !validText(provider, 512)) return error.InvalidHistory;
         }
-        if ((row.effort != null or row.omp_permission != .ask) and row.backend != .omp) return error.InvalidHistory;
+        if (row.omp_permission != .ask and row.backend != .omp) return error.InvalidHistory;
+        if (row.effort != null and row.backend != .omp and row.backend != .embedded) return error.InvalidHistory;
+        if (row.backend == .embedded and (row.native_id != null or (row.model != null and row.source == null)))
+            return error.InvalidHistory;
         var transcript_bytes: usize = 0;
         for (row.entries) |entry| {
             if (entry.text.len > max_text_bytes - transcript_bytes or !std.unicode.utf8ValidateSlice(entry.text)) return error.InvalidHistory;
@@ -262,6 +265,34 @@ fn fingerprint(row: PersistSession) u64 {
 
 fn validText(text: []const u8, limit: usize) bool {
     return text.len <= limit and std.unicode.utf8ValidateSlice(text) and std.mem.indexOfScalar(u8, text, 0) == null;
+}
+
+test "local chat history keeps legacy engines and expired approvals separate from embedded" {
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const fixture =
+        \\{"version":1,"sessions":[
+        \\{"id":"00000000000000000000000000000001","backend":"pi","draft":"pi"},
+        \\{"id":"00000000000000000000000000000002","backend":"omp","omp_permission":"auto"},
+        \\{"id":"00000000000000000000000000000003","backend":"dsh","source":7},
+        \\{"id":"00000000000000000000000000000004","backend":"embedded","source":7,
+        \\"model":{"id":"fixture"},"entries":[{"kind":"permission","text":"read","status":"pending"}]}]}
+    ;
+    try tmp.dir.writeFile(t.io, .{ .sub_path = file_name, .data = fixture });
+    var history = History.init(t.allocator, t.io, tmp.dir);
+    defer history.deinit();
+    var chat = shell.Conversation.init(t.allocator);
+    defer chat.deinit();
+    try history.load(&chat);
+    for ([_]events.Backend{ .pi, .omp, .dsh, .embedded }, 1..) |engine, i|
+        try t.expectEqual(engine, chat.sessionAt(i).backend.?);
+    try t.expectEqualStrings("pi", chat.sessionAt(1).draft.text());
+    try t.expectEqual(events.OmpPermission.auto, chat.sessionAt(2).omp_permission);
+    try t.expectEqual(7, chat.sessionAt(3).source.?);
+    const restored = chat.sessionAt(4);
+    try t.expectEqualStrings("fixture", restored.model.?.id);
+    try t.expect(restored.transcript.transcript()[0].permission.status == .expired);
 }
 
 test "local chat history refuses malformed input without replacing it" {

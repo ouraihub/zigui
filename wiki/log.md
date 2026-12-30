@@ -233,3 +233,7 @@ G3 本地组合：记录 [Mermaid 引擎选择](active/decisions/autocode.diagra
 ## [2026-12-30] update | agent.dispatch
 
 基线 `bcef50a`。[逐轮请求](active/decisions/agent.dispatch.md)保留宿主模型参数、用量和引用，工具额度耗尽后停止声明。验证入口：`zig build test-agent test-ai`。
+
+## [2026-12-30] add | autocode.embedded
+
+基线 `75fb8bc`。[内嵌引擎](active/decisions/autocode.embedded.md)仅通过受管模型执行，新会话显式选择，项目读取和修改分别授权。验证入口：`zig build test-agent-backends test-autocode-agent-chat test-autocode-backend`。

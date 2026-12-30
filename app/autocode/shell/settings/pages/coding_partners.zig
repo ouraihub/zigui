@@ -20,7 +20,7 @@ pub const Action = union(enum) {
 
 pub const Page = struct {
     /// Engine paths borrow the host's inventory until refresh.
-    engines: [3]install.Inventory = @splat(.{}),
+    engines: [install.external_backends.len]install.Inventory = @splat(.{}),
     engine_management: bool = false,
     operation: ?struct { backend: Backend, kind: install.Operation } = null,
     notice: ?struct { backend: Backend, kind: install.Notice } = null,
@@ -29,8 +29,8 @@ pub const Page = struct {
     /// Borrowed provider catalog. The page never reads credentials.
     providers: []const Provider = &.{},
     default_backend: Backend = .pi,
-    /// Confirmed provider IDs indexed by Backend; null means Official.
-    sources: [3]?u32 = @splat(null),
+    /// Confirmed provider IDs for external engines only; null means Official.
+    sources: [install.external_backends.len]?u32 = @splat(null),
     save_failed: bool = false,
     /// Host consumes and clears this after draw.
     action: ?Action = null,
@@ -53,9 +53,10 @@ pub const Page = struct {
         {
             const rail = ui.div(c).row().wFull().gap(m.gap).shrink(0);
             defer rail.end();
-            for ([_]Backend{ .pi, .omp, .dsh }) |backend| self.engineCard(c, locale, backend);
+            for (install.external_backends) |backend| self.engineCard(c, locale, backend);
         }
         const backend = self.selected_backend;
+        if (backend == .embedded) return null;
         self.detail(c, locale, backend, self.engines[@backingInt(backend)]);
         const first = self.sourcePicker(c, locale, backend);
         self.drawConfirmation(c, locale);
@@ -181,6 +182,7 @@ pub const Page = struct {
             .pi => tr(locale, "Pi official", "Pi 官方"),
             .omp => tr(locale, "Oh My Pi official", "Oh My Pi 官方"),
             .dsh => tr(locale, "DeepSeek Harness official", "DeepSeek Harness 官方"),
+            .embedded => unreachable,
         };
         const needle = std.mem.trim(u8, self.query.?.text(), " \t\r\n");
         var shown = false;
@@ -234,6 +236,7 @@ fn name(backend: Backend) []const u8 {
         .pi => "Pi",
         .omp => "Oh My Pi",
         .dsh => "DeepSeek Harness",
+        .embedded => unreachable,
     };
 }
 

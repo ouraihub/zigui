@@ -42,7 +42,18 @@ pub fn draw(
         session.reveal_end = true;
         c.changed = true;
     }
-    const status = composerStatus(self, session, c, locale, run);
+    const catalog = @import("../models/catalog.zig");
+    const provider = catalog.sessionSource(session.backend, session.source, sources.providers);
+    const source_ready = session.backend != .embedded or catalog.selectedRow(.{
+        .locale = locale,
+        .backend = .embedded,
+        .managed = provider,
+        .selection = session.model,
+    }) != null;
+    const status = if (!source_ready and run == null)
+        locale.text(.agent_source_unavailable)
+    else
+        composerStatus(self, session, c, locale, run);
     if (status) |notice| {
         const row = ui.div(c).row().wFull().gap(m.gap).itemsCenter();
         defer row.end();
@@ -105,7 +116,7 @@ pub fn draw(
         session.completion.reference_requested = true;
         c.changed = true;
     }
-    self.drawModels(c, locale, sources.providers, sources.picker_blocked);
+    self.drawModels(c, locale, provider, sources.picker_blocked);
     ui.spacer(c);
     if (self.dictation) {
         const voice_label = tr(locale, "Windows voice typing", "Windows 语音输入");
@@ -138,7 +149,7 @@ pub fn draw(
     const draft = std.mem.trim(u8, session.draft.text(), " \t\r\n");
     const live = session.backend != null;
     const phase = session.transcript.phase;
-    const can_run = self.agent_availability == .ready and self.running == null;
+    const can_run = source_ready and self.agent_availability == .ready and self.running == null;
     const can_add = draft.len != 0 and phase != .running and phase != .waiting and
         (!live or can_run);
     if (live and can_run and session.retry_enabled and

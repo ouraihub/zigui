@@ -14,7 +14,7 @@ pub fn sessionTitle(self: *const Conversation, c: *ui.Context, locale: Locale, i
     const session = self.sessionAt(index);
     if (session.kind == .codex_replay) return locale.text(.codex_replay);
     if (session.kind == .replay_failed) return locale.text(.codex_replay_failed);
-    const backend_name = if (session.backend) |backend| backendLabel(backend) else null;
+    const backend_name = if (session.backend) |backend| backendLabel(locale, backend) else null;
     const title = session.title_override orelse blk: {
         for (session.transcript.transcript()) |*entry| {
             if (entry.* != .user) continue;
@@ -38,10 +38,10 @@ pub fn newMenu(self: *Conversation, c: *ui.Context, locale: Locale, in_sidebar: 
     const row_h = @max(28, c.text.lineHeight(.{ .size = c.theme.font_size }) + 2 * m.button_pad_y);
     var choices: [5]?events.Backend = @splat(null);
     var len: usize = 0;
-    const configured = self.default_backend;
+    const configured = if (self.default_backend == .embedded) null else self.default_backend;
     const default_choice = if (configured) |engine| if (self.enabled_backends[@backingInt(engine)]) engine else blk: {
         for (std.enums.values(events.Backend)) |candidate| {
-            if (self.enabled_backends[@backingInt(candidate)]) break :blk candidate;
+            if (candidate != .embedded and self.enabled_backends[@backingInt(candidate)]) break :blk candidate;
         }
         break :blk null;
     } else null;
@@ -68,7 +68,9 @@ pub fn newMenu(self: *Conversation, c: *ui.Context, locale: Locale, in_sidebar: 
         c.keyInt(index);
         const row = ui.div(c).row().wFull().h(row_h).px(m.gap).gap(m.gap).itemsCenter().rounded(c.theme.radius);
         defer row.end();
-        const name = if (index == 0 and default_choice != null) locale.text(.new_chat) else if (choice) |engine| backendLabel(engine) else locale.text(.agent_local);
+        const name = if (index == 0 and default_choice != null)
+            locale.text(.new_chat)
+        else if (choice) |engine| backendLabel(locale, engine) else locale.text(.agent_local);
         const it = row.interact(.{ .name = name });
         c.node(row.index).semantic = .{ .button = .{} };
         rows[index] = it.id;
@@ -116,7 +118,7 @@ fn emptyState(self: *Conversation, c: *ui.Context, locale: Locale) bool {
         c.key(@tagName(engine));
         const row = ui.div(c).row().wFull().px(m.button_pad_x).py(m.button_pad_y).gap(m.gap).itemsCenter().rounded(th.radius);
         defer row.end();
-        const name = backendLabel(engine);
+        const name = backendLabel(locale, engine);
         const accessible = (if (locale == .zh_cn)
             c.alloc().print("新建 {s} 对话", .{name})
         else

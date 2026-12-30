@@ -1,5 +1,4 @@
-//! One user-started turn in a Windows process job. Workers own the pipes and deliver
-//! events to the UI thread; the job is terminated on stop, timeout and window teardown.
+//! One user-started turn. External jobs and the embedded runner share UI events and stop policy.
 const std = @import("std");
 const base = @import("zigui_base");
 const proc = @import("zigui_proc");
@@ -31,6 +30,8 @@ pub const Turn = struct {
     mutex: Io.Mutex = .init,
     changed: Io.Condition = .init,
     child: ?*proc.Child = null,
+    embedded_active: bool = false,
+    cancel: base.CancelToken = .{},
     stop_reason: ?events.Outcome = null,
     result: ?Result = null,
     catalog_state: events.Catalog = .idle,
@@ -53,46 +54,13 @@ pub const Turn = struct {
     const max_approval_ms = 5 * 60 * 1000;
     const max_discovery_ms = 5_000;
     const TimeoutReason = enum { idle, approval, discovery };
-    const Phase = enum { resolve, prepare, launch, rpc };
-    const FailureReason = enum { selection, credential, missing_engine, access_denied, invalid_executable, invalid_directory, launch_failed, disconnected, rejected, engine_error, protocol, out_of_memory, other };
+    const Phase = @import("failure.zig").Phase;
+    const Failure = @import("failure.zig").Failure;
     pub const Result = struct {
         outcome: events.Outcome,
         failure: ?Failure = null,
     };
 
-    const Failure = struct {
-        code: base.Code,
-        phase: Phase,
-        reason: FailureReason,
-
-        fn fromError(phase: Phase, err: anyerror) Failure {
-            const reason: FailureReason = switch (err) {
-                error.SelectionFailed => .selection,
-                error.CredentialUnsealFailed, error.CredentialVaultUnavailable, error.InvalidSealedProviderKey, error.InvalidProviderKey => .credential,
-                error.FileNotFound, error.RuntimeMissing => if (phase == .resolve or phase == .launch) .missing_engine else .other,
-                error.AccessDenied => .access_denied,
-                error.InvalidExecutable => .invalid_executable,
-                error.InvalidRoot, error.InvalidWorkingDirectory => .invalid_directory,
-                error.CreateProcessFailed, error.JobSetupFailed, error.PipeSetupFailed, error.AttributeSetupFailed => .launch_failed,
-                error.UnexpectedEof, error.ReadFailed, error.WriteFailed => if (phase == .rpc) .disconnected else .other,
-                error.PromptRejected => .rejected,
-                error.Protocol => .protocol,
-                error.OutOfMemory => .out_of_memory,
-                else => .other,
-            };
-            return .{
-                .code = switch (reason) {
-                    .selection, .invalid_directory => .invalid_input,
-                    .credential, .access_denied => .unauthorized,
-                    .missing_engine, .invalid_executable, .launch_failed, .disconnected, .rejected, .protocol => .unavailable,
-                    .out_of_memory => .out_of_memory,
-                    else => .internal,
-                },
-                .phase = phase,
-                .reason = reason,
-            };
-        }
-    };
     pub const Batch = struct { len: usize, result: ?Result, trace: base.TraceId };
 
     /// `env` and `waker` must outlive deinit. cwd and prompt are copied before returning.
@@ -243,6 +211,7 @@ pub const Turn = struct {
     fn stopLocked(self: *Turn, reason: events.Outcome) void {
         if (self.stop_reason != null or self.result != null) return;
         self.stop_reason = reason;
+        self.cancel.cancel();
         if (self.child) |child| child.terminate();
         self.changed.broadcast(self.io);
     }
@@ -265,6 +234,28 @@ pub const Turn = struct {
 
     fn execute(self: *Turn, rows: *?[]const events.Model, phase: *Phase) !events.Outcome {
         const a = self.args.allocator();
+        if (self.backend == .embedded) {
+            phase.* = .prepare;
+            const source = self.source orelse return error.SelectionFailed;
+            if (self.model) |choice| {
+                if (choice.provider != null or !std.mem.eql(u8, choice.id, source.model))
+                    return error.SelectionFailed;
+            }
+            self.mutex.lockUncancelable(self.io);
+            self.embedded_active = true;
+            self.expires_at = after(Io.Clock.Timestamp.now(self.io, .awake), max_idle_ms);
+            self.mutex.unlock(self.io);
+            const timer = try std.Thread.spawn(.{}, watchdog, .{self});
+            defer {
+                self.mutex.lockUncancelable(self.io);
+                self.embedded_active = false;
+                self.changed.broadcast(self.io);
+                self.mutex.unlock(self.io);
+                timer.join();
+            }
+            phase.* = .rpc;
+            return @import("embedded.zig").run(self.gpa, self.io, source, self.cwd, self.cwd_inode, self.prompt, &self.cancel, .{ .ptr = self, .emit = emit, .permission = permission });
+        }
         const base_args = (try launch.resolve(a, self.io, self.env, self.config, self.backend)).argv;
         phase.* = .prepare;
         const omp = @import("../adapters/omp.zig");
@@ -350,6 +341,7 @@ pub const Turn = struct {
             .pi => @import("../adapters/pi.zig").run(link, self.prompt, selection),
             .omp => omp.run(link, self.prompt, selection, self.source == null, self.effort),
             .dsh => @import("../adapters/dsh.zig").run(link, self.cwd, self.prompt),
+            .embedded => unreachable,
         };
     }
 
@@ -389,7 +381,7 @@ pub const Turn = struct {
         defer guard.restore();
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        while (self.child != null and self.stop_reason == null) {
+        while ((self.child != null or self.embedded_active) and self.stop_reason == null) {
             if (self.expireLocked(.now(self.io, .awake))) return;
             self.changed.waitTimeout(self.io, &self.mutex, .{ .deadline = self.expires_at }) catch |err| switch (err) {
                 error.Timeout => {}, // Progress may have moved the deadline before we regained the lock.
@@ -476,6 +468,7 @@ test "only meaningful progress extends the turn past its original idle deadline"
     turn.io = t.io;
     turn.changed = .init;
     turn.child = null;
+    turn.cancel = .{};
     turn.stop_reason = null;
     turn.result = null;
     turn.prompt = "test prompt";
