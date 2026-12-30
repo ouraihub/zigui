@@ -2,6 +2,10 @@
 const std = @import("std");
 const ai = @import("zigui_ai");
 const agent = @import("zigui_agent");
+
+test {
+    _ = @import("recovery.zig");
+}
 const t = std.testing;
 const Allocator = std.mem.Allocator;
 const eql = std.mem.eql;

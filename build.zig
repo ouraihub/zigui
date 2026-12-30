@@ -262,9 +262,11 @@ pub fn build(b: *std.Build) void {
         },
     });
     const agent_tests = b.step("test-agent", "Check multi-step tool dispatch and approvals");
-    const agent_suite = b.addTest(.{ .root_module = agent_example });
-    check.dependOn(&agent_suite.step);
-    agent_tests.dependOn(&b.addRunArtifact(agent_suite).step);
+    for ([_]*std.Build.Module{ agent, agent_example }) |module| {
+        const suite = b.addTest(.{ .root_module = module });
+        check.dependOn(&suite.step);
+        agent_tests.dependOn(&b.addRunArtifact(suite).step);
+    }
     test_step.dependOn(agent_tests);
     const provider = b.addModule("zigui_model_provider", .{
         .root_source_file = b.path("pkg/model_provider/src/root.zig"),
