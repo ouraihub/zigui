@@ -21,7 +21,7 @@
 - 网络：[直连 GET、POST 和流式响应](active/decisions/net.direct.md)
 - 模型服务：[公共目录、重新配置与选路](active/decisions/model.provider.md) · [无窗口消费](../examples/headless/provider.zig)
 - 模型调用：[三协议单次请求与 HTTP 诊断](active/decisions/ai.chat.md) · [无窗口回环](../examples/headless/chat.zig)
-- 智能体：[工具分派、审批与恢复](active/decisions/agent.dispatch.md) · [独立消费者](../examples/headless/agent.zig) · [断流与作业恢复](../examples/headless/recovery.zig)
+- 智能体：[逐轮请求、工具分派、审批与恢复](active/decisions/agent.dispatch.md) · [独立消费者](../examples/headless/agent.zig) · [断流与作业恢复](../examples/headless/recovery.zig)
 
 - 无窗口示例：[写锁与凭据保护](../examples/headless/protection.zig) · [图文组合](../examples/headless/scene.zig) · [公式排版](../examples/headless/formula.zig) · [流程图布局](../examples/headless/flowchart.zig) · [状态机结果去重](../examples/headless/main.zig)
 - 框架边界：[仓库边界决策](active/decisions/architecture.keep-repositories.md) · [依赖图与禁止边](active/contracts/dependencies.md) · [可选组合](active/contracts/application-composition.md)

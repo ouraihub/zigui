@@ -52,6 +52,21 @@ const Host = struct {
     stop_on_read: bool = false,
     read_limit: u32 = 2,
     fail_commit: bool = false,
+    status: ?u16 = null,
+    rounds: u32 = 0,
+    reject: bool = false,
+
+    fn begin(ptr: *anyopaque, op: agent.Operation) void {
+        const self: *Host = @ptrCast(@alignCast(ptr));
+        self.rounds = op.step;
+    }
+
+    fn accept(ptr: *anyopaque, op: agent.Operation, reply: *const ai.Response) !void {
+        const self: *Host = @ptrCast(@alignCast(ptr));
+        try t.expectEqual(self.rounds, op.step);
+        try t.expectEqual(@as(?u16, 200), self.status);
+        if (self.reject and reply.calls.len != 0) return error.Refused;
+    }
 
     fn initRun(self: *Host, limits: agent.Limits) !agent.Run {
         self.tools = .{
@@ -77,10 +92,13 @@ const Host = struct {
                 .model = "offline",
                 .key = null,
                 .tools = true,
+                .reasoning = true,
             },
             .cancel = &self.cancel,
             .tools = &self.tools,
             .limits = limits,
+            .rounds = .{ .ptr = self, .begin = begin, .accept = accept },
+            .model = .{ .effort = .high, .max_output = 512, .http_status = &self.status },
         });
     }
 
@@ -155,8 +173,11 @@ const Host = struct {
             return error.InvalidInput;
         defer doc.deinit();
         const request = doc.value.object;
+        if (request.get("max_tokens").?.integer != 512 or
+            !eql(u8, request.get("reasoning_effort").?.string, "high")) return error.InvalidInput;
         const tools = request.get("tools").?.array.items;
-        if (tools.len != 2) return error.InvalidInput;
+        const exhausted = self.read_limit == 0 or self.reads >= self.read_limit;
+        if (tools.len != @as(usize, if (exhausted) 1 else 2)) return error.InvalidInput;
         const messages = request.get("messages").?.array.items;
         if (self.posts == 1) return self.first;
         const last = messages[messages.len - 1].object;
@@ -180,7 +201,7 @@ const Host = struct {
 };
 
 test "model reads a real title, requests approval, then sees the committed result" {
-    var host: Host = .{ .first = envelope(read_call) };
+    var host: Host = .{ .first = envelope(read_call), .read_limit = 1 };
     var run = try host.initRun(.{});
     defer run.deinit();
     const pending = (try run.start(&prompt)).approval;
@@ -309,6 +330,15 @@ test "a canceled pending run rejects approval without publishing or requesting a
     try t.expectError(error.Canceled, run.answer(op, true));
     try t.expectError(error.StaleApproval, run.answer(op, true));
     try t.expectEqual(0, host.writes);
+    try t.expectEqual(1, host.posts);
+}
+
+test "host can reject a complete response before the first tool action" {
+    var host: Host = .{ .first = envelope(read_call), .reject = true };
+    var run = try host.initRun(.{});
+    defer run.deinit();
+    try t.expectError(error.Refused, run.start(&prompt));
+    try t.expectEqual(0, host.reads);
     try t.expectEqual(1, host.posts);
 }
 

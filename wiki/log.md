@@ -229,3 +229,7 @@ G3 本地组合：记录 [Mermaid 引擎选择](active/decisions/autocode.diagra
 ## [2026-12-30] update | agent.dispatch
 
 基线 `1d47c1b`。[运行时恢复契约](active/decisions/agent.dispatch.md)增加会话互斥、费用与上下文限制、检查点、流式事件和作业核对。验证入口：`zig build test-agent` 和独立消费者 `zig build agent -Doptimize=ReleaseSafe`。
+
+## [2026-12-30] update | agent.dispatch
+
+基线 `bcef50a`。[逐轮请求](active/decisions/agent.dispatch.md)保留宿主模型参数、用量和引用，工具额度耗尽后停止声明。验证入口：`zig build test-agent test-ai`。

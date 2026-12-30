@@ -4,7 +4,9 @@ const ai = @import("zigui_ai");
 const Allocator = std.mem.Allocator;
 const eql = std.mem.eql;
 const cp = @import("checkpoint.zig");
-const context = @import("context.zig");
+const model = @import("model.zig");
+pub const Model = model.Options;
+pub const Rounds = model.Rounds;
 pub const Pool = @import("pool.zig").Pool;
 pub const Store = cp.Store;
 pub const Snapshot = cp.Snapshot;
@@ -90,6 +92,8 @@ pub const Config = struct {
     lookup: ?Lookup = null,
     events: ?cp.Events = null,
     streaming: bool = false,
+    model: Model = .{},
+    rounds: ?Rounds = null,
     model_cost_micros: ?u64 = null,
     /// Change when grants, tool implementations, endpoint or other host policy changes.
     registry: u64 = 0,
@@ -404,18 +408,14 @@ pub const Run = struct {
         const cfg = self.config;
         var scratch = std.heap.ArenaAllocator.init(cfg.client.allocator);
         defer scratch.deinit();
-        const input = try context.fit(scratch.allocator(), self.history.items, self.specs, cfg.limits.context_bytes);
+        var req = try model.request(self, scratch.allocator());
         self.steps += 1;
         const op: Operation = .{ .scope = cfg.scope, .step = self.steps, .ordinal = 0 };
         try cp.reserve(self, op, cfg.model_cost_micros);
         try cp.save(self, .{ .model = op }, .checkpoint);
         try self.check();
-        var req: ai.Request = .{
-            .target = cfg.target,
-            .messages = input,
-            .tools = self.specs,
-            .cancel = cfg.cancel,
-        };
+        if (cfg.rounds) |rounds| rounds.begin(rounds.ptr, op);
+        try self.check();
         if (self.deadline_ns) |due| {
             const ms = @divFloor(due - self.wall(), std.time.ns_per_ms);
             if (ms <= 0) return error.Timeout;
@@ -426,6 +426,8 @@ pub const Run = struct {
         else
             try cfg.client.complete(req);
         self.replies.appendAssumeCapacity(reply);
+        try self.check();
+        if (cfg.rounds) |rounds| try rounds.accept(rounds.ptr, op, &reply);
         try self.check();
         try self.history.ensureUnusedCapacity(a, 1 + reply.calls.len);
         self.batch_start = self.history.items.len;
