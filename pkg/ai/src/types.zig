@@ -50,6 +50,8 @@ pub const Request = struct {
     max_output: ?u32 = null,
     effort: ?enum { none, minimal, low, medium, high, xhigh, max } = null,
     timeout_ms: u32 = 60_000,
+    /// Optional per-call output. Null until the transport returns an HTTP status.
+    http_status: ?*?u16 = null,
     cancel: *const CancelToken,
 };
 

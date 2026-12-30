@@ -217,3 +217,7 @@ G3 本地组合：记录 [Mermaid 引擎选择](active/decisions/autocode.diagra
 ## [2026-12-30] update | net.direct
 
 工作树未提交，基线 `2c80c99b`。[直连传输](active/decisions/net.direct.md)统一模型发现、模型推理、更新和头像获取。Windows 使用系统证书，取消、超时或断流不重放。验证入口：`zig build test-net test-ai test-model-provider test-autocode-update test-autocode-version-control`。
+
+## [2026-12-30] update | ai.chat
+
+基线 `5a97859e`。宿主可按请求获取 HTTP 状态码，不暴露错误正文。验证入口：`zig build test-ai`。

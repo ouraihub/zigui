@@ -23,6 +23,7 @@ Zig 0.17.1。宿主通过 `dependency.module("zigui_ai")` 导入[公开入口](.
 
 - 在工作线程中提供线程安全分配器、可取消的 `std.Io`、目标、消息与取消令牌。`key = null` 表示宿主明确允许匿名。根地址使用 HTTPS；明文只允许 IPv4 回环或固定到回环的 localhost。图片仅接受宿主授权的 PNG、JPEG、GIF 或 WebP 字节。未声明的能力不能使用。
 - `complete` 和 `stream` 各发一次 POST，不自动重试或跟随重定向。回调借用文本只到返回前有效，返回 false 即取消。成功结果由调用者 `defer response.deinit()`；最终正文替换草稿。未提供的用量为 null。非 2xx 不派发正文，其他 HTTP 消费者默认行为不变。
+- `Request.http_status` 可选指向本次调用独占的 `?u16`，入口清空，传输返回状态后填入原始状态码。宿主可区分 401、403 等诊断，不读取错误正文，不从错误种类推断状态码。
 - 每次最多 16 个调用，单项参数 64 KiB，合计 256 KiB，响应 8 MiB，单个 SSE 事件沿用 4 MiB。按索引合并，拒绝身份冲突、重复 ID、非对象参数和残帧。Chat 流式工具调用必须同时有 `tool_calls` 和 `[DONE]`，并等 HTTP 正常结束才可交付。SDK 不执行工具；宿主仍须核对工具名、参数模式与授权，使用调用 ID 回填结果。
 - `Target.protocol` 默认为 `.openai_chat`。另可用 `.openai_responses`、`.anthropic_messages`。根地址缺路径时补 `/v1`，自定义路径保持原样。Messages 只接受首条系统消息，未指定输出上限时预留 4096；`minimal` 不支持，`none` 显式关闭推理。Messages 使用版本头和 `x-api-key`，OpenAI 使用 Bearer。
 - Responses 按 `output_index` 与响应项 ID 核对工具片段，在成功的 `response.completed` 信封中按输出顺序交付，结果用 `call_id` 而非响应项 ID 回填。Messages 按索引关闭内容块，在合法停止原因与 `message_stop` 后交付，工具失败由 `Message.tool.is_error` 表达。拒绝、冲突、缺终态或终态后还有事件时整批失败。

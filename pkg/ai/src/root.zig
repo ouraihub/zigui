@@ -37,6 +37,7 @@ pub const Client = struct {
     }
 
     fn send(self: Client, req: Request, sink: ?EventSink) Error!Response {
+        if (req.http_status) |out| out.* = null;
         const a = self.allocator;
         var budget: CancelToken = .{};
         budget.setTimeout(self.io, req.timeout_ms);
@@ -64,6 +65,7 @@ pub const Client = struct {
             .timeout_ms = @intCast(@divTrunc(left + ms - 1, ms)),
         }, .{ .ptr = &decoder, .on_chunk = Decoder.chunk }) catch |err|
             return decoder.failure orelse err;
+        if (req.http_status) |out| out.* = status;
         if (decoder.failure) |err| return err;
         switch (status) {
             200...299 => {},

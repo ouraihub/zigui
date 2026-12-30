@@ -127,7 +127,9 @@ fn example(scenario: Scenario) !void {
     });
     const client: ai.Client = .{ .allocator = t.allocator, .io = t.io };
     const token: ai.CancelToken = .{};
+    var status: ?u16 = 599;
     const req: ai.Request = .{
+        .http_status = &status,
         .target = .{
             .base_url = url,
             .model = "fixture",
@@ -158,6 +160,7 @@ fn example(scenario: Scenario) !void {
         var answer = response;
         defer answer.deinit();
         try t.expect(scenario == .normal or scenario == .stream);
+        try t.expectEqual(@as(?u16, 200), status);
         try t.expectEqualStrings("第一段。", answer.text);
         try t.expectEqual(.stop, answer.finish);
         try t.expectEqual(3, answer.usage.input.?);
@@ -174,6 +177,12 @@ fn example(scenario: Scenario) !void {
             .cancel => error.Canceled,
         };
         try t.expectEqual(expected, err);
+        switch (scenario) {
+            .unauthorized => try t.expectEqual(@as(?u16, 401), status),
+            .limited => try t.expectEqual(@as(?u16, 429), status),
+            .timeout => try t.expect(status == null),
+            else => {},
+        }
         if (scenario == .cancel) try t.expectEqualStrings("第一段", peer.draft[0..peer.len]);
         if (scenario != .cancel and scenario != .cut) try t.expectEqual(0, peer.len);
     }
