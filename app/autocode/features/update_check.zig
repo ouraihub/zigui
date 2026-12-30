@@ -115,16 +115,12 @@ fn fetch(job: *Job) Status {
     var storage: [max_response_bytes]u8 = undefined;
     var body = std.ArrayList(u8).initBuffer(&storage);
     const sink: http.ChunkSink = .{ .ptr = &body, .on_chunk = appendChunk };
-    const status = if (comptime builtin.os.tag == .windows)
-        @import("autocode_provider").streamWindowsGet(job.io, latest_url, headers, &job.token, timeout_ms, sink) catch return .unavailable
-    else
-        http.stream(job.gpa, job.io, .{
-            .url = latest_url,
-            .headers = headers,
-            .cancel = &job.token,
-            .timeout_ms = timeout_ms,
-            .follow_redirects = false,
-        }, sink) catch return .unavailable;
+    const status = http.streamDirect(job.gpa, job.io, .{
+        .url = latest_url,
+        .headers = headers,
+        .cancel = &job.token,
+        .timeout_ms = timeout_ms,
+    }, sink) catch return .unavailable;
     return classify(job.gpa, installed_version, status, body.items);
 }
 
@@ -236,6 +232,13 @@ test "release stream stops at the response bound" {
     try testing.expectEqual(.more, appendChunk(&body, "34"));
     try testing.expectEqual(.stop, appendChunk(&body, "5"));
     try testing.expectEqualStrings("1234", body.items);
+}
+
+test "pre-canceled release check returns unavailable before sending a Windows GET" {
+    if (comptime builtin.os.tag != .windows) return;
+    var job: Job = .{ .io = testing.io, .gpa = testing.allocator, .waker = undefined };
+    job.token.cancel();
+    try testing.expect(fetch(&job) == .unavailable);
 }
 
 test "release worker wakes the host, publishes on poll, and cancels without a network request" {

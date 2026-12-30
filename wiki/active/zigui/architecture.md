@@ -3,11 +3,12 @@ id: zigui.architecture
 kind: overview
 status: active
 owner: zigui
-updated: 2026-12-25
+updated: 2026-12-30
 code_refs:
   - build.zig
   - tools/build_support.zig
   - tools/build_autocode.zig
+  - examples/ # 独立消费工程的新增和退出影响组合边界，示例不应改变根包依赖
   - app/autocode/main.zig
   - app/autocode/shell/root.zig
   - app/autocode/shell/root_test.zig
@@ -15,7 +16,7 @@ code_refs:
   - tests/proc/backend_peer.zig
   - app/autocode/agents/ # 事件、引擎发现、进程轮次、协议适配及会话记录
   - app/autocode/host/agents/ # 管理引擎、提交轮次、接收事件和恢复历史
-  - app/autocode/provider/ # 供应商目录、模型和线路、存储与发现
+  - pkg/model_provider/src/ # 供应商目录、模型和线路、存储与发现
   - app/autocode/shell/settings/ # 设置导航、字段控件、专题页与独立设置文档
   - app/autocode/shell/chat/ # 会话、输入框、模型选择、消息与权限卡
   - app/autocode/shell/git/ # 版本控制与历史视图
@@ -79,11 +80,16 @@ verified_by:
 |---|---|
 | [build.zig](../../../build.zig)、[tools](../../../tools/) | 注册公共模块、产品组合、测试和发布检查 |
 | `pkg/base`、`pkg/net`、`pkg/proc`、`pkg/db` | 任务、日志、网络、进程与持久化 |
+| [pkg/secrets](../contracts/runtime.md) | `zigui_secrets`：当前用户二进制保护；宿主决定用途与存储编码 |
+| [pkg/model_provider](../decisions/model.provider.md) | `zigui_model_provider`：文件目录、线路、模型发现和凭据格式；不持有窗口或启动引擎 |
+| [pkg/ai](../decisions/ai.chat.md) | `zigui_ai`：Chat、Responses、Messages 单次调用，不读取目录或执行工具；验证 `test-ai`、`test-net` |
 | `pkg/text`、`pkg/markdown`、`pkg/toml` | 文本存储和格式解析 |
 | `pkg/ui`、`pkg/svg`、`pkg/components` | UI、图形及独立导出的组合组件 |
 | `pkg/wasm`、`pkg/ext_sdk`、`pkg/package_install` | 扩展执行、SDK 和包安装；产品准入由宿主管理 |
 | [pkg/forma](../../../pkg/forma/README.md) | 无头建模引擎 |
 | [pkg/stateless](../../../docs/topics/stateless/02-概要设计.md) | 无 UI 依赖的状态机引擎，公开模块 `zigui_stateless` |
+| [pkg/diagram](../decisions/autocode.diagram.md) | `zigui_diagram`：被动 Mermaid 流程图解析和几何布局，测量与绘制归宿主 |
+| [pkg/math](../contracts/dependencies.md) | `zigui_math`：不依赖字体引擎的公式排版；宿主提供度量和输出存储 |
 | [app/autocode](../../../app/autocode/) | 工作台、宿主适配、业务规则及应用专用的语法、LSP、版本控制和终端能力 |
 | `third_party`、`tests`、`examples` | 锁定的外部源码、验证入口和独立消费者 |
 | `wiki/active`、`docs` | 现行设计与规范；产品任务、专题合同与验收记录 |
@@ -94,7 +100,8 @@ verified_by:
 
 - 根构建分别注册 UI、基础包、网络、进程、解析器与视图模块。[支撑包构建](../../../tools/build_support.zig)另注册文本与 SQLite 模块。包的存在不等于工作台链接了它。
 - [工作台构建](../../../tools/build_autocode.zig)以独立模块组织 Shell、项目、设置、模型服务和会话。Shell 导入项目与设置契约、语法、会话和公共视图，不直接导入项目扫描或服务商实现。设置契约本身导入 UI，不能把所有应用契约都视为无 UI 依赖。
-- 只有[流程图组合入口](../decisions/autocode.diagram.md)要求依赖构建暴露 `autocode_shell` 以注入共享解析和布局；工作台和离屏测试使用同一 Shell。默认构建不暴露该产品模块。
+- 工作台和离屏测试使用同一私有 Shell，直接导入[公共流程图模块](../decisions/autocode.diagram.md)。独立消费者只需 `zigui_diagram`，不导入 Shell。
+- `examples/` 的组合入口只能提出示例自己的额外依赖。公共模块能够在根构建直接装配后，撤销作为过渡的跨仓工程；流程图现用 `examples/headless` 验证包外消费，不再通过 `examples/diagram` 注入相邻 Kit。
 - 公开模块不反向导入工作台。Portico 只由[可选组合示例](../../../examples/ecosystem/README.md)引入。模块准入见[工程规范 §4](engineering.md#4-模块化)。
 
 ### 模型服务视图复用
@@ -149,7 +156,7 @@ verified_by:
 | 需要核对的边界 | 构建目标 |
 |---|---|
 | UI 逻辑、离屏交互和图像 | `test-ui`，Windows 原生字体、窗口和 GPU 另用 `test-native` |
-| 模型服务视图与后端 | `test-model-services-view`、`test-autocode-backend` |
+| 模型目录、服务视图与后端 | `test-model-provider`、`test-model-services-view`、`test-autocode-backend` |
 | 工作台表现与 Windows 组合 | `test-autocode-shell`、`test-autocode-integration` |
 
 测试入口说明覆盖面，不代表当前版本已全部运行。严格测试与实窗要求见[工程规范](engineering.md#10-测试)。
@@ -174,7 +181,7 @@ verified_by:
 | 版本控制 | `project/git/` 管理仓库、工作树和状态，`history/` 读取历史，`write/` 执行索引及提交事务；`host/git/` 协调意图 |
 | 引擎与会话 | [轮次宿主](../../../app/autocode/host/agents/turn_controller.zig)连接界面和后台。`agents/engines/` 发现与管理引擎，`execution/` 持有进程、队列和启动配置，`adapters/` 解析各引擎协议，`transcript/` 将事件归入会话 |
 | 聊天界面 | [Conversation](../../../app/autocode/shell/chat/conversation.zig) 持有会话与草稿。`sessions/` 切换会话，`composer/` 处理编辑和提交意图，`models/` 管理模型选择，`transcript/` 渲染消息与一次性权限卡。对话和编辑器共享 [Markdown](../contracts/autocode-markdown.md) |
-| 模型服务 | [provider](../../../app/autocode/provider/root.zig) 导出目录和发现接口。`inventory/` 定义数据与校验，`mutations/` 修改事务内的模型和线路，`storage/` 负责凭据与原子写入，`discovery/` 负责请求及响应解析 |
+| 模型服务 | [服务用例](../../../app/autocode/features/model_services/service.zig)通过 [zigui_model_provider](../../../pkg/model_provider/src/root.zig) 操作目录；`inventory/` 定义数据与校验，`mutations/` 修改事务内的模型和线路，`storage/` 负责凭据与原子写入，`discovery/` 负责请求及响应解析 |
 | 设置界面 | [设置页](../../../app/autocode/shell/settings/settings_page.zig) 持有选中项和控件草稿；`navigation/` 建树和索引，`controls/` 复用行、字段表与数字编辑器，`pages/` 呈现各专题，`documents/` 提供独立键位和偏好文档。跨页面文案由 `autocode_i18n` 提供 |
 | 设置与扩展 | `settings/config/` 加载分层配置，`preferences/` 解释设置值，`registry/` 汇总扩展贡献，`persistence/` 局部更新 JSONC；`host/settings/` 与 `host/extensions/` 投影给工作台 |
 | 语言服务 | [LSP 客户端](../../../app/autocode/lsp/client/controller.zig) 协调当前文档。`session/` 持有队列和收发线程；`protocol/` 处理帧、URI 和坐标，`document/` 解码编辑器结果，`server/` 管理本地许可与启动 |
@@ -189,7 +196,7 @@ verified_by:
 
 `shell/` 是表现层；它通过独立的项目与设置契约接收数据，不导入文件扫描、配置存储或服务商实现。`workbench.zig` 仍是桌面组合与帧生命周期协调入口。会话事件归约与 Codex 记录解析位于无 UI 的 `autocode_transcript` 模块。
 
-模型服务使用 `contracts/model_services.zig` 与 `features/model_services/service.zig`：后端拥有配置和探测任务，执行保存、检测、同步和取消。`host/model_services/model_services_adapter.zig` 将用例结果投影给公共组件、回收帧借用数据并处理桌面剪贴板。「复制 API 地址」复制当前线路地址，包括该线路的未保存草稿。复制成功或失败均保留草稿和已保存的配置。JSON schema、DPAPI 和请求实现仍在 `provider/`。
+模型服务使用 `contracts/model_services.zig` 与 `features/model_services/service.zig`：后端拥有配置和探测任务，执行保存、检测、同步和取消。`host/model_services/model_services_adapter.zig` 将用例结果投影给公共组件、回收帧借用数据并处理桌面剪贴板。「复制 API 地址」复制当前线路地址，包括该线路的未保存草稿。复制成功或失败均保留草稿和已保存的配置。目录格式与请求由 `zigui_model_provider` 管理，DPAPI 由 `zigui_secrets` 提供。
 
 Agent Chat 的 OMP 选择由 `host/agents/agent_chat_host.zig` 读取服务模型的 reasoning/efforts 能力；`agents/execution/managed.zig` 将这些能力写入临时 provider 配置，`agents/adapters/omp.zig` 在 prompt 前用 `get_state` 严格回读模型和 thinkingLevel。托管配置缺少可用档位时不发送思考档位；不一致时以 selection failure 结束，保留用户消息并由 `shell/chat/composer/bar.zig` 显示失败提示。
 

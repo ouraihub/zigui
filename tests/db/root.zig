@@ -98,6 +98,44 @@ test "bound values are copied, preserve storage classes and can be reset" {
     try testing.expect((try stmt.column(2)) == .null_value);
 }
 
+test "existing files retain rollback journaling and cannot be silently created" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const path = try databasePath(&tmp, &buffer);
+    try testing.expectError(error.InvalidArgument, Db.openExisting(":memory:", .read_write));
+    try testing.expectError(error.CannotOpen, Db.openExisting(path, .read_write));
+    try testing.expectError(error.FileNotFound, tmp.dir.openFile(testing.io, "数据.sqlite", .{}));
+    {
+        var db_file = try Db.open(path);
+        defer db_file.deinit();
+        try db_file.exec(
+            \\PRAGMA journal_mode = DELETE;
+            \\CREATE TABLE parent (id INTEGER PRIMARY KEY);
+            \\CREATE TABLE child (pid INTEGER REFERENCES parent(id) ON DELETE CASCADE);
+            \\INSERT INTO parent VALUES (7);
+            \\INSERT INTO child VALUES (7), (7);
+        );
+    }
+    try testing.expectError(error.WalUnavailable, Db.openReadOnly(path));
+    {
+        var writer = try Db.openExisting(path, .read_write);
+        defer writer.deinit();
+        try writer.exec("DELETE FROM parent WHERE id = 7");
+        try testing.expectEqual(1, writer.changes());
+        try testing.expectEqual(0, try scalar(&writer, "SELECT count(*) FROM child"));
+        try writer.exec("DELETE FROM parent WHERE id = 7");
+        try testing.expectEqual(0, writer.changes());
+    }
+    var reader = try Db.openExisting(path, .read_only);
+    defer reader.deinit();
+    try testing.expectError(error.ReadOnly, reader.exec("INSERT INTO parent VALUES (8)"));
+    var mode = try reader.prepare("PRAGMA journal_mode");
+    defer mode.deinit();
+    try testing.expect(try mode.step());
+    try testing.expectEqualStrings("delete", (try mode.column(0)).text);
+}
+
 test "transactions roll back callback and commit failures and preserve callback results" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();

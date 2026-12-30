@@ -79,7 +79,8 @@ pub const History = struct {
         var arena: std.heap.ArenaAllocator = .init(self.allocator);
         defer arena.deinit();
         const a = arena.allocator();
-        const lock = try self.dir.createFile(self.io, "conversation-history.lock", .{ .truncate = false, .lock = .exclusive, .lock_nonblocking = true, .resolve_beneath = true });
+        const file_lock = @import("zigui_base").file_lock;
+        const lock = try file_lock.acquire(self.io, self.dir, "conversation-history.lock");
         defer lock.close(self.io);
         const root = try readRoot(self.io, self.dir, a);
         try validateRoot(root);

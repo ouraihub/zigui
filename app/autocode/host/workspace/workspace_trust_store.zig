@@ -68,12 +68,7 @@ fn restrictedAncestor(ancestor_path: []const u8, root: []const u8) bool {
 }
 
 pub fn save(gpa: Allocator, io: Io, dir: Dir, record: Record) !void {
-    const lock = try dir.createFile(io, "workspace-trust.lock", .{
-        .truncate = false,
-        .lock = .exclusive,
-        .lock_nonblocking = true,
-        .resolve_beneath = true,
-    });
+    const lock = try @import("zigui_base").file_lock.acquire(io, dir, "workspace-trust.lock");
     defer lock.close(io);
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();

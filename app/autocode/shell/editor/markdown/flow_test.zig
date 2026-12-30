@@ -2,8 +2,8 @@
 const std = @import("std");
 const ui = @import("zigui_ui");
 const flow = @import("flow.zig");
-const mermaid = @import("autocode_diagram").mermaid;
-const layout = @import("autocode_diagram").layout;
+const mermaid = @import("zigui_diagram").mermaid;
+const layout = @import("zigui_diagram").layout;
 const t = std.testing;
 
 const Fixture = struct {

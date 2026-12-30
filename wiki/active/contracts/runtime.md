@@ -3,12 +3,19 @@ id: contracts.runtime
 kind: contract
 status: active
 owner: ecosystem
-updated: 2026-12-25
+updated: 2026-12-30
 code_refs:
   - build.zig
   - pkg/base/src/tasks/task.zig
   - pkg/base/src/tasks/task_pool.zig
   - pkg/base/src/tasks/host_tasks.zig
+  - pkg/base/src/root.zig
+  - pkg/base/src/file_lock.zig
+  - pkg/secrets/src/root.zig
+  - pkg/model_provider/src/storage/ # 密文格式、写事务及其兼容测试
+  - app/autocode/features/model_services/ # 凭据探测与对外错误分类
+  - app/autocode/host/workspace/workspace_trust_store.zig
+  - examples/headless/protection.zig
   - tests/stateless/host_tasks.zig
   - examples/ecosystem/tests/main.zig
 contract_refs:
@@ -35,6 +42,13 @@ supersedes: []
 - [组合示例](../../../examples/ecosystem/src/app.zig)的 [HTTP 处理器](../../../examples/ecosystem/src/http.zig)只借用 `Seats`，不持有窗口或文字系统。窗口循环结束后先释放窗口和文字系统，再由 `Session.stop` 丢弃待处理意图并停止监听，最后释放服务。关闭用例验证监听器关闭和拒绝重启，不验证窗口析构顺序。
 
 单框架编译分别走 Zigui `zig build test-ui` 和 Portico `zig build test-users`；跨框架见[组合合同](application-composition.md)。
+
+## 写者互斥与本机凭据保护
+
+- Zig 0.17.1，`zigui_base.file_lock.acquire(io, dir, name)` 以目录内的相对锁文件名申请独占、非阻塞、不截断的系统锁。冲突返回 `WouldBlock`，持有者 `defer lock.close(io)`；不靠删除文件解锁。版本检查、原子替换和锁持续时间归宿主。配置写入须先锁后读，旧版本不写。草稿恢复的私有权限、独占创建与重开策略不适用此入口。
+- [zigui_secrets](../../../pkg/secrets/src/root.zig) 只做当前 Windows 用户的 DPAPI 二进制保护，Windows 链接 `crypt32`；其他目标返回 `Unsupported`，不提供明文替代。`seal(bytes, purpose)` 与 `open(bytes, purpose)` 借用输入，`null` 表示无额外熵，非空用途必须逐字节一致。`Owned` 是唯一所有者，不复制；`defer result.deinit()` 清零并释放系统缓冲，`bytes` 仅在释放前有效。调用方负责输入及自行制作的副本。用途绑定不代替端点授权。
+- AutoCode 的用途字节、密钥校验、标准 Base64、JSON 版本和来源规则由 Provider 持有。失败不尝试其他用途，不重写旧值；检测只上送固定状态。错误日志只接受稳定代码、阶段、操作号和枚举，禁止携带明文、密文、认证头、路径和服务端正文。
+- 验证入口：根 `zig build test-base test-secrets test-model-services test-autocode-backend test-agent-backends`；[独立消费者](../../../examples/headless/protection.zig) 在 `examples/headless` 运行 `zig build protection`，只使用合成数据及临时目录。
 
 ## 后台任务回到宿主线程
 

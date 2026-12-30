@@ -3,7 +3,7 @@ id: zigui.engineering
 kind: standard
 status: active
 owner: zigui
-updated: 2026-12-25
+updated: 2026-12-30
 code_refs:
   - tools/check_layout.zig
   - tools/build_test_policy.zig
@@ -121,7 +121,7 @@ verified_by:
 
 1. **先定功能归属，再定文件。** 新增代码前，先找负责该功能的包或目录，用一句话说明目标文件负责什么、由谁持有状态。小功能可从一个文件开始，不预建空目录或转发层。
 2. **一个文件只承担一个主要职责。** 共同维护同一不变量的状态、方法和私有辅助函数放在一起。若两段逻辑因不同需求而改变、可独立验证，即使不到 300 行也应分开。例如，替换预览解码器不应改动工作台的帧调度逻辑。
-3. **按职责命名，沿调用边界拆分。** 参考 `app/autocode/provider/`：`inventory/validation.zig` 校验输入，`mutations/mutations.zig` 应用内存变更，`storage/persistence.zig` 负责读写与原子提交。不要按行号切成 `part1.zig`、`part2.zig`，也不要把无关逻辑移入 `utils.zig`。
+3. **按职责命名，沿调用边界拆分。** 参考 `pkg/model_provider/src/`：顶层只保留 `root.zig` 和 `test_helpers.zig`，`inventory/validation.zig` 校验输入，`mutations/mutations.zig` 应用内存变更，`storage/persistence.zig` 负责读写与原子提交。不要按行号切成 `part1.zig`、`part2.zig`，也不要把无关逻辑移入 `utils.zig`。
 4. **拆后检查依赖。** 调用方只传入所需数据和能力，不为拆文件暴露整个宿主的可变状态。测试按行为或场景归组；移出内嵌测试时，确认原测试目标仍会执行它们。
 
 ### 公共包：七类职责
@@ -163,14 +163,14 @@ verified_by:
 | 进程启动、命令行、启动诊断、运行目录 | `startup/` | 启动参数解析不写进 `main.zig` |
 | 页面、交互状态、焦点和用户意图 | `shell/<功能>/` | `shell/settings/` 负责设置页，不直接保存文件 |
 | 在桌面窗口、帧和后台任务之间协调 | `host/<功能>/` | `host/settings/` 接收意图、调用配置服务、更新窗口；`host/editor/` 接收预览 |
-| 业务规则、用例、存储、协议 | 已有 `project/`、`settings/`、`provider/`、`lsp/` 等；新独立用例放 `features/<功能>/` | 配置合并归 `settings/`，不在宿主或页面再实现一份 |
+| 业务规则、用例、存储、协议 | 已有 `project/`、`settings/`、`lsp/` 等；新独立用例放 `features/<功能>/` | 配置合并归 `settings/`，不在宿主或页面再实现一份 |
 | 跨模块数据、原生适配、文案 | `contracts/`、`platform/<os>/`、`i18n/` | 契约不带 UI 对象；功能私有适配随功能放置 |
 
 - **根目录白名单**：应用根只留 `main.zig`（组合）和 `workbench.zig`（生命周期与帧调度）；`shell/` 顶层只留 `root.zig` 和 `root_test.zig`；`host/` 顶层不放 Zig 文件。新功能不能因为接收 `*Workbench` 就放在根目录或写入 `workbench.zig`。
 - **同功能就近放置**：优先复用已有目录名，如 `editor`、`git`、`settings`。功能测试紧邻实现，跨功能测试归实际装配入口。不要为单个改动同时创建空的 `host/`、`shell/`、`features/` 对应目录，不建 `misc/`、`common/` 等无明确所有者的收纳目录。
 - **已拆分的功能目录**：`project/` 的 Worker 和 Git 分别归 `worker/`、`git/`；`shell/editor/` 的 Markdown 归 `markdown/`；Windows 终端和调试适配分别归 `platform/windows/terminal/`、`platform/windows/debugger/`。`settings/` 顶层只留 `root.zig`、`settings_tests.zig`，实现放在 `config/`、`preferences/`、`registry/`、`persistence/`。`check-layout` 拒绝把旧文件族重新放回原目录。
-- **工作台模块入口**：`shell/settings/`、`shell/chat/` 顶层只放 `settings_page.zig`、`conversation.zig` 及各自的 `_test.zig`。`lsp/` 顶层只留 `tests.zig`，`agents/` 留 `events.zig`、`peer_test.zig`，`provider/` 留 `root.zig`、`test_helpers.zig`。Windows 平台根保留打包资源，Zig 实现进入各功能子目录。子目录不要求额外的 `root.zig`。
-- **按现有分区扩展**：`app/autocode/` 的一级目录限定为 `startup`、`host`、`shell`、`contracts`、`features`、`platform`、`i18n`、`icons`、`agents`、`extensions`、`lsp`、`project`、`provider`、`settings`、`syntax`。新业务优先进入 `features/<功能>/`，不要另起同义目录绕开根目录限制。
+- **工作台模块入口**：`shell/settings/`、`shell/chat/` 顶层只放 `settings_page.zig`、`conversation.zig` 及各自的 `_test.zig`。`lsp/` 顶层只留 `tests.zig`，`agents/` 留 `events.zig`、`peer_test.zig`。Windows 平台根保留打包资源，Zig 实现进入各功能子目录。子目录不要求额外的 `root.zig`。
+- **按现有分区扩展**：`app/autocode/` 的一级目录限定为 `startup`、`host`、`shell`、`contracts`、`features`、`platform`、`i18n`、`icons`、`agents`、`extensions`、`lsp`、`project`、`settings`、`syntax`。新业务优先进入 `features/<功能>/`，不要另起同义目录绕开根目录限制。
 - **新增目录要能解释边界**：已有目录不适用时，说明新目录的状态所有者、允许依赖和测试入口。改变顶层分区时同步更新此表、[概要设计 §8](architecture.md#8-autocode-应用结构)和检查规则，不能只放宽白名单。
 - **提交前核对**：说明「功能 → 职责 → 路径 → 验证入口」，同步迁移 `@import`、`@embedFile`、构建入口和测试注册，不保留旧路径转发文件。`zig build check-layout` 检查位置和行数，不能替代职责评审。
 

@@ -122,8 +122,13 @@ test "managed Pi reports a bad saved key as a credential failure before launchin
     const terminal = batch.result orelse return error.ExpectedTerminal;
     try testing.expectEqual(events.Outcome.failed, terminal.outcome);
     try testing.expect(terminal.failure.?.reason == .credential);
+    try testing.expectEqual(base.Code.unauthorized, terminal.failure.?.code);
     worker.finish(terminal.outcome);
+    try testing.expectEqual(1, logs.lines.items.len);
     const log = logs.lines.items[0];
+    try testing.expect(std.mem.find(u8, log, "\"code\":\"E0005\"") != null);
+    try testing.expect(std.mem.find(u8, log, "localhost") == null);
+    try testing.expect(std.mem.find(u8, log, cwd) == null);
     try testing.expect(std.mem.find(u8, log, "\"phase\":\"prepare\"") != null);
     try testing.expect(std.mem.find(u8, log, "\"reason\":\"credential\"") != null);
     try testing.expect(std.mem.find(u8, log, "invalid fixture key") == null);
@@ -163,7 +168,7 @@ test "OMP discovery publishes catalog and advertises only supported efforts" {
 }
 
 test "managed launch files select the route protocol without embedding credentials" {
-    const provider = @import("autocode_provider");
+    const provider = @import("zigui_model_provider");
     const managed = @import("execution/managed.zig");
     var temp = testing.tmpDir(.{});
     defer temp.cleanup();
@@ -285,7 +290,7 @@ fn runPeerWithSelection(backend: events.Backend, stop: bool, model: ?events.Mode
     var cwd_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const cwd = cwd_buf[0..try temp.dir.realPath(io, &cwd_buf)];
     const managed = if (model) |choice| choice.provider == null else false;
-    const key = if (managed) try @import("autocode_provider").seal(gpa, "test-key") else null;
+    const key = if (managed) try @import("zigui_model_provider").seal(gpa, "test-key") else null;
     defer if (key) |secret| gpa.free(secret);
     const source: ?@import("execution/managed.zig").Selection = if (key) |secret| .{
         .dir = temp.dir,

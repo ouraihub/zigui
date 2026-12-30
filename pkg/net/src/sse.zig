@@ -27,6 +27,8 @@ pub const Sse = struct {
     skip_lf: bool = false,
     has_data: bool = false,
     dispatched: bool = false,
+    /// Sticky: strict consumers must not execute data repaired with U+FFFD.
+    invalid_utf8: bool = false,
 
     /// The allocator must outlive the parser. Do not copy a parser after first use.
     pub fn init(allocator: Allocator) Sse {
@@ -40,6 +42,12 @@ pub const Sse = struct {
         self.event.deinit(self.allocator);
         self.id.deinit(self.allocator);
         self.* = undefined;
+    }
+
+    /// Check after exhausting the last iterator. Never synthesize an event at EOF.
+    pub fn unfinished(self: *const Sse) bool {
+        return self.line.items.len != 0 or (!self.dispatched and
+            (self.has_data or self.event.items.len != 0));
     }
 
     /// The most recent valid `retry` directive in milliseconds, or null if none was seen.
@@ -143,6 +151,7 @@ pub const Sse = struct {
 
     fn appendUtf8(s: *Sse, dst: *std.ArrayList(u8), raw: []const u8, limit: usize) Error!void {
         if (std.unicode.utf8ValidateSlice(raw)) return s.appendBounded(dst, raw, limit);
+        s.invalid_utf8 = true;
         var start: usize = 0;
         var i: usize = 0;
         while (i < raw.len) {

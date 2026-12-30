@@ -46,11 +46,13 @@ pub fn main(init: std.process.Init) !void {
 fn allowedPkg(path: []const u8) bool {
     var parts = std.mem.tokenizeAny(u8, path, "/\\");
     const package = parts.next() orelse return true;
-    if (std.mem.eql(u8, package, "dataflow")) {
+    const provider = std.mem.eql(u8, package, "model_provider");
+    if (provider or std.mem.eql(u8, package, "dataflow")) {
         const src = parts.next() orelse return true;
         if (!std.mem.eql(u8, src, "src")) return true;
         const file = parts.next() orelse return true;
-        if (std.mem.eql(u8, file, "root.zig")) return parts.next() == null;
+        if (std.mem.eql(u8, file, "root.zig") or
+            (provider and std.mem.eql(u8, file, "test_helpers.zig"))) return parts.next() == null;
         return parts.next() != null;
     }
     return allowedUi(path);
@@ -75,8 +77,8 @@ fn allowed(path: []const u8) bool {
     const child = parts.next() orelse return std.mem.eql(u8, group, "main.zig") or
         std.mem.eql(u8, group, "workbench.zig");
     const sections = [_][]const u8{
-        "startup", "host",       "shell", "contracts", "features", "platform", "i18n",   "icons",
-        "agents",  "extensions", "lsp",   "project",   "provider", "settings", "syntax",
+        "startup", "host",       "shell", "contracts", "features", "platform", "i18n", "icons",
+        "agents",  "extensions", "lsp",   "project",   "settings", "syntax",
     };
     for (sections) |name| {
         if (std.mem.eql(u8, group, name)) break;
@@ -87,8 +89,6 @@ fn allowed(path: []const u8) bool {
         if (std.mem.eql(u8, group, "settings"))
             return std.mem.eql(u8, child, "root.zig") or std.mem.eql(u8, child, "settings_tests.zig");
         if (std.mem.eql(u8, group, "lsp")) return std.mem.eql(u8, child, "tests.zig");
-        if (std.mem.eql(u8, group, "provider"))
-            return std.mem.eql(u8, child, "root.zig") or std.mem.eql(u8, child, "test_helpers.zig");
         if (std.mem.eql(u8, group, "agents"))
             return std.mem.eql(u8, child, "events.zig") or std.mem.eql(u8, child, "peer_test.zig");
         if (std.mem.eql(u8, group, "shell")) return std.mem.eql(u8, child, "root.zig") or

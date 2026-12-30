@@ -2,8 +2,8 @@
 //! the canvas; layout owns only geometry, never glyphs or frame-borrowed source text.
 const std = @import("std");
 const ui = @import("zigui_ui");
-const mermaid = @import("autocode_diagram").mermaid;
-const layout = @import("autocode_diagram").layout;
+const mermaid = @import("zigui_diagram").mermaid;
+const layout = @import("zigui_diagram").layout;
 const Style = ui.text_system.TextStyle;
 const Point = ui.Point;
 const Rect = ui.Rect;

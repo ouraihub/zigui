@@ -12,8 +12,24 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
+    const secrets = b.addModule("zigui_secrets", .{
+        .root_source_file = b.path("pkg/secrets/src/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    if (target.result.os.tag == .windows) secrets.linkSystemLibrary("crypt32", .{});
     const dataflow = b.addModule("zigui_dataflow", .{
         .root_source_file = b.path("pkg/dataflow/src/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const math = b.addModule("zigui_math", .{
+        .root_source_file = b.path("pkg/math/src/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const diagram = b.addModule("zigui_diagram", .{
+        .root_source_file = b.path("pkg/diagram/src/root.zig"),
         .target = target,
         .optimize = optimize,
     });
@@ -127,6 +143,21 @@ pub fn build(b: *std.Build) void {
     if (suites.release) |gate| gate.dependOn(check);
     test_step.dependOn(&layout.step);
     test_step.dependOn(test_model_view);
+    const secrets_tests = b.addTest(.{ .root_module = secrets });
+    check.dependOn(&secrets_tests.step);
+    const run_secrets = b.addRunArtifact(secrets_tests);
+    b.step("test-secrets", "Check current-user secret protection").dependOn(&run_secrets.step);
+    test_step.dependOn(&run_secrets.step);
+    const math_tests = b.addTest(.{ .root_module = math });
+    check.dependOn(&math_tests.step);
+    const run_math = b.addRunArtifact(math_tests);
+    b.step("test-math", "Check bounded formula layout with host measurements").dependOn(&run_math.step);
+    test_step.dependOn(&run_math.step);
+    const diagram_tests = b.addTest(.{ .root_module = diagram });
+    check.dependOn(&diagram_tests.step);
+    const run_diagram = b.addRunArtifact(diagram_tests);
+    b.step("test-diagram", "Check passive flowchart parsing and layout").dependOn(&run_diagram.step);
+    test_step.dependOn(&run_diagram.step);
     const test_base = b.step("test-base", "Run the base package's tests");
     @import("tools/build_dataflow.zig").addDataflow(b, target, optimize, dataflow, check, test_step);
     const test_ui = b.step("test-ui", "Run the ui package's tests");
@@ -135,6 +166,8 @@ pub fn build(b: *std.Build) void {
     check.dependOn(&base_tests.step);
     const base_unit = b.addRunArtifact(base_tests);
     test_base.dependOn(&base_unit.step);
+    const lock_tests = b.addTest(.{ .root_module = base, .filters = &.{"a contended lock"} });
+    suites.integration.dependOn(&b.addRunArtifact(lock_tests).step);
 
     // B01: a log field that may carry user data must not compile.
     const compile_fail = b.step("test-compile-fail", "Check invalid consumer programs");
@@ -189,6 +222,55 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .imports = &.{.{ .name = "zigui_base", .module = base }},
     });
+    if (target.result.os.tag == .windows) net.linkSystemLibrary("winhttp", .{});
+    const ai = b.addModule("zigui_ai", .{
+        .root_source_file = b.path("pkg/ai/src/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "zigui_base", .module = base },
+            .{ .name = "zigui_net", .module = net },
+        },
+    });
+    const ai_tests = b.step("test-ai", "Check Chat codecs and the loopback SDK consumer");
+    const ai_example = b.createModule(.{
+        .root_source_file = b.path("examples/headless/chat.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "zigui_ai", .module = ai }},
+    });
+    for ([_]*std.Build.Module{ ai, ai_example }) |module| {
+        const suite = b.addTest(.{ .root_module = module });
+        check.dependOn(&suite.step);
+        ai_tests.dependOn(&b.addRunArtifact(suite).step);
+    }
+    test_step.dependOn(ai_tests);
+    const provider = b.addModule("zigui_model_provider", .{
+        .root_source_file = b.path("pkg/model_provider/src/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "zigui_base", .module = base },
+            .{ .name = "zigui_net", .module = net },
+            .{ .name = "zigui_secrets", .module = secrets },
+        },
+    });
+    const provider_step = b.step("test-model-provider", "Check the headless provider catalog");
+    if (target.result.os.tag == .windows) {
+        // The original inventory suite exercises live current-user DPAPI and WinHTTP.
+        const unit = b.addTest(.{ .root_module = provider });
+        check.dependOn(&unit.step);
+        provider_step.dependOn(&b.addRunArtifact(unit).step);
+    }
+    const consumer = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("examples/headless/provider.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "zigui_model_provider", .module = provider }},
+    }) });
+    check.dependOn(&consumer.step);
+    provider_step.dependOn(&b.addRunArtifact(consumer).step);
+    test_step.dependOn(provider_step);
     const markdown = b.addModule("zigui_markdown", .{
         .root_source_file = b.path("pkg/markdown/src/root.zig"),
         .target = target,
@@ -225,6 +307,9 @@ pub fn build(b: *std.Build) void {
         package_install,
         package_install_view,
         markdown,
+        diagram,
+        provider,
+        provider_step,
         toml,
         suites,
         check,

@@ -3,18 +3,22 @@ id: contracts.dependencies
 kind: contract
 status: active
 owner: ecosystem
-updated: 2026-12-25
+updated: 2026-12-30
 code_refs:
   - build.zig
   - tools/build_stateless.zig
   - tools/build_dataflow.zig
   - pkg/dataflow/src/root.zig
   - pkg/stateless/src/root.zig
+  - pkg/diagram/src/root.zig
+  - pkg/model_provider/src/root.zig
+  - pkg/ai/src/root.zig
+  - pkg/net/src/platform/windows/winhttp_api.zig
+  - pkg/math/src/ # 公式子集的解析、度量契约与容量测试
+  - examples/headless/ # 无窗口消费者清单、装配、完成通知与几何示例
   - tools/build_support.zig
   - pkg/ui/src/root.zig
   - tools/build_autocode.zig
-  - examples/diagram/build.zig
-  - examples/diagram/build.zig.zon
 contract_refs:
   - docs/archive/ecosystem/15-Zig应用生态统一概要设计.md
   - wiki/active/decisions/autocode.diagram.md
@@ -38,6 +42,13 @@ flowchart LR
   zigui_ui --> zigui_base
   zigui_ui --> zigui_svg
   zigui_net --> zigui_base
+  zigui_ai --> zigui_net
+  zigui_ai --> zigui_base
+  zigui_model_provider --> zigui_base
+  zigui_model_provider --> zigui_net
+  zigui_model_provider --> zigui_secrets
+  zigui_net -->|Windows| winhttp
+  zigui_secrets -->|Windows| crypt32
   zigui_package_install --> zigui_proc
   zigui_db --> sqlite_c
   zigui_markdown
@@ -45,6 +56,8 @@ flowchart LR
   zigui_toml
   zigui_stateless
   zigui_dataflow
+  autocode_shell --> zigui_diagram
+  zigui_math
   portico --> app
   app --> server
   app --> middleware
@@ -74,6 +87,14 @@ Portico `build.zig` 的 `portico` 门面还直接公开 base/router/di/middlewar
 | UI、HTTP 处理器 | 对方可变状态、对方资源句柄 | 请求值、意图和带代次的结果 |
 | 领域合同 | Win32、SQL 驱动、WebView | 适配器管理 I/O 与生命周期 |
 
-[流程图联调](../decisions/autocode.diagram.md)只增加应用边 `autocode_shell → zig_kit_diagram`。组合根通过 Zig 包依赖关闭 `design`，不接入 NanoUI。根清单和 `zigui_ui`、`zigui_markdown` 的依赖不变。
+[独立流程图](../decisions/autocode.diagram.md) `zigui_diagram` 仅依赖标准库，返回借用的图结构和数值几何；不导入工作台、UI 或 Zig Kit。`examples/headless` 中 `zig build diagram math` 可分别运行两个独立程序。
+
+[图文组合](../../../examples/headless/scene.zig)仅在消费端同时导入图表与公式，两个包不相互依赖。在 `examples/headless` 执行 `zig build scene test`：先按固定度量排版公式，再用结果调整处理节点并布线。解析 arena 离开函数即释放，宿主仅在成功后读取自持的几何、有效路径点和字形操作。测试检查重复布局、长公式重排、错误清理及状态机示例；不代表真实字体或视频渲染已验证。
+
+`zigui_math` 仅依赖 Zig 标准库，提供公式子集排版而非通用数值运算。宿主传入同一调用内稳定的字形度量 `Measure`、上下文和输出 `Layout`；成功后 `operations()` 借用其字形与笔画，不保留输入指针。错误清空计数和几何；回退原文、字体、缓存和绘制归宿主。限制为 UTF-8 源 4096 字节、32 层和 1024 个操作（含笔画）。`zig build test-math` 与[包外示例](../../../examples/headless/formula.zig)验证边界及固定度量。本次只新增独立模块，未替换工作台或其他应用的公式入口。
+
+工作台组合根直接把同一 `zigui_diagram` 模块传给 Shell；Shell 不是对外导出的模块。根清单和 `zigui_ui`、`zigui_markdown` 的依赖不变。
+
+[凭据保护与写锁](runtime.md)按需装配：`zigui_secrets` 不依赖 UI、数据库或模型目录；使用 `zigui_base.file_lock` 不会引入凭据库。DPAPI 的编码、授权和业务错误映射留在消费端。
 
 调整任一 `addImport` 时同时核对[仓库边界决策](../decisions/architecture.keep-repositories.md)、[组合边界](application-composition.md)和独立消费者构建，不据同名类型抽公共包。

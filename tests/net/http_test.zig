@@ -362,6 +362,73 @@ test "POST sends its body and a truncated response is not successful" {
     try server.await(t.io);
 }
 
+fn receiveUpload(listener: *Listener, payload: []const u8) !void {
+    var conn: Connection = undefined;
+    try conn.init(listener);
+    defer conn.deinit();
+    var req = try conn.head();
+    try t.expectEqual(.POST, req.head.method);
+    try t.expectEqualStrings("/start", req.head.target);
+    try t.expectEqual(payload.len, req.head.content_length.?);
+    const reader = req.readerExpectNone(&.{});
+    var buffer: [4096]u8 = undefined;
+    var rest = payload;
+    while (rest.len != 0) {
+        const part = buffer[0..@min(buffer.len, rest.len)];
+        try reader.readSliceAll(part);
+        try t.expectEqualSlices(u8, rest[0..part.len], part);
+        rest = rest[part.len..];
+    }
+    try req.respond("", .{ .keep_alive = false, .status = .no_content });
+}
+
+test "direct POST preserves a binary payload larger than a native read buffer" {
+    var listener = try listen();
+    defer listener.deinit(t.io);
+    const payload = try t.allocator.alloc(u8, 256 * 1024 + 17);
+    defer t.allocator.free(payload);
+    for (payload, 0..) |*byte, i| byte.* = @truncate(i);
+    var server = try t.io.concurrent(receiveUpload, .{ &listener, payload });
+    defer stop(&server);
+    const token: base.CancelToken = .{};
+    var buffer: [64]u8 = undefined;
+    try t.expectEqual(.no_content, try http.streamDirect(t.allocator, t.io, .{
+        .method = .POST,
+        .body = payload,
+        .url = url(&listener, &buffer),
+        .cancel = &token,
+        .timeout_ms = 5000,
+    }, ignoreChunks()));
+    try server.await(t.io);
+}
+
+test "direct requests reject invalid origins, framing and deadlines before dispatch" {
+    var token: base.CancelToken = .{};
+    var req: http.Request = .{ .url = "http://127.0.0.1:1/", .cancel = &token };
+    for ([_][]const u8{
+        "http://example.invalid/",
+        "https://user@relay.invalid/",
+        "http://127.0.0.1:1/#fragment",
+        "http://127.0.0.1:1/\r\nInjected: yes",
+    }) |bad| {
+        req.url = bad;
+        try t.expectError(error.InvalidUrl, http.streamDirect(t.allocator, t.io, req, ignoreChunks()));
+    }
+    req.url = "http://127.0.0.1:1/";
+    req.headers = &.{.{ .name = "Content-Length", .value = "5" }};
+    try t.expectError(error.InvalidHeader, http.streamDirect(t.allocator, t.io, req, ignoreChunks()));
+    req.headers = &.{.{ .name = "Accept", .value = "text/plain\r\nx:y" }};
+    try t.expectError(error.InvalidHeader, http.streamDirect(t.allocator, t.io, req, ignoreChunks()));
+    req.headers = &.{};
+    req.body = "not a GET body";
+    try t.expectError(error.UnsupportedMethod, http.streamDirect(t.allocator, t.io, req, ignoreChunks()));
+    req.body = null;
+    req.timeout_ms = 0;
+    try t.expectError(error.Timeout, http.streamDirect(t.allocator, t.io, req, ignoreChunks()));
+    token.cancel();
+    try t.expectError(error.Canceled, http.streamDirect(t.allocator, t.io, req, ignoreChunks()));
+}
+
 test "request rejects injected framing, pre-cancel and expired token before connecting" {
     var token: base.CancelToken = .{};
     var req: http.Request = .{ .url = "http://127.0.0.1:1/\r\nInjected:yes", .cancel = &token };

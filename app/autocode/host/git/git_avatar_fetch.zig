@@ -2,7 +2,6 @@
 const std = @import("std");
 const base = @import("zigui_base");
 const net = @import("zigui_net");
-const provider = @import("autocode_provider");
 
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
@@ -101,7 +100,12 @@ pub fn fetch(repo: *const Repo, oid: [20]u8, gpa: Allocator, io: Io, cancel: *co
     var json_collector = Collector.init(gpa, max_json_bytes);
     defer json_collector.deinit();
     const headers = [_]net.http.Header{.{ .name = "Accept", .value = "application/json" }};
-    const status = provider.streamWindowsGet(io, url, &headers, cancel, request_timeout_ms, json_collector.sink()) catch |err| return err;
+    const status = try net.http.streamDirect(gpa, io, .{
+        .url = url,
+        .headers = &headers,
+        .cancel = cancel,
+        .timeout_ms = request_timeout_ms,
+    }, json_collector.sink());
     if (status.class() != .success) return error.AvatarUnavailable;
 
     const parsed = std.json.parseFromSlice(ApiResponse, gpa, json_collector.bytes.items, .{ .ignore_unknown_fields = true }) catch |err| switch (err) {
@@ -120,7 +124,11 @@ pub fn fetch(repo: *const Repo, oid: [20]u8, gpa: Allocator, io: Io, cancel: *co
 
     var image_collector = Collector.init(gpa, max_image_bytes);
     errdefer image_collector.deinit();
-    const image_status = try provider.streamWindowsGet(io, image_url, &.{}, cancel, request_timeout_ms, image_collector.sink());
+    const image_status = try net.http.streamDirect(gpa, io, .{
+        .url = image_url,
+        .cancel = cancel,
+        .timeout_ms = request_timeout_ms,
+    }, image_collector.sink());
     if (image_status.class() != .success) return error.AvatarUnavailable;
     if (!validImageBytes(image_collector.bytes.items)) return error.InvalidImage;
     return image_collector.bytes.toOwnedSlice(gpa) catch |err| return err;
@@ -189,6 +197,19 @@ fn validImageUrl(host: Host, url: []const u8) bool {
 fn validImageBytes(bytes: []const u8) bool {
     return (bytes.len >= 8 and std.mem.eql(u8, bytes[0..8], "\x89PNG\r\n\x1a\n")) or
         (bytes.len >= 3 and std.mem.eql(u8, bytes[0..3], "\xff\xd8\xff"));
+}
+
+test "Git avatar propagates cancellation before requesting commit metadata" {
+    const repo = parseRemote("https://github.com/octo/demo.git").?;
+    var token: base.CancelToken = .{};
+    token.cancel();
+    try std.testing.expectError(error.Canceled, fetch(
+        &repo,
+        @splat(0),
+        std.testing.allocator,
+        std.testing.io,
+        &token,
+    ));
 }
 
 test "Git avatar parses supported remotes" {

@@ -1,0 +1,13 @@
+.{
+    .name = .headless,
+    .version = "0.1.0",
+    .fingerprint = 0xe24a4194551a65ea,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .zigui = .{ .path = "../.." },
+    },
+    .paths = .{
+        "build.zig",      "build.zig.zon", "main.zig", "flowchart.zig", "formula.zig", "scene.zig",
+        "protection.zig", "provider.zig",  "chat.zig",
+    },
+}

@@ -57,12 +57,8 @@ pub fn revoke(gpa: Allocator, io: Io, dir: Io.Dir, source: []const u8) !void {
 }
 
 fn update(gpa: Allocator, io: Io, dir: Io.Dir, source: []const u8, replacement: ?Record) !void {
-    const lock = try dir.createFile(io, "language-server-grants.lock", .{
-        .truncate = false,
-        .lock = .exclusive,
-        .lock_nonblocking = true,
-        .resolve_beneath = true,
-    });
+    const file_lock = @import("zigui_base").file_lock;
+    const lock = try file_lock.acquire(io, dir, "language-server-grants.lock");
     defer lock.close(io);
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();

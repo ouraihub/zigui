@@ -441,6 +441,8 @@ test {
     _ = @import("navigation/navigation_test.zig");
     _ = @import("root_test.zig");
     _ = @import("editor/document_tabs.zig");
+    _ = @import("editor/markdown/flow.zig");
+    _ = @import("editor/markdown/view.zig");
     _ = @import("layout/window_title.zig");
     _ = @import("editor/editor_assistance.zig");
     _ = @import("editor/editor_completion.zig");

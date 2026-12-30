@@ -67,7 +67,7 @@ pub fn save(app: *const Workbench, source: []const u8, line: u31) !void {
     const dir = app.config_dir orelse return;
     const io = app.io;
     const name = filename(app);
-    const lock = try dir.createFile(io, "debugger-breakpoints.lock", .{ .truncate = false, .lock = .exclusive, .lock_nonblocking = true, .resolve_beneath = true });
+    const lock = try @import("zigui_base").file_lock.acquire(io, dir, "debugger-breakpoints.lock");
     defer lock.close(io);
     var arena: std.heap.ArenaAllocator = .init(app.allocator);
     defer arena.deinit();

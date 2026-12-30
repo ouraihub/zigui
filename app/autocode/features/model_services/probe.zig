@@ -1,7 +1,7 @@
 //! Background provider discovery. A job owns its request inputs until it is joined.
 const std = @import("std");
 const api = @import("autocode_model_services_contract");
-const provider = @import("autocode_provider");
+const provider = @import("zigui_model_provider");
 const base = @import("zigui_base");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;

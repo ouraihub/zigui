@@ -15,6 +15,9 @@ pub fn addWorkbench(
     package_install: *std.Build.Module,
     package_install_view: *std.Build.Module,
     markdown: *std.Build.Module,
+    diagram: *std.Build.Module,
+    provider: *std.Build.Module,
+    provider_tests: *std.Build.Step,
     toml: *std.Build.Module,
     suites: @import("build_test_policy.zig").Suites,
     check: *std.Build.Step,
@@ -34,16 +37,6 @@ pub fn addWorkbench(
             .{ .name = "autocode_agent_events", .module = agent_events },
         },
     });
-    const provider = b.createModule(.{
-        .root_source_file = b.path("app/autocode/provider/root.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{ .{ .name = "zigui_base", .module = base }, .{ .name = "zigui_net", .module = net } },
-    });
-    if (target.result.os.tag == .windows) {
-        provider.linkSystemLibrary("crypt32", .{});
-        provider.linkSystemLibrary("winhttp", .{});
-    }
     const update = b.createModule(.{
         .root_source_file = b.path("app/autocode/features/update_check.zig"),
         .target = target,
@@ -51,7 +44,6 @@ pub fn addWorkbench(
         .imports = &.{
             .{ .name = "zigui_base", .module = base },
             .{ .name = "zigui_net", .module = net },
-            .{ .name = "autocode_provider", .module = provider },
         },
     });
     const update_options = b.addOptions();
@@ -134,7 +126,7 @@ pub fn addWorkbench(
         .target = target,
         .optimize = optimize,
     });
-    const shell_options: std.Build.Module.CreateOptions = .{
+    const shell = b.createModule(.{
         .root_source_file = b.path("app/autocode/shell/root.zig"),
         .target = target,
         .optimize = optimize,
@@ -145,6 +137,7 @@ pub fn addWorkbench(
             .{ .name = "autocode_project_contract", .module = project_contract },
             .{ .name = "autocode_project_patterns", .module = project_patterns },
             .{ .name = "zigui_markdown", .module = markdown },
+            .{ .name = "zigui_diagram", .module = diagram },
             .{ .name = "autocode_settings_contract", .module = settings_contract },
             .{ .name = "autocode_agent_events", .module = agent_events },
             .{ .name = "autocode_transcript", .module = transcript },
@@ -155,23 +148,7 @@ pub fn addWorkbench(
             .{ .name = "autocode_debugger_trace", .module = debugger_contract },
             .{ .name = "autocode_syntax", .module = syntax },
         },
-    };
-    // Only the local composition root supplies the unpublished diagram dependency.
-    const external = b.pkg_hash.len != 0 and (b.option(
-        bool,
-        "external-diagram",
-        "Expose the AutoCode shell for diagram injection by the parent build",
-    ) orelse false);
-    const shell = if (external) b.addModule("autocode_shell", shell_options) else blk: {
-        const standalone = b.createModule(shell_options);
-        standalone.addAnonymousImport("autocode_diagram", .{
-            .root_source_file = b.path("app/autocode/shell/editor/markdown/diagram.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{.{ .name = "zigui_ui", .module = ui }},
-        });
-        break :blk standalone;
-    };
+    });
     const test_workbench = b.step(
         "test-workbench",
         "Run workspace, project, settings and extension tests",
@@ -235,10 +212,8 @@ pub fn addWorkbench(
     debugger_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = settings, .filters = &.{"Debugger settings"} })).step);
     debugger_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shell, .filters = &.{ "Debugger settings", "debugger step", "debugger trace", "debugger deadline", "configured search and debugger", "debugger panel" } })).step);
     if (target.result.os.tag != .windows) return;
-    const provider_tests = b.addRunArtifact(b.addTest(.{ .root_module = provider }));
     const provider_step = b.step("test-model-services", "Run model service configuration and discovery tests");
-    provider_step.dependOn(&provider_tests.step);
-    all.dependOn(&provider_tests.step);
+    provider_step.dependOn(provider_tests);
     const model_services_contract = b.createModule(.{
         .root_source_file = b.path("app/autocode/contracts/model_services.zig"),
         .target = target,
@@ -250,7 +225,7 @@ pub fn addWorkbench(
         .optimize = optimize,
         .imports = &.{
             .{ .name = "autocode_model_services_contract", .module = model_services_contract },
-            .{ .name = "autocode_provider", .module = provider },
+            .{ .name = "zigui_model_provider", .module = provider },
             .{ .name = "zigui_base", .module = base },
         },
     });
@@ -272,7 +247,7 @@ pub fn addWorkbench(
             .{ .name = "zigui_base", .module = base },
             .{ .name = "zigui_proc", .module = proc },
             .{ .name = "autocode_agent_events", .module = agent_events },
-            .{ .name = "autocode_provider", .module = provider },
+            .{ .name = "zigui_model_provider", .module = provider },
             .{ .name = "autocode_model_services_contract", .module = model_services_contract },
             .{ .name = "zigui_package_install", .module = package_install },
         },
@@ -332,6 +307,8 @@ pub fn addWorkbench(
         },
     });
     const lsp_test = suites.environment(lsp_tests, .daily);
+    const grants = b.addTest(.{ .root_module = lsp_tests, .filters = &.{"decisions bind"} });
+    b.step("test-lsp-grants", "Check language server grants").dependOn(&b.addRunArtifact(grants).step);
     check.dependOn(&lsp_test.producer.?.step);
     logging_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lsp_tests, .filters = &.{"LSP tracing"} })).step);
     panel_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lsp_tests, .filters = &.{"document symbols"} })).step);
@@ -381,7 +358,7 @@ pub fn addWorkbench(
             .{ .name = "zigui_proc", .module = proc },
             .{ .name = "autocode_agent_events", .module = agent_events },
             .{ .name = "autocode_transcript", .module = transcript },
-            .{ .name = "autocode_provider", .module = provider },
+            .{ .name = "zigui_model_provider", .module = provider },
             .{ .name = "autocode_update", .module = update },
             .{ .name = "zigui_model_services_view", .module = model_services_view },
             .{ .name = "autocode_model_services_contract", .module = model_services_contract },

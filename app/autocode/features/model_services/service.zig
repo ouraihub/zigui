@@ -1,7 +1,7 @@
 //! Owns provider configuration, probe scheduling, and discovery selection sessions.
 const std = @import("std");
 const api = @import("autocode_model_services_contract");
-const provider = @import("autocode_provider");
+const provider = @import("zigui_model_provider");
 const base = @import("zigui_base");
 const Job = @import("probe.zig").Job;
 const Allocator = std.mem.Allocator;
@@ -147,7 +147,7 @@ pub const Service = struct {
                 .line_protocols = protocols,
                 .models = models,
                 .keys = keys,
-                .available = launch(item, 0, null) != null,
+                .available = self.launch(item, 0, null) != null,
             };
         }
         return projected;
@@ -182,9 +182,9 @@ pub const Service = struct {
     pub fn source(self: *const Service, id: u32, model: ?[]const u8) ?api.LaunchSource {
         const item = self.find(id) orelse return null;
         for (self.launch_cursors) |cursor| {
-            if (cursor.id == id) return launch(item, cursor.next, model);
+            if (cursor.id == id) return self.launch(item, cursor.next, model);
         }
-        return launch(item, 0, model);
+        return self.launch(item, 0, model);
     }
 
     pub fn advanceKey(self: *Service, id: u32) void {
@@ -395,28 +395,47 @@ pub const Service = struct {
         self.discovery.?.revision = self.revision().?;
         return .synced;
     }
-};
 
-fn launch(item: provider.Provider, key_ordinal: usize, selected: ?[]const u8) ?api.LaunchSource {
-    if (!item.enabled or item.lines.len == 0) return null;
-    const model = if (selected) |id| blk: {
-        const index = indexOf(item.models, id) orelse return null;
-        break :blk item.models[index];
-    } else item.firstChatModel() orelse return null;
-    const settings = item.modelSettings(model);
-    if (settings.purpose != .chat) return null;
-    const key = item.enabledKey(key_ordinal) orelse return null;
-    return .{
-        .id = item.id,
-        .name = item.name,
-        .url = item.lines[0],
-        .model = model,
-        .key = key.ciphertext,
-        .protocol = contractProtocol(item.lineProtocol(0)),
-        .reasoning = settings.reasoning,
-        .efforts = if (settings.reasoning) settings.efforts else 0,
-    };
-}
+    fn launch(
+        self: *const Service,
+        item: provider.Provider,
+        key_ordinal: usize,
+        selected: ?[]const u8,
+    ) ?api.LaunchSource {
+        if (!item.enabled or item.lines.len == 0) return null;
+        const model = if (selected) |id|
+            item.models[indexOf(item.models, id) orelse return null]
+        else
+            item.firstChatModel() orelse return null;
+        const settings = item.modelSettings(model);
+        if (settings.purpose != .chat) return null;
+        const key = item.enabledKey(key_ordinal) orelse return null;
+        const target = provider.selection.resolve(.{
+            .revision = self.revision() orelse return null,
+            .binding = .{ .file = .{ .provider_id = item.id, .key_id = key.id } },
+            .url = item.lines[0],
+            .protocol = item.lineProtocol(0),
+            .model = model,
+        }, .{
+            .features = .{
+                .tools = settings.tools,
+                .vision = settings.vision,
+                .reasoning = settings.reasoning,
+            },
+            .efforts = @intCast(settings.efforts),
+        }, null, .empty) catch return null;
+        return .{
+            .id = item.id,
+            .name = item.name,
+            .url = target.route.url,
+            .model = target.route.model,
+            .key = key.ciphertext,
+            .protocol = contractProtocol(target.route.protocol),
+            .reasoning = target.profile.features.reasoning orelse false,
+            .efforts = target.profile.efforts orelse 0,
+        };
+    }
+};
 
 fn indexOf(strings: []const []const u8, target: []const u8) ?usize {
     for (strings, 0..) |id, i| if (std.mem.eql(u8, id, target)) return i;

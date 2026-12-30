@@ -2,6 +2,8 @@
 
 Autocode 是基于 [zigui_ui](../../pkg/ui/README.md) 的 Windows 桌面应用。它把项目浏览、文本编辑、Git、终端、语言服务、调试和 Agent 会话放在同一个工作台中。这里是**应用源码**；想在自己的程序中使用按钮、编辑框或渲染能力，请从 `pkg/ui` 开始，不要导入 `Workbench`。
 
+**升级后需要重新配置模型服务。** 在设置的模型服务页选择或新建服务商，设置线路、协议、API Key 和模型，再启用。新目录保存到 `model-providers.json`，不读取、迁移或删除旧 `providers.json`。不要直接重命名旧文件；两者使用不同的凭据保护用途。聊天记录和项目无需重建。
+
 ## 1. 从源码启动
 
 使用 Zig **0.17.1**。以下命令在仓库根目录（含 `build.zig`）的 PowerShell 中执行，而不是在 `app/autocode/` 中执行。工具链要求见[工程规范](../../wiki/active/zigui/engineering.md)。

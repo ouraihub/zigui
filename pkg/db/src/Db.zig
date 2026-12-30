@@ -14,15 +14,31 @@ state: enum { idle, active, failed } = .idle,
 /// Opens or creates a UTF-8 path, requires WAL, and enables foreign keys.
 /// The connection and all its statements belong exclusively to the calling thread.
 pub fn open(path: [:0]const u8) Error!Db {
-    return openWith(path, c.SQLITE_OPEN_READWRITE | c.SQLITE_OPEN_CREATE);
+    return openWith(path, c.SQLITE_OPEN_READWRITE | c.SQLITE_OPEN_CREATE, true);
 }
 
 /// Opens an existing WAL database without write access. Use a separate connection per reader.
 pub fn openReadOnly(path: [:0]const u8) Error!Db {
-    return openWith(path, c.SQLITE_OPEN_READONLY);
+    return openWith(path, c.SQLITE_OPEN_READONLY, true);
 }
 
-fn openWith(path: [:0]const u8, flags: c_int) Error!Db {
+/// Opens an existing absolute file without creating it or changing journal mode.
+/// Use read_only for host identity checks under the host lock. A read_write request
+/// rejects SQLite's read-only fallback. The caller owns the thread-confined connection.
+/// As with open, finalize all statements before deinit.
+pub fn openExisting(
+    path: [:0]const u8,
+    access: enum { read_only, read_write },
+) Error!Db {
+    if (!std.fs.path.isAbsolute(path) or !std.unicode.utf8ValidateSlice(path))
+        return error.InvalidArgument;
+    return openWith(path, switch (access) {
+        .read_only => c.SQLITE_OPEN_READONLY,
+        .read_write => c.SQLITE_OPEN_READWRITE,
+    }, false);
+}
+
+fn openWith(path: [:0]const u8, flags: c_int, require_wal: bool) Error!Db {
     if (path.len == 0 or std.mem.findScalar(u8, path, 0) != null) return error.InvalidArgument;
     var handle: ?*c.sqlite3 = null;
     const rc = c.sqlite3_open_v2(path.ptr, &handle, flags | c.SQLITE_OPEN_NOMUTEX, null);
@@ -31,9 +47,17 @@ fn openWith(path: [:0]const u8, flags: c_int) Error!Db {
     };
     try sqlite.check(rc);
     var self: Db = .{ .handle = handle orelse return error.SqliteFailure };
+    const read_only = flags == c.SQLITE_OPEN_READONLY;
+    if (!read_only and c.sqlite3_db_readonly(self.handle, "main") != 0) return error.ReadOnly;
     try sqlite.check(c.sqlite3_busy_timeout(self.handle, 1000));
     try self.execRaw("PRAGMA foreign_keys = ON");
-    const pragma = if (flags == c.SQLITE_OPEN_READONLY)
+    if (require_wal) try self.requireWal(read_only);
+    try self.setTransactionGuard(true);
+    return self;
+}
+
+fn requireWal(self: *Db, read_only: bool) Error!void {
+    const pragma = if (read_only)
         "PRAGMA main.journal_mode"
     else
         "PRAGMA main.journal_mode = WAL";
@@ -48,8 +72,12 @@ fn openWith(path: [:0]const u8, flags: c_int) Error!Db {
     // The compile-time WAL default takes effect when reading a WAL database header. Set it
     // here too so a connection that just converted a new database uses NORMAL immediately.
     try self.execRaw("PRAGMA main.synchronous = NORMAL");
-    try self.setTransactionGuard(true);
-    return self;
+}
+
+/// Direct row count of the last completed INSERT, UPDATE or DELETE on this connection.
+/// Read immediately after success, before other writes. Excludes triggers and FK cascades.
+pub fn changes(self: *const Db) i64 {
+    return c.sqlite3_changes64(self.handle);
 }
 
 /// Closes the connection. Finalize its statements before calling this method.

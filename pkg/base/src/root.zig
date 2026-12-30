@@ -17,6 +17,7 @@ pub const Code = failure.Code;
 pub const TraceId = failure.TraceId;
 pub const Failure = failure.Failure;
 
+pub const file_lock = @import("file_lock.zig");
 pub const task = @import("tasks/task.zig");
 pub const Waker = task.Waker;
 pub const CancelToken = task.CancelToken;
@@ -30,6 +31,7 @@ pub const HostTasks = @import("tasks/host_tasks.zig").HostTasks;
 
 test {
     _ = failure;
+    _ = file_lock;
     _ = log;
     _ = sinks;
     _ = task;

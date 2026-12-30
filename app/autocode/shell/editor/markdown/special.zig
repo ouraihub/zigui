@@ -2,7 +2,7 @@
 const std = @import("std");
 const ui = @import("zigui_ui");
 const math = @import("math.zig");
-const mermaid = @import("autocode_diagram").mermaid;
+const mermaid = @import("zigui_diagram").mermaid;
 const flow = @import("flow.zig");
 
 /// Return false without drawing if the body should remain ordinary copyable code.

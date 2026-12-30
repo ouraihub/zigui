@@ -3,12 +3,12 @@ id: autocode.diagram
 kind: decision
 status: active
 owner: zigui
-updated: 2026-12-25
+updated: 2026-12-30
 code_refs:
-  - examples/diagram/build.zig
-  - examples/diagram/build.zig.zon
+  - build.zig
+  - pkg/diagram/src/ # 被动语法、坐标布局与两组行为测试
+  - examples/headless/flowchart.zig
   - tools/build_autocode.zig
-  - app/autocode/shell/editor/markdown/diagram.zig
   - app/autocode/shell/editor/markdown/special.zig
   - app/autocode/shell/editor/markdown/flow.zig
   - app/autocode/shell/editor/markdown/flow_test.zig
@@ -23,22 +23,26 @@ verified_by:
   - f80ada894a442b8cff83dbd1dc6a251b6dcb26e8
 ---
 
-# AutoCode Mermaid：显式选择共享引擎
+# AutoCode Mermaid：统一使用公开引擎
 
-`zig_kit_diagram` 尚无可锁定的发布修订。Zig 0.17.1 会递归解析本地 `.path` 的清单，即使标为 `lazy`；远程包的相对依赖也不能越出包目录。因此仅[组合入口](../../../examples/diagram/build.zig.zon)依赖同级 `zig-kit`，不要求普通检出、包消费者或发布脚本准备另一个仓库。
+## 公共模块与宿主边界
 
-组合构建给 Zig Kit 传 `design=false`（等价于其 `-Ddesign=false`），只取公开模块 `zig_kit_diagram`，注入实际工作台和测试共用的 Shell。没有第二套 UI，不直接导入依赖内部文件。未检出兼容的 `zig-kit` 时联调应失败。独立构建暂用原引擎；取得可复现的版本和包哈希后，切换根依赖时一并移除本地引擎、注入选项与临时组合入口，不维护两套语法。
+Zig 0.17.1 消费工程用 `dependency.module("zigui_diagram")` 注册导入。模块来自原工作台同源的 Kit `37c1dfe9`，只依赖标准库，适用于不创建窗口的宿主。见[包外样例](../../../examples/headless/flowchart.zig)。根目录执行 `zig build test-diagram`；切到 `examples/headless` 后执行 `zig build diagram`，状态机样例另用 `zig build test install`。
+
+- `mermaid.parse(arena, bytes)` 只接受被动流程图子集。图借用输入字节和 arena；两者需保持有效。非法、超限、不支持的输入或分配失败返回 null，宿主保留原文；失败也须释放 arena。限制为 32 KiB、64 节点、128 条展开后的边。
+- `layout.arrange` 按图中顺序读取节点和标签尺寸，缓冲区长度须与节点和边一一对应。宽高应大于零且不超过 65536，无标签用两个零。成功返回画布尺寸，读取 `box`、`label` 与 `points[0..len]`；调用者持有缓冲区，可重复排版。非法图、无效测量或内存不足不应改写调用者状态。宿主负责真实字体、绘制、滚动与回退。
+
+## AutoCode 组合方式
+
+根构建创建一次 `zigui_diagram`，工作台 Shell 的文件预览、聊天围栏、解析及几何测试直接引用它。图表不再需要单独注入，应用不公开 Shell，也不再保留第二个解析器和布局器。验收依据是相同输入的图结构、几何与[原文回退和复制](../contracts/autocode-markdown.md#mermaid-流程图)，而不是仅比较模块名。
 
 ## 验证入口
 
-使用 Zig 0.17.1，从 zigui 根目录执行。前两条不要求同级仓库；后两条要求同级 `zig-kit` 已导出该模块，首次解析可能需要获取各包声明的构建依赖。
+从 ZigUI 根目录执行，不要求检出 Zig Kit：
 
 ```sh
-zig build test-autocode-mermaid test-markdown --summary all
+zig build test-diagram test-autocode-mermaid test-markdown --summary all
 zig-wiki check
-cd examples/diagram
-zig build test --summary all
-zig build check-autocode --summary all
 ```
 
-`test` 与根 `test-autocode-mermaid` 执行同一组 [Markdown 断言](../contracts/autocode-markdown.md#mermaid-本地联调)。附加 `--verbose` 可核对编译命令中 Shell 的 `autocode_diagram` 来源，确认联调不编入本地引擎或 NanoUI。`check-autocode` 仅 Windows 目标提供，只编译工作台，不启动、安装或修改 `dist/`。这些命令不是实窗验收。
+用 `--verbose` 可核对最终编译的 `zigui_diagram` 指向 `pkg/diagram/src/root.zig`。实窗另用 `zig build workbench -- --config-dir <隔离目录> --new-window <测试文档.md>`，确认流程图可见、残缺流程图和不支持的语法保留源码；逐个复制并核对围栏正文（包含末尾换行，不含定界符）。

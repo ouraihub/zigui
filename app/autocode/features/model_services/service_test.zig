@@ -1,7 +1,7 @@
 //! Headless use-case tests using an isolated provider store.
 const std = @import("std");
 const api = @import("autocode_model_services_contract");
-const provider = @import("autocode_provider");
+const provider = @import("zigui_model_provider");
 const base = @import("zigui_base");
 const Service = @import("service.zig").Service;
 
@@ -46,7 +46,7 @@ test "create persists the route, avatar and sealed key in one revision" {
     defer secret.deinit();
     try t.expectEqualStrings(key, secret.bytes);
     {
-        const file = try tmp.dir.openFile(t.io, "providers.json", .{});
+        const file = try tmp.dir.openFile(t.io, "model-providers.json", .{});
         defer file.close(t.io);
         var buffer: [1024]u8 = undefined;
         var reader = file.reader(t.io, &buffer);
@@ -265,7 +265,7 @@ test "detection and sync use each saved route protocol" {
         const revision = service.revision().?;
         _ = try service.execute(revision, .{ .save_line = .{ .id = target.id, .index = 0, .url = url, .protocol = protocol } }, waker);
         for ([_]api.Command{ .{ .detect = target }, .{ .sync = target } }) |command| {
-            var server = try t.io.concurrent(serveProtocol, .{ &listener, protocol });
+            var server = try t.io.concurrent(serveProtocol, .{ &listener, protocol, .ok });
             defer _ = server.cancel(t.io) catch {};
             wake.event = .unset;
             try t.expect((try service.execute(service.revision().?, command, waker)) == .probing);
@@ -297,7 +297,116 @@ const ProbeWake = struct {
     }
 };
 
-fn serveProtocol(listener: *std.Io.net.Server, protocol: api.Protocol) !void {
+test "authentication errors expose only a check status, never upstream models or text" {
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var wake: ProbeWake = .{};
+    var service = Service.init(t.allocator, t.io, tmp.dir);
+    defer service.deinit();
+    const waker: base.Waker = .{ .ptr = &wake, .wakeFn = ProbeWake.signal };
+    const address: std.Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+    var listener = try address.listen(t.io, .{});
+    defer listener.deinit(t.io);
+    var storage: [96]u8 = undefined;
+    const url = try std.fmt.bufPrint(&storage, "http://127.0.0.1:{d}/gateway", .{
+        listener.socket.address.getPort(),
+    });
+    const created = try service.execute(service.revision().?, .{ .create = .{
+        .name = "Loopback",
+        .url = url,
+        .protocol = .openai_chat,
+        .key = "synthetic-probe-key",
+    } }, waker);
+    const target: api.Target = .{ .id = created.saved.?, .index = 0 };
+    const revision = service.revision().?;
+    for ([_]std.http.Status{ .unauthorized, .forbidden }) |status| {
+        for ([_]api.Command{ .{ .detect = target }, .{ .sync = target } }) |command| {
+            var server = try t.io.concurrent(serveProtocol, .{ &listener, .openai_chat, status });
+            defer _ = server.cancel(t.io) catch {};
+            wake.event = .unset;
+            try t.expect((try service.execute(revision, command, waker)) == .probing);
+            const timeout = std.Io.Timeout{ .deadline = .fromNow(t.io, .{
+                .raw = .fromSeconds(5),
+                .clock = .awake,
+            }) };
+            try wake.event.waitTimeout(t.io, timeout);
+            try server.await(t.io);
+            const result = (service.poll() orelse return error.MissingProbeResult).result;
+            if (command == .detect) {
+                try t.expect(result == .detected);
+                try t.expectEqual(1, result.detected.len);
+                try t.expect(result.detected[0].result == .unauthorized);
+            } else try t.expect(result == .request_failed);
+            try t.expectEqual(0, service.candidates().len);
+            try t.expectEqual(revision, service.revision().?);
+            try t.expect(service.poll() == null);
+        }
+    }
+}
+
+test "sync never offers the first page when the continuation fails" {
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var service = Service.init(t.allocator, t.io, tmp.dir);
+    defer service.deinit();
+    var wake: ProbeWake = .{};
+    const waker: base.Waker = .{ .ptr = &wake, .wakeFn = ProbeWake.signal };
+    const address: std.Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+    var listener = try address.listen(t.io, .{});
+    defer listener.deinit(t.io);
+    var storage: [96]u8 = undefined;
+    const url = try std.fmt.bufPrint(&storage, "http://127.0.0.1:{d}/gateway", .{
+        listener.socket.address.getPort(),
+    });
+    const created = try service.execute(service.revision().?, .{ .create = .{
+        .name = "Paged",
+        .url = url,
+        .protocol = .anthropic_messages,
+        .key = "synthetic-probe-key",
+    } }, waker);
+    const target: api.Target = .{ .id = created.saved.?, .index = 0 };
+    const revision = service.revision().?;
+    var server = try t.io.concurrent(serveBrokenListing, .{&listener});
+    defer _ = server.cancel(t.io) catch {};
+    try t.expect((try service.execute(revision, .{ .sync = target }, waker)) == .probing);
+    try wake.event.waitTimeout(t.io, .{ .deadline = .fromNow(t.io, .{
+        .raw = .fromSeconds(5),
+        .clock = .awake,
+    }) });
+    const result = service.poll() orelse return error.MissingProbeResult;
+    try t.expect(result.result == .request_failed);
+    try t.expect(service.discoveryTarget() == null and service.candidates().len == 0);
+    var disk = try provider.load(t.allocator, t.io, tmp.dir);
+    defer disk.deinit();
+    try t.expectEqual(revision, disk.revision);
+    try server.await(t.io);
+}
+
+fn serveBrokenListing(listener: *std.Io.net.Server) !void {
+    try servePage(listener, .anthropic_messages, .ok, "/gateway/v1/models",
+        \\{"data":[{"id":"partial"}],"has_more":true,"last_id":"next"}
+    );
+    try servePage(listener, .anthropic_messages, .forbidden, "/gateway/v1/models?after_id=next", "");
+}
+
+fn serveProtocol(listener: *std.Io.net.Server, protocol: api.Protocol, status: std.http.Status) !void {
+    const path = if (protocol == .openai_responses) "/gateway/models" else "/gateway/v1/models";
+    const body = if (status == .ok)
+        "{\"data\":[{\"id\":\"probe-chat\"}],\"has_more\":false}"
+    else
+        "{\"data\":[{\"id\":\"private-upstream-detail\"}],\"message\":\"synthetic-probe-key\"}";
+    try servePage(listener, protocol, status, path, body);
+}
+
+fn servePage(
+    listener: *std.Io.net.Server,
+    protocol: api.Protocol,
+    status: std.http.Status,
+    path: []const u8,
+    body: []const u8,
+) !void {
     const t = std.testing;
     const stream = try listener.accept(t.io);
     defer stream.close(t.io);
@@ -308,7 +417,7 @@ fn serveProtocol(listener: *std.Io.net.Server, protocol: api.Protocol) !void {
     var server: std.http.Server = .init(&reader.interface, &writer.interface);
     var request = try server.receiveHead();
     try t.expectEqual(.GET, request.head.method);
-    try t.expectEqualStrings(if (protocol == .openai_responses) "/gateway/models" else "/gateway/v1/models", request.head.target);
+    try t.expectEqualStrings(path, request.head.target);
     var headers = request.iterateHeaders();
     var authorized = false;
     var version = false;
@@ -328,5 +437,5 @@ fn serveProtocol(listener: *std.Io.net.Server, protocol: api.Protocol) !void {
     }
     try t.expect(authorized);
     try t.expectEqual(protocol == .anthropic_messages, version);
-    try request.respond("{\"data\":[{\"id\":\"probe-chat\"}],\"has_more\":false}", .{ .keep_alive = false });
+    try request.respond(body, .{ .status = status, .keep_alive = false });
 }

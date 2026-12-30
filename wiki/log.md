@@ -181,3 +181,39 @@ G3 本地组合：记录 [Mermaid 引擎选择](active/decisions/autocode.diagra
 ## [2026-12-25] add | decisions.dataflow
 
 [有界数据流](active/decisions/dataflow.md) `9526abf` 新增有界处理块、消息协商和设备示例；[状态机](active/decisions/stateless.md) `7f589ca` 改为 Zig 基线核对。验证入口：`zig build test-dataflow test-stateless test-dataflow-parity test-stateless-parity check-dataflow check-stateless check-layout dataflow-device --summary all -j4`。
+
+## [2026-12-30] update | contracts.dependencies
+
+工作树未提交，基线 `2c80c99b`。[公共引擎边界](active/contracts/dependencies.md) 新增 `zigui_math`，与已接入 AutoCode 的 `zigui_diagram` 分开装配。验证入口：根 `zig build test-math check-layout`，`examples/headless` 下 `zig build math diagram test`，`zig-wiki check`。
+
+## [2026-12-30] update | contracts.dependencies
+
+基线 `2c80c99b`，工作树未提交。[图文组合消费端](../examples/headless/scene.zig) 将公式度量用于流程图节点布局，公共包之间无新增依赖。验证入口：`examples/headless` 下 `zig build scene test diagram math`，根 `zig build check-layout` 与 `zig-wiki check`。
+
+## [2026-12-30] update | contracts.runtime
+
+工作树未提交，基线 `2c80c99b`。[写者锁和当前用户凭据](active/contracts/runtime.md) 只统一系统原语，业务层保留版本、编码和授权策略。验证入口：根 `zig build test-base test-secrets test-model-services test-autocode-backend test-agent-backends`，`examples/headless` 下 `zig build protection`。
+
+## [2026-12-30] update | db.existing
+
+工作树未提交，基线 `2c80c99b`。[打开已有应用库](active/decisions/db.existing.md) 区分只读检查与写入，保留日志模式并公开直接变更行数。验证入口：`zig build test-db check-layout`。
+
+## [2026-12-30] update | model.provider
+
+工作树未提交，基线 `2c80c99b`。[公共模型目录](active/decisions/model.provider.md)由根构建导出，工作台和无窗口消费者共享同一入口。检查：`zig build check`；包级入口：`zig build test-model-provider`。
+
+## [2026-12-30] update | model.provider
+
+工作树未提交，基线 `2c80c99b`。[服务商配置](active/decisions/model.provider.md)改为独立重配，不继承旧文件与密钥；目录选择区分未知能力与显式关闭。验证入口：`zig build test-model-provider test-autocode-backend test-agent-backends`。
+
+## [2026-12-30] update | ai.chat
+
+工作树未提交，基线 `2c80c99b`。[Chat 单次请求](active/decisions/ai.chat.md)由宿主显式指定目标、能力和资料，回调只交付暂存文本。验证入口：`zig build test-ai test-net`。
+
+## [2026-12-30] update | ai.chat
+
+工作树未提交，基线 `2c80c99b`。[三协议契约](active/decisions/ai.chat.md)区分三种流式终态、缓存统计与被动引用。传输由宿主选择。验证入口：`zig build test-ai test-net`。
+
+## [2026-12-30] update | net.direct
+
+工作树未提交，基线 `2c80c99b`。[直连传输](active/decisions/net.direct.md)统一模型发现、模型推理、更新和头像获取。Windows 使用系统证书，取消、超时或断流不重放。验证入口：`zig build test-net test-ai test-model-provider test-autocode-update test-autocode-version-control`。

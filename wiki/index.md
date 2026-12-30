@@ -17,9 +17,15 @@
 
 ## 现行契约与决策
 
+- 存储：[已有 SQLite 库与日志模式](active/decisions/db.existing.md)
+- 网络：[直连 GET、POST 和流式响应](active/decisions/net.direct.md)
+- 模型服务：[公共目录、重新配置与选路](active/decisions/model.provider.md) · [无窗口消费](../examples/headless/provider.zig)
+- 模型调用：[三协议单次请求](active/decisions/ai.chat.md) · [无窗口回环](../examples/headless/chat.zig)
+
+- 无窗口示例：[写锁与凭据保护](../examples/headless/protection.zig) · [图文组合](../examples/headless/scene.zig) · [公式排版](../examples/headless/formula.zig) · [流程图布局](../examples/headless/flowchart.zig) · [状态机结果去重](../examples/headless/main.zig)
 - 框架边界：[仓库边界决策](active/decisions/architecture.keep-repositories.md) · [依赖图与禁止边](active/contracts/dependencies.md) · [可选组合](active/contracts/application-composition.md)
 - 运行与交付：[运行时契约](active/contracts/runtime.md) · [HostTasks 使用指南](../pkg/base/README.md) · [兼容矩阵](active/compatibility.md) · [打包与审核式发布](active/contracts/packaging.md)
-- 工作台：[Autocode 使用指南](../app/autocode/README.md) · [Markdown 渲染与导航](active/contracts/autocode-markdown.md) · [Mermaid 引擎选择与联调验证](active/decisions/autocode.diagram.md) · [工作台目录与验证入口](../docs/archive/tasks/Autocode目录与职责整理计划.md)
+- 工作台：[Autocode 使用指南](../app/autocode/README.md) · [Markdown 渲染与导航](active/contracts/autocode-markdown.md) · [Mermaid 公共引擎与预览验证](active/decisions/autocode.diagram.md) · [工作台目录与验证入口](../docs/archive/tasks/Autocode目录与职责整理计划.md)
 - 独立引擎：[状态机边界与使用入口](active/decisions/stateless.md) · [Autocode Stateless 适用性对照](../docs/topics/15-Stateless在Autocode中的适用性与对照.md) · [状态机上游测试](../docs/topics/stateless/04-上游测试与差异.md) · [数据流执行与所有权](active/decisions/dataflow.md) · [Dataflow 适用性与代码对照](../docs/topics/16-Dataflow在Autocode中的适用性与对照.md) · [数据流使用指南](../pkg/dataflow/README.md)
 
 ## 专题与评审资料

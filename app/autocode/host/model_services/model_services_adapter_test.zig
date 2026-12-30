@@ -1,7 +1,7 @@
 //! End-to-end tests for the desktop model-services adapter and headless service.
 const std = @import("std");
 const base = @import("zigui_base");
-const provider = @import("autocode_provider");
+const provider = @import("zigui_model_provider");
 const Page = @import("autocode_shell").SettingsPage;
 const ModelPage = @import("zigui_model_services_view").Page;
 const Host = @import("model_services_adapter.zig").Host;

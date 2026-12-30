@@ -1,7 +1,7 @@
 //! Project composed metadata into the engine's native launch configuration. Only the
 //! child environment carries the decrypted key; generated configuration is not a vault.
 const std = @import("std");
-const provider = @import("autocode_provider");
+const provider = @import("zigui_model_provider");
 const Backend = @import("autocode_agent_events").Backend;
 const Protocol = @import("autocode_model_services_contract").Protocol;
 const Io = std.Io;

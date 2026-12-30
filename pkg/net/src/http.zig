@@ -1,4 +1,4 @@
-//! HTTP/1.1 streaming over std.http.Client, with cancellable I/O and explicit redirects.
+//! Cancellable HTTP streams and direct, single-origin system transport.
 const std = @import("std");
 const base = @import("zigui_base");
 const Io = std.Io;
@@ -24,9 +24,11 @@ pub const Request = struct {
     timeout_ms: ?u32 = null,
     cancel: *const base.CancelToken,
     follow_redirects: bool = true,
+    /// Return the final non-2xx status without passing its body to the chunk sink.
+    status_only_errors: bool = false,
 };
 
-/// Synchronous chunk consumer, invoked serially in the I/O task, not on the calling thread.
+/// Synchronous chunk consumer, invoked serially on a worker or the direct caller.
 /// Bytes are valid only during the callback. Callbacks must return promptly (no preemption).
 pub const ChunkSink = struct {
     ptr: *anyopaque,
@@ -52,6 +54,50 @@ pub const Error = Client.RequestError || Client.Request.ReceiveHeadError ||
 
 const max_redirects = 5;
 const max_url_bytes = 8192;
+
+/// Single-origin GET or POST on a background worker. Never follows redirects or
+/// delivers non-2xx bodies, regardless of the general-purpose stream flags.
+/// Credentials require HTTPS or a literal IPv4 loopback URL. On Windows the sink
+/// runs on this thread; WinHTTP callbacks only publish I/O results.
+pub fn streamDirect(
+    gpa: Allocator,
+    io: Io,
+    req: Request,
+    sink: ChunkSink,
+) Error!std.http.Status {
+    const deadline = Deadline.init(io, req);
+    try deadline.check();
+    if (req.method != .POST and (req.method != .GET or req.body != null))
+        return error.UnsupportedMethod;
+    try validateUrlBytes(req.url);
+    var uri = std.Uri.parse(req.url) catch return error.InvalidUrl;
+    const origin = try Origin.fromUri(&uri);
+    if (uri.fragment != null) return error.InvalidUrl;
+    Io.net.HostName.validate(origin.host) catch return error.InvalidUrl;
+    if (!origin.https) {
+        const ip = Io.net.Ip4Address.parse(origin.host, 0) catch return error.InvalidUrl;
+        if (ip.bytes[0] != 127) return error.InvalidUrl;
+    }
+    if (comptime @import("builtin").os.tag == .windows) {
+        for (req.headers) |header| try validateHeader(header);
+        const target_len = uri.path.percent_encoded.len +
+            (if (uri.query) |q| 1 + q.percent_encoded.len else 0);
+        return @import("platform/windows/winhttp_api.zig").transfer(
+            io,
+            req,
+            sink,
+            origin.host,
+            origin.port,
+            origin.https,
+            req.url[req.url.len - target_len ..],
+            .{ .deadline_ns = deadline.ns },
+        );
+    }
+    var direct = req;
+    direct.follow_redirects = false;
+    direct.status_only_errors = true;
+    return stream(gpa, io, direct, sink);
+}
 
 /// Run from a background worker using an `io` that supports concurrent, cancellable networking
 /// (e.g. `std.Io.Threaded`). The allocator must be thread-safe. Streams decoded HTTP framing as
@@ -189,6 +235,7 @@ fn run(
                 origin = next_origin;
             },
             else => {
+                if (req.status_only_errors and status.class() != .success) return status;
                 if (method != .HEAD and status != .no_content and status != .not_modified)
                     try readBody(&response, deadline, sink);
                 try deadline.check();
