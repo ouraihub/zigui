@@ -14,11 +14,17 @@ pub const Job = struct {
     id: u64,
 };
 
+/// Only a closed status vocabulary and a project-local reference cross into history.
+pub const JobFact = struct {
+    status: enum { ready, failed, canceled, obsolete },
+    artifact: ?u64 = null,
+};
+
 /// Query returns authoritative data, never an instruction to resubmit.
 pub const Lookup = struct {
     context: *anyopaque,
     operation: *const fn (*anyopaque, Allocator, Submission) anyerror!?api.Result,
-    job: *const fn (*anyopaque, Allocator, Job) anyerror!?[]const u8,
+    job: *const fn (*anyopaque, Job) anyerror!?JobFact,
 };
 
 /// Captured before effect dispatch. Only the query callback may use a restored submission.
@@ -107,6 +113,31 @@ pub const Snapshot = struct {
         } else if (s.cursor != 0 or s.state == .approval or s.state == .submitting)
             return error.InvalidCheckpoint;
         if (s.state == .waiting and s.jobs.len == 0) return error.InvalidCheckpoint;
+        for (s.jobs) |job| {
+            if (!std.meta.eql(job.operation.scope, s.scope) or job.operation.step > s.steps or
+                job.operation.ordinal == 0 or job.operation.ordinal > s.calls) return error.InvalidCheckpoint;
+            for (s.receipts) |receipt| {
+                if (std.meta.eql(receipt, job)) break;
+            } else return error.InvalidCheckpoint;
+        }
+        const op: ?api.Operation = switch (s.state) {
+            .model => |operation| operation,
+            .approval => |approval| approval.operation,
+            .submitting => |pending| pending.operation,
+            else => null,
+        };
+        if (op) |operation| {
+            if (!std.meta.eql(operation.scope, s.scope) or operation.step != s.steps or
+                operation.ordinal != (if (s.state == .model) @as(u32, 0) else s.calls)) return error.InvalidCheckpoint;
+        }
+        if (s.state == .approval) {
+            const call = s.messages[s.batch_start.?].assistant.calls[s.cursor];
+            const p = s.state.approval;
+            if (!std.mem.eql(u8, call.id, p.call_id) or !std.mem.eql(u8, call.name, p.tool)) return error.InvalidCheckpoint;
+            for (s.tools) |tool| {
+                if (std.mem.eql(u8, tool.name, p.tool)) break;
+            } else return error.InvalidCheckpoint;
+        }
         if (s.state == .completed and (s.messages.len == 0 or
             s.messages[s.messages.len - 1] != .assistant)) return error.InvalidCheckpoint;
         return s;
@@ -166,22 +197,38 @@ pub const Snapshot = struct {
         }
         try r.jobs.appendSlice(a, s.jobs);
         try r.receipts.appendSlice(a, s.receipts);
+        // Validate and allocate locally before mutating a shared budget. Charges are
+        // emitted in (step, ordinal) order, even when the provider reuses a call ID.
+        var last: ?api.Operation = null;
         for (s.charges) |charge| {
-            if (!std.meta.eql(charge.operation.scope, s.scope)) return error.InvalidCheckpoint;
-            try reserve(r, charge.operation, charge.micros);
+            const op = charge.operation;
+            if (!std.meta.eql(op.scope, s.scope) or op.step == 0 or op.step > s.steps or
+                op.ordinal > s.calls) return error.InvalidCheckpoint;
+            if (last) |prev| {
+                if (op.step < prev.step or (op.step == prev.step and op.ordinal <= prev.ordinal))
+                    return error.InvalidCheckpoint;
+            }
+            last = op;
+            try checkCost(r, charge.micros);
+            r.reserved += charge.micros orelse 0;
         }
+        try r.charges.appendSlice(a, s.charges);
+        if (cfg.pool) |pool| try pool.restoreCharges(s.charges);
     }
 };
 
-/// Reserve full cost before dispatch. Restoration reuses operation IDs in the shared pool.
-pub fn reserve(r: *api.Run, op: api.Operation, micros: ?u64) !void {
+fn checkCost(r: *const api.Run, micros: ?u64) !void {
     const cap = r.config.limits.cost_micros;
     if (cap != null and micros == null) return error.UnknownPrice;
-    const amount = micros orelse 0;
-    if (amount > (cap orelse std.math.maxInt(u64)) - r.reserved) return error.BudgetExceeded;
+    if ((micros orelse 0) > (cap orelse std.math.maxInt(u64)) - r.reserved) return error.BudgetExceeded;
+}
+
+pub fn reserve(r: *api.Run, op: api.Operation, micros: ?u64) !void {
+    try checkCost(r, micros);
+    if (micros != 0) try r.charges.ensureUnusedCapacity(r.arena.allocator(), 1);
     if (r.config.pool) |pool| try pool.reserve(op, micros);
-    r.reserved += amount;
-    if (micros != 0) try r.charges.append(r.arena.allocator(), .{
+    r.reserved += micros orelse 0;
+    if (micros != 0) r.charges.appendAssumeCapacity(.{
         .operation = op,
         .micros = micros,
     });
@@ -194,10 +241,18 @@ pub fn poll(r: *api.Run) !?Job {
     while (r.jobs.items.len != 0) {
         try r.config.cancel.check(r.config.client.io);
         const job = r.jobs.items[0];
-        const fact = try lookup.job(lookup.context, a, job) orelse return job;
-        if (fact.len > r.config.limits.result_bytes) return error.ResultTooLarge;
-        if (!std.unicode.utf8ValidateSlice(fact)) return error.InvalidToolResult;
-        try r.history.append(a, .{ .user = .{ .text = fact } });
+        const fact = try lookup.job(lookup.context, job) orelse return job;
+        if (fact.status != .ready and fact.artifact != null) return error.InvalidJobFact;
+        const data = try std.json.Stringify.valueAlloc(a, .{
+            .job = job.id,
+            .version = job.version,
+            .step = job.operation.step,
+            .ordinal = job.operation.ordinal,
+            .status = fact.status,
+            .artifact = fact.artifact,
+        }, .{});
+        if (data.len > r.config.limits.result_bytes) return error.ResultTooLarge;
+        try r.history.append(a, .{ .user = .{ .text = data } });
         _ = r.jobs.orderedRemove(0);
         try save(r, if (r.jobs.items.len == 0) .ready else .waiting, .checkpoint);
     }

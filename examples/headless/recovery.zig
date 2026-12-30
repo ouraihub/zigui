@@ -34,6 +34,7 @@ const Host = struct {
     ask: bool = false,
     streaming: bool = false,
     cut: bool = false,
+    timeout: bool = false,
     price: ?u64 = 3,
     queries: usize = 0,
     terminal: usize = 0,
@@ -141,17 +142,18 @@ const Host = struct {
         return if (h.queryable) receipt(s.operation) else null;
     }
 
-    fn job(ptr: *anyopaque, _: Allocator, id: agent.Job) !?[]const u8 {
+    fn job(ptr: *anyopaque, id: agent.Job) !?agent.JobFact {
         const h = from(ptr);
         h.queries += 1;
         try t.expectEqual(100 + id.operation.ordinal, id.id);
         try t.expectEqual(11, id.version);
-        return if (h.finished) "render ready" else null;
+        return if (h.finished) .{ .status = .ready, .artifact = id.id + 10 } else null;
     }
 
     fn post(_: Allocator, _: std.Io, req: ai.Post, sink: ai.BodySink) ai.Error!u16 {
         const h = @constCast(@as(*const Host, @fieldParentPtr("cancel", req.cancel)));
         h.posts += 1;
+        if (h.timeout) return error.Timeout;
         if (h.sync) |signal| {
             signal.set(t.io);
             h.peer.?.waitUncancelable(t.io);
@@ -170,6 +172,55 @@ const Host = struct {
         return 200;
     }
 };
+
+fn expectFact(message: ai.Message, id: u64) !void {
+    const parsed = try std.json.parseFromSlice(std.json.Value, t.allocator, message.user.text, .{});
+    defer parsed.deinit();
+    const fields = parsed.value.object;
+    try t.expectEqual(id, @as(u64, @intCast(fields.get("job").?.integer)));
+    try t.expectEqual(11, fields.get("version").?.integer);
+    try t.expectEqualStrings("ready", fields.get("status").?.string);
+    try t.expectEqual(id + 10, @as(u64, @intCast(fields.get("artifact").?.integer)));
+}
+
+test "mismatched stored approval and detached waiting receipt cannot resume" {
+    for ([_]bool{ true, false }) |ask| {
+        var dir = t.tmpDir(.{});
+        defer dir.cleanup();
+        var host = Host{ .dir = dir.dir, .ask = ask };
+        const cfg = host.config();
+        var run = try agent.Run.init(cfg);
+        defer run.deinit();
+        _ = try run.start(&input);
+        var snapshot = agent.Snapshot.capture(&run);
+        if (ask) snapshot.state.approval.call_id = "other" else snapshot.receipts = &.{};
+        const bad = try std.json.Stringify.valueAlloc(t.allocator, snapshot, .{});
+        defer t.allocator.free(bad);
+        try t.expectError(error.InvalidCheckpoint, agent.Run.restore(cfg, bad));
+        try t.expectEqual(1, host.posts);
+        try t.expectEqual(@as(u32, @intFromBool(!ask)), host.committed[0]);
+    }
+}
+
+test "restoring over a shared ceiling does not strand the first model reservation" {
+    var dir = t.tmpDir(.{});
+    defer dir.cleanup();
+    var h: Host = .{ .dir = dir.dir };
+    var cfg = h.config();
+    {
+        var run = try agent.Run.init(cfg);
+        defer run.deinit();
+        _ = (try run.start(&input)).waiting;
+    }
+    var pool = agent.Pool.init(t.allocator, t.io, 4);
+    defer pool.deinit();
+    cfg.pool = &pool;
+    try t.expectError(error.BudgetExceeded, h.reopen(cfg));
+    try t.expectEqual(0, pool.usage());
+    try pool.acquire(cfg.scope);
+    pool.release(cfg.scope);
+    try t.expectEqual(1, h.posts);
+}
 
 test "recover unknown submission by operation then job, not by resending" {
     var dir = t.tmpDir(.{});
@@ -203,7 +254,7 @@ test "recover unknown submission by operation then job, not by resending" {
         h.finished = true;
         try t.expectEqualStrings("Rendered", (try restored.notify(job)).completed);
         try t.expectError(error.StaleJob, restored.notify(job));
-        try t.expectEqualStrings("render ready", restored.messages()[3].user.text);
+        try expectFact(restored.messages()[3], 101);
     }
     var terminal = try h.reopen(cfg);
     defer terminal.deinit();
@@ -240,8 +291,8 @@ test "checkpoint failures before dispatch, after commit and mid-batch never repl
         try t.expectEqual(2, h.posts);
         try t.expectEqualStrings("a", run.messages()[2].tool.call_id);
         try t.expectEqualStrings("b", run.messages()[3].tool.call_id);
-        try t.expectEqualStrings("render ready", run.messages()[4].user.text);
-        try t.expectEqualStrings("render ready", run.messages()[5].user.text);
+        try expectFact(run.messages()[4], 101);
+        try expectFact(run.messages()[5], 102);
     }
 }
 
@@ -277,6 +328,24 @@ test "restored approval claims revision before mutation and rejects stale writer
     try t.expectError(error.Conflict, stale.answer(pending.operation, true));
     try t.expectEqual(1, h.committed[0]);
     try t.expectEqual(1, h.terminal);
+}
+
+test "a timed-out POST stays uncertain across restart and is never sent twice" {
+    var dir = t.tmpDir(.{});
+    defer dir.cleanup();
+    var h = Host{ .dir = dir.dir, .timeout = true };
+    const cfg = h.config();
+    {
+        var run = try agent.Run.init(cfg);
+        defer run.deinit();
+        try t.expectError(error.Timeout, run.start(&input));
+    }
+    h.cancel.cancel();
+    var restored = try h.reopen(cfg);
+    defer restored.deinit();
+    try t.expect((try restored.proceed()) == .reconcile);
+    try t.expectEqual(1, h.posts);
+    try t.expectEqual(0, h.terminal);
 }
 
 test "interrupted stream never promotes drafts; reconnect recovers full terminal once" {

@@ -241,3 +241,7 @@ G3 本地组合：记录 [Mermaid 引擎选择](active/decisions/autocode.diagra
 ## [2026-12-30] add | zigui_note
 
 基线 `304059f`。[无界面笔记事务](active/contracts/dependencies.md)保留原文字节、选区和撤销历史。验证入口：根目录 `zig build test-note`、`examples/headless` 下 `zig build note`。
+
+## [2026-12-30] update | agent.dispatch
+
+基线 `ac48dce`。[作业恢复](active/decisions/agent.dispatch.md)改用有界状态及产物编号，恢复共享费用时整批预检。验证入口：`zig build test-agent`、`examples/headless` 下 `zig build agent -Doptimize=ReleaseSafe`。

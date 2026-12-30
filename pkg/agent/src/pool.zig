@@ -86,6 +86,34 @@ pub const Pool = struct {
         self.used_micros += charge;
     }
 
+    /// Called only after checkpoint validation establishes distinct operations.
+    pub fn restoreCharges(self: *Pool, charges: []const @import("checkpoint.zig").Charge) ReserveError!void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        var total = self.used_micros;
+        var count: u32 = 0;
+        for (charges) |entry| {
+            const cost = entry.micros orelse {
+                if (self.ceiling_micros != null) return error.UnknownPrice;
+                continue;
+            };
+            if (self.charges.get(entry.operation)) |prior| {
+                if (prior != cost) return error.ReservationMismatch;
+            } else if (cost != 0) {
+                if (cost > (self.ceiling_micros orelse std.math.maxInt(u64)) - total) return error.BudgetExceeded;
+                total += cost;
+                count += 1;
+            }
+        }
+        if (count == 0) return;
+        try self.charges.ensureUnusedCapacity(self.allocator, count);
+        for (charges) |entry| {
+            const cost = entry.micros orelse continue;
+            if (cost != 0) self.charges.putAssumeCapacity(entry.operation, cost);
+        }
+        self.used_micros = total;
+    }
+
     /// Snapshot the total reserved cost in micros across all runs, including released ones.
     pub fn usage(self: *Pool) u64 {
         self.mutex.lockUncancelable(self.io);

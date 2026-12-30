@@ -11,6 +11,7 @@ pub const Pool = @import("pool.zig").Pool;
 pub const Store = cp.Store;
 pub const Snapshot = cp.Snapshot;
 pub const Job = cp.Job;
+pub const JobFact = cp.JobFact;
 pub const Lookup = cp.Lookup;
 pub const Submission = cp.Submission;
 pub const Event = cp.Event;
@@ -55,6 +56,11 @@ pub const Result = struct {
     text: []const u8,
     is_error: bool = false,
     receipt: ?cp.Receipt = null,
+
+    /// Serialize a host-approved value, never raw provider diagnostics or binary assets.
+    pub fn structured(a: Allocator, value: anytype) !Result {
+        return .{ .text = try std.json.Stringify.valueAlloc(a, value, .{}) };
+    }
 };
 
 /// Borrowed immutable registration. Check the real resource, schema and permissions in prepare.
@@ -198,9 +204,8 @@ pub const Run = struct {
         defer self.release();
         self.phase = .ended;
         // A failed save, uncertain submission or interrupted POST keeps the last reliable intent.
-        if (!self.storage_failed and self.state != .submitting and
-            ((self.state != .model and self.state != .waiting) or
-                err == error.Canceled or err == error.Timeout))
+        if (!self.storage_failed and self.state != .submitting and self.state != .model and
+            (self.state != .waiting or err == error.Canceled or err == error.Timeout))
         {
             cp.save(self, .{ .failed = @errorName(err) }, .finished) catch |e| return e;
         }
@@ -229,11 +234,11 @@ pub const Run = struct {
     fn continueRun(self: *Run) !Outcome {
         switch (self.state) {
             .completed, .failed, .limited => return self.terminal(),
+            .model => |op| return self.pause(.{ .reconcile = op }),
             else => try self.check(),
         }
         switch (self.state) {
             .approval => |p| return self.pause(.{ .approval = p }),
-            .model => |op| return self.pause(.{ .reconcile = op }),
             .submitting => |s| {
                 const unresolved: Outcome = .{ .reconcile = s.operation };
                 const lookup = self.config.lookup orelse return self.pause(unresolved);
