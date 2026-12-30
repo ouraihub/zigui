@@ -8,6 +8,6 @@
     },
     .paths = .{
         "build.zig",      "build.zig.zon", "main.zig", "flowchart.zig", "formula.zig", "scene.zig",
-        "protection.zig", "provider.zig",  "chat.zig",
+        "protection.zig", "provider.zig",  "chat.zig", "agent.zig",
     },
 }

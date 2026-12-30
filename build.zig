@@ -245,6 +245,27 @@ pub fn build(b: *std.Build) void {
         ai_tests.dependOn(&b.addRunArtifact(suite).step);
     }
     test_step.dependOn(ai_tests);
+
+    const agent = b.addModule("zigui_agent", .{
+        .root_source_file = b.path("pkg/agent/src/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "zigui_ai", .module = ai }},
+    });
+    const agent_example = b.createModule(.{
+        .root_source_file = b.path("examples/headless/agent.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "zigui_agent", .module = agent },
+            .{ .name = "zigui_ai", .module = ai },
+        },
+    });
+    const agent_tests = b.step("test-agent", "Check multi-step tool dispatch and approvals");
+    const agent_suite = b.addTest(.{ .root_module = agent_example });
+    check.dependOn(&agent_suite.step);
+    agent_tests.dependOn(&b.addRunArtifact(agent_suite).step);
+    test_step.dependOn(agent_tests);
     const provider = b.addModule("zigui_model_provider", .{
         .root_source_file = b.path("pkg/model_provider/src/root.zig"),
         .target = target,

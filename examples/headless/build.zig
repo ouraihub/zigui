@@ -27,6 +27,19 @@ pub fn build(b: *std.Build) void {
     b.step("ai", "Run a Chat exchange against a local HTTP peer").dependOn(&run_chat.step);
     tests.dependOn(&run_chat.step);
 
+    const agent = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("agent.zig"),
+        .target = options.target,
+        .optimize = options.optimize,
+        .imports = &.{
+            .{ .name = "zigui_agent", .module = zigui.module("zigui_agent") },
+            .{ .name = "zigui_ai", .module = zigui.module("zigui_ai") },
+        },
+    }) });
+    const run_agent = b.addRunArtifact(agent);
+    b.step("agent", "Run a bounded tool loop without a window").dependOn(&run_agent.step);
+    tests.dependOn(&run_agent.step);
+
     const provider = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("provider.zig"),
         .target = options.target,

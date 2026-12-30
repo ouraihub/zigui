@@ -221,3 +221,7 @@ G3 本地组合：记录 [Mermaid 引擎选择](active/decisions/autocode.diagra
 ## [2026-12-30] update | ai.chat
 
 基线 `5a97859e`。宿主可按请求获取 HTTP 状态码，不暴露错误正文。验证入口：`zig build test-ai`。
+
+## [2026-12-30] add | agent.dispatch
+
+基线 `23e642ba`。[智能体运行时](active/decisions/agent.dispatch.md)提供单目标多轮工具调用、限次与审批复核。验证入口：根目录 `zig build test-agent`，`examples/headless` 下 `zig build agent`。

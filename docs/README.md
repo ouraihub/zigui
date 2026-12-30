@@ -17,6 +17,6 @@
 
 ## 深入阅读
 
-[通用 AI 框架规划](topics/ai/01-需求评审与计划.md)：`zigui_model_provider` 与 `zigui_ai` 已可[独立使用](../examples/headless/)，Agent Runtime 仍在规划中。参见 [Zig Kit、Zig Desk 与 AutoCode 的复用边界](topics/ai/07-跨项目能力盘点与复用方案.md)及[迁移与回退条件](topics/ai/08-统一重构与兼容迁移方案.md)。
+[通用 AI 框架规划](topics/ai/01-需求评审与计划.md)：`zigui_model_provider`、`zigui_ai` 与 `zigui_agent` 已可[独立使用](../examples/headless/)。参见[进程内工具分派及审批](../wiki/active/decisions/agent.dispatch.md)、[复用边界](topics/ai/07-跨项目能力盘点与复用方案.md)及[迁移与回退条件](topics/ai/08-统一重构与兼容迁移方案.md)。
 
 [专题设计](topics/)解释特定功能的方案，[产品任务](tasks/04-实施任务列表.md)区分实现与验收。[Wiki](../wiki/index.md)维护可追溯的契约与决策。旧计划、逐轮过程和报告只在[历史归档](archive/)查阅，不作为当前功能说明。

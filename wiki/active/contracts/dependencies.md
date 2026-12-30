@@ -13,6 +13,7 @@ code_refs:
   - pkg/diagram/src/root.zig
   - pkg/model_provider/src/root.zig
   - pkg/ai/src/root.zig
+  - pkg/agent/src/root.zig
   - pkg/net/src/platform/windows/winhttp_api.zig
   - pkg/math/src/ # 公式子集的解析、度量契约与容量测试
   - examples/headless/ # 无窗口消费者清单、装配、完成通知与几何示例
@@ -42,6 +43,7 @@ flowchart LR
   zigui_ui --> zigui_base
   zigui_ui --> zigui_svg
   zigui_net --> zigui_base
+  zigui_agent --> zigui_ai
   zigui_ai --> zigui_net
   zigui_ai --> zigui_base
   zigui_model_provider --> zigui_base
@@ -96,5 +98,7 @@ Portico `build.zig` 的 `portico` 门面还直接公开 base/router/di/middlewar
 工作台组合根直接把同一 `zigui_diagram` 模块传给 Shell；Shell 不是对外导出的模块。根清单和 `zigui_ui`、`zigui_markdown` 的依赖不变。
 
 [凭据保护与写锁](runtime.md)按需装配：`zigui_secrets` 不依赖 UI、数据库或模型目录；使用 `zigui_base.file_lock` 不会引入凭据库。DPAPI 的编码、授权和业务错误映射留在消费端。
+
+[智能体运行时](../decisions/agent.dispatch.md)只导入 `zigui_ai`。单次 SDK 不依赖运行时；工具注册、资源权限和持久化由宿主提供，不依赖工作台或模型目录。
 
 调整任一 `addImport` 时同时核对[仓库边界决策](../decisions/architecture.keep-repositories.md)、[组合边界](application-composition.md)和独立消费者构建，不据同名类型抽公共包。
